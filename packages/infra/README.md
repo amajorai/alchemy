@@ -312,7 +312,7 @@ backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
 | `HCLOUD_TOKEN` | required | deploys the platform; also the provisioner's token unless `PROVISIONER_HCLOUD_TOKEN` is set |
 | `PLATFORM_WAKER_LOCATIONS` | – (none) | comma list of locations that get a waker VM (wake-on-connect), e.g. `fsn1,nbg1,ash` |
 | `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | one type for all wakers (`cpx22`) or per location (`fsn1=cx23,ash=cpx21`) |
-| `WAKER_TOKEN` | required with wakers | ≥ 32 chars shared secret; written to every waker and passed through to the API |
+| `WAKER_TOKEN` | required with wakers | ≥ 32 chars master secret; passed through to the API. Each waker only gets its derived token (`wakerNodeToken(master, location, serverId)`) |
 
 API process env: computed defaults (`BETTER_AUTH_URL`, `CONTROL_PLANE_URL`,
 `PUBLIC_API_URL` = `https://api.<d>`; `CORS_ORIGIN`, `PUBLIC_WEB_URL` =
@@ -340,7 +340,7 @@ tcp from `PLATFORM_SSH_ALLOWED_CIDRS`), `Server "Waker-<loc>"`
 `wakerUserData()`: Bun + `net.ipv4.ip_nonlocal_bind=1`), and the
 `WakerService-<loc>` Service (`apps/waker/src/service.ts`, a Node launcher that
 runs the Bun bundle `waker/waker.js`) with env `WAKER_CONTROL_PLANE_URL`
-(`https://api.<d>`), `WAKER_LOCATION`, `WAKER_TOKEN`, `WAKER_INTERFACE=eth0`,
+(`https://api.<d>`), `WAKER_LOCATION`, `WAKER_TOKEN` (its derived token, never the master), `WAKER_INTERFACE=eth0`,
 `WAKER_LOG_LEVEL=info` and `WAKER_SERVER_ID` (its own Hetzner id). Output:
 `wakers: { <loc>: { serverId, ipv4 } }`.
 

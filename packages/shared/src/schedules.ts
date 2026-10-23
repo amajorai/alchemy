@@ -25,12 +25,13 @@ export const MIN_SCHEDULE_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Syntax check for a 5-field cron expression (minute hour day-of-month month
- * day-of-week). Accepts numbers, `*`, ranges `a-b`, steps `x/n`, lists `a,b`
- * and 3-letter month/day names. Semantic validation (ranges, impossible
- * dates) is done server-side by the cron library.
+ * day-of-week). Accepts numbers, `*`, ranges `a-b`, steps on a wildcard or a
+ * range (stepped `*`, `a-b/n`; croner rejects `x/n`), lists `a,b` and 3-letter
+ * month/day names. Semantic validation (ranges, impossible dates) is done
+ * server-side by the cron library.
  */
 const CRON_FIELD =
-	/^(\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(\/\d+)?(,(\*|[0-9A-Za-z]+(-[0-9A-Za-z]+)?)(\/\d+)?)*$/;
+	/^(\*(\/\d+)?|[0-9A-Za-z]+(-[0-9A-Za-z]+(\/\d+)?)?)(,(\*(\/\d+)?|[0-9A-Za-z]+(-[0-9A-Za-z]+(\/\d+)?)?))*$/;
 
 const WHITESPACE = /\s+/;
 

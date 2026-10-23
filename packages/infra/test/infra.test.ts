@@ -220,6 +220,9 @@ describe("wake-on-connect (game-server stack)", () => {
 		expect(() =>
 			readGameServerInputs({ ...baseEnv, GS_WAKER_SERVER_ID: "abc" })
 		).toThrow("GS_WAKER_SERVER_ID");
+		expect(() =>
+			readGameServerInputs({ ...baseEnv, GS_WAKER_SERVER_ID: "0" })
+		).toThrow("GS_WAKER_SERVER_ID");
 	});
 
 	test("the waker stub is selected only while hibernated", () => {
@@ -332,6 +335,9 @@ describe("platform wakers", () => {
 		);
 		expect(source).toContain("Server(ids.server,");
 		expect(source).toContain("Firewall(ids.firewall,");
+		// Each waker VM gets only its derived credential, never the master token.
+		expect(source).toContain("wakerNodeToken(shared.token, node.location, id)");
+		expect(source).not.toContain("WAKER_TOKEN: shared.token");
 	});
 
 	test("no locations = no wakers", () => {

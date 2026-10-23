@@ -172,6 +172,10 @@ describe("schedules", () => {
 		expect(isCronSyntax("*/15 8-22 * * MON-FRI")).toBe(true);
 		expect(isCronSyntax("0 4 * *")).toBe(false);
 		expect(isCronSyntax("0 4 * * * *")).toBe(false);
+		// croner only steps a wildcard or a range.
+		expect(isCronSyntax("4-59/5 * * * *")).toBe(true);
+		expect(isCronSyntax("0,30 */2 * * *")).toBe(true);
+		expect(isCronSyntax("4/5 * * * *")).toBe(false);
 	});
 
 	test("time zones", () => {

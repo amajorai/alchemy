@@ -125,8 +125,11 @@ the run; `onlyWhenEmpty` skips the run while players are online. The last run
   outgoing frames; membership changes push an `access` frame (and close the
   socket with 4403 on removal). The AI assistant is only given the tools the
   caller may use. Invite tokens are stored as sha256 hashes.
-- Wakers authenticate with a shared `WAKER_TOKEN` (constant-time compare) and
-  can only list their location's assignments and request wakes, which the
+- Each waker authenticates with its own token, `HMAC(WAKER_TOKEN,
+  "waker:v1|<location>|<serverId>")` (`@alchemy/shared/waker-token`; the
+  Platform stack never gives a waker VM the master token), bound to its
+  identity headers (constant-time compare). It can only list the assignments
+  routed to its id and request wakes for them, which the
   control plane gates (hibernated, autoWake, not suspended, billing ok,
   rate-limited, idempotent). Wakers never reply with more than 1.5× the
   request size on UDP and rate-limit per source IP, so they cannot be used for
@@ -146,8 +149,12 @@ PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
 
 The `local` driver starts `apps/agent` as a child process with the `process`
 runtime and a data dir under `.alchemy-local/<slug>`, so the whole panel works
-without Hetzner, Docker or Polar. The local driver does not use wakers; run
-`apps/waker` with `WAKER_DEV_ASSIGNMENTS` (`bun run dev` in `apps/waker`,
-binds 127.0.0.x) to exercise the sleeping responders by hand.
+without Hetzner, Docker or Polar. To try wake-on-connect locally, set
+`WAKER_TOKEN` on the API and run `bun run dev` in `apps/waker` against it
+(`WAKER_CONTROL_PLANE_URL`, `WAKER_LOCATION`, `WAKER_SERVER_ID`, the derived
+`WAKER_TOKEN`, `WAKER_DEV_PORT_OFFSET=10000`): once that waker has polled, a
+local hibernate with auto-wake keeps `127.0.0.1` routed to it, and a Minecraft
+join on port 35565 wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
+assignments without a control plane.
 
 The full v2 implementation spec is in `docs/v2-spec.md`.

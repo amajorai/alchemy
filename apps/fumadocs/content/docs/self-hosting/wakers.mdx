@@ -37,7 +37,7 @@ bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.t
 | --- | --- | --- |
 | `PLATFORM_WAKER_LOCATIONS` | none | Comma-separated locations (`fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin`). Unknown locations fail the deploy |
 | `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | One type for every waker (`cpx22`), or per location (`fsn1=cx23,ash=cpx21`) |
-| `WAKER_TOKEN` | required with wakers | Shared secret of all wakers. Passed through to the API automatically |
+| `WAKER_TOKEN` | required with wakers | Master secret. Passed through to the API; each waker only receives its derived per-waker token |
 
 For each location the stack creates:
 
@@ -77,9 +77,14 @@ lists the locations with a fresh `WakerNode`.
 
 ## Internal API
 
-Wakers authenticate with `Authorization: Bearer <WAKER_TOKEN>` (compared in
-constant time) and identify themselves with the headers `x-waker-location`,
-`x-waker-server-id` and `x-waker-version`. Without `WAKER_TOKEN` set on the API,
+Each waker authenticates with its own credential,
+`Authorization: Bearer <HMAC-SHA256(WAKER_TOKEN, "waker:v1|<location>|<serverId>")>`
+(base64url, compared in constant time; `wakerNodeToken` in
+`@alchemy/shared/waker-token`), and identifies itself with the headers
+`x-waker-location`, `x-waker-server-id` (a positive Hetzner id) and
+`x-waker-version`. The token is bound to those headers, so a waker cannot claim
+another location or id, and the plain master token is rejected. The Platform
+stack writes only the derived token to each waker VM. Without `WAKER_TOKEN` set on the API,
 both routes answer `503`. Types are in `@alchemy/shared/waker`.
 
 | Method | Path | Body | Response |

@@ -285,8 +285,8 @@ function ServerCard({ server }: { server: GameServerDto }) {
 								{server.name}
 							</Link>
 						</h2>
-						<p className="flex items-center gap-1.5 truncate text-muted-foreground text-xs">
-							{game?.name ?? server.gameId}
+						<p className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+							<span className="truncate">{game?.name ?? server.gameId}</span>
 							<SharedBadge server={server} />
 						</p>
 					</div>
@@ -330,7 +330,11 @@ function SharedBadge({ server }: { server: GameServerDto }) {
 		return null;
 	}
 	return (
-		<Badge title="Shared with you by the owner" variant="secondary">
+		<Badge
+			className="shrink-0"
+			title="Shared with you by the owner"
+			variant="secondary"
+		>
 			Shared
 		</Badge>
 	);

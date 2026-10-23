@@ -81,8 +81,9 @@ your own Hetzner Cloud account. This section is for operators.
   member with the route's permission; non-members get `404`. The browser
   WebSocket re-checks permissions per frame, and the AI assistant only gets the
   tools the caller may use.
-- Wakers authenticate with a shared `WAKER_TOKEN` and can only read the
-  assignments of their own location and request wakes, which the control plane
+- Each waker authenticates with its own token (derived from `WAKER_TOKEN` and
+  bound to its location and Hetzner id) and can only read the assignments
+  routed to it and request wakes for them, which the control plane
   gates on auto-wake, suspension and billing.
 - Mod installs only download from `https://cdn.modrinth.com`; archive extraction
   is refused when the archive claims more entries or bytes than allowed.

@@ -107,7 +107,7 @@ Set by the Platform stack on each [waker](/docs/self-hosting/wakers) VM.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `WAKER_CONTROL_PLANE_URL` | required | API base URL, e.g. `https://api.example.com` |
-| `WAKER_TOKEN` | required | Same value as the API's `WAKER_TOKEN` (32+ characters) |
+| `WAKER_TOKEN` | required | This waker's derived token: `wakerNodeToken(<API WAKER_TOKEN>, WAKER_LOCATION, <Hetzner id>)` (the Platform stack sets it) |
 | `WAKER_LOCATION` | required | Location this waker serves, e.g. `fsn1` |
 | `WAKER_INTERFACE` | `eth0` | Interface the Floating IPs are added to (label `<if>:wk`) |
 | `WAKER_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
