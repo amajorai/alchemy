@@ -158,7 +158,16 @@ export const PLANS: Record<PlanId, Plan> = {
 	},
 };
 
-export const PLAN_LIST: Plan[] = Object.values(PLANS);
+/**
+ * Every plan, cheapest first (v3 U1; ties keep the cheaper hourly price
+ * first). A copy is sorted instead of `toSorted` so older JS engines
+ * (Hermes in the native app) work too.
+ */
+export const PLAN_LIST: Plan[] = [...Object.values(PLANS)].sort(
+	(a, b) =>
+		a.priceMonthlyCents - b.priceMonthlyCents ||
+		a.priceHourlyCents - b.priceHourlyCents
+);
 
 export function getPlan(id: string): Plan | undefined {
 	return PlanIdSchema.safeParse(id).success ? PLANS[id as PlanId] : undefined;

@@ -116,7 +116,7 @@ function createServer(
 async function runQueue(worker: ProvisionerWorker): Promise<void> {
 	for (let i = 0; i < 20; i += 1) {
 		const started = await worker.tick();
-		await worker.drain();
+		await worker.settle();
 		if (started === 0) {
 			return;
 		}

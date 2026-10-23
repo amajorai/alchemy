@@ -1,11 +1,12 @@
 import { hostname } from "node:os";
 
-import { toProvisionJobDto } from "@alchemy/db/dto";
+import { jobLogTail, toJobSummaryDto } from "@alchemy/db/dto";
 import {
 	GameServer,
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
 import {
+	FAILED_JOB_RETENTION_MS,
 	ProvisionJob,
 	type ProvisionJobDoc,
 } from "@alchemy/db/models/provision-job.model";
@@ -24,7 +25,8 @@ import type {
 	DriverServer,
 	ProvisionDriver,
 } from "./drivers/types";
-import { JobLog } from "./job-log";
+import { classifyJobError } from "./error-class";
+import { JobLog, Redactor } from "./job-log";
 import {
 	RUNNING_STATUS,
 	retryDelayMs,
@@ -102,6 +104,12 @@ export interface ProvisionerDeps {
 		"call" | "disconnect" | "isConnected" | "waitForConnection"
 	>;
 	queue: JobQueue;
+	/**
+	 * Platform secrets redacted from job logs and errors (v3 H7): HCLOUD
+	 * tokens, DATABASE_URL, WAKER_TOKEN, ALCHEMY_STATE_URL. Each job's agent
+	 * token is added automatically.
+	 */
+	secrets?: readonly (string | null | undefined)[];
 	store: ServerStore;
 }
 
@@ -130,9 +138,16 @@ export function v2SuccessFields(
 	return set;
 }
 
+/** Poll interval of the job queue (health: stale after 3x, v3 H12). */
+export const PROVISIONER_POLL_INTERVAL_MS = POLL_INTERVAL_MS;
+
 /** Polls the Mongo job queue and runs jobs through the configured driver. */
 export class ProvisionerWorker {
 	readonly workerId: string;
+	/** Last completed queue poll (v3 H12 readiness); null before the first. */
+	lastTickAt: Date | null = null;
+	private draining = false;
+	private readonly redactor: Redactor;
 	private readonly hostPrefix: string;
 	private readonly deps: ProvisionerDeps;
 	private timer: ReturnType<typeof setInterval> | null = null;
@@ -147,12 +162,14 @@ export class ProvisionerWorker {
 
 	constructor(deps: ProvisionerDeps) {
 		this.deps = deps;
+		this.redactor = new Redactor(deps.secrets ?? []);
 		this.hostPrefix = `${hostname()}:`;
 		this.workerId = `${this.hostPrefix}${process.pid}:${Math.random().toString(36).slice(2, 8)}`;
 	}
 
 	async start(): Promise<void> {
 		this.stopped = false;
+		this.draining = false;
 		const recovered = await this.deps.queue.recoverStale(
 			this.hostPrefix,
 			this.workerId,
@@ -186,6 +203,49 @@ export class ProvisionerWorker {
 		return this.active.size;
 	}
 
+	/** Queue poll interval (readiness: stale after 3x). */
+	get intervalMs(): number {
+		return POLL_INTERVAL_MS;
+	}
+
+	/** True once `drain()` was called: no new jobs are claimed (v3 H12). */
+	get isDraining(): boolean {
+		return this.draining;
+	}
+
+	/**
+	 * Graceful shutdown (v3 H12, SIGTERM): stop claiming, wait up to
+	 * `timeoutMs` for running jobs (an `alchemy deploy` killed mid-apply
+	 * leaves orphaned resources), then abort the rest; aborted jobs are
+	 * requeued without counting the attempt.
+	 */
+	async drain(timeoutMs: number): Promise<{ aborted: number }> {
+		// The poll timer keeps running: tick() claims nothing while draining but
+		// still heartbeats the running jobs, so another instance's sweep does
+		// not take them over mid-apply. stop() clears it at the end.
+		this.draining = true;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const timedOut = new Promise<"timeout">((resolve) => {
+			timer = setTimeout(() => resolve("timeout"), timeoutMs);
+		});
+		const outcome = await Promise.race([
+			this.settle().then(() => "settled" as const),
+			timedOut,
+		]);
+		if (timer) {
+			clearTimeout(timer);
+		}
+		const aborted = outcome === "timeout" ? this.active.size : 0;
+		if (aborted > 0) {
+			log.warn("drain timed out; aborting running provision jobs", {
+				aborted,
+				timeoutMs,
+			});
+		}
+		await this.stop();
+		return { aborted };
+	}
+
 	/** Claim and start as many jobs as capacity allows. Returns the number started. */
 	async tick(): Promise<number> {
 		if (this.ticking || this.stopped) {
@@ -195,7 +255,7 @@ export class ProvisionerWorker {
 		let started = 0;
 		try {
 			await this.maintainLocks();
-			while (this.active.size < MAX_CONCURRENT_JOBS) {
+			while (!this.draining && this.active.size < MAX_CONCURRENT_JOBS) {
 				const job = await this.deps.queue.claimNext(this.workerId);
 				if (!job) {
 					break;
@@ -208,6 +268,7 @@ export class ProvisionerWorker {
 				this.active.set(id, { abort, done });
 				started += 1;
 			}
+			this.lastTickAt = new Date();
 		} finally {
 			this.ticking = false;
 		}
@@ -230,7 +291,9 @@ export class ProvisionerWorker {
 				).exec();
 			}
 		}
-		if (now - this.lastSweep >= SWEEP_INTERVAL_MS) {
+		// A draining instance claims nothing, so it leaves requeueing others'
+		// abandoned jobs to the instances that will run them.
+		if (!this.draining && now - this.lastSweep >= SWEEP_INTERVAL_MS) {
 			this.lastSweep = now;
 			const recovered = await this.deps.queue.recoverStale(
 				null,
@@ -248,7 +311,7 @@ export class ProvisionerWorker {
 		job: ProvisionJobDoc,
 		error: unknown
 	): Promise<void> {
-		const message = errorMessage(error);
+		const message = this.redactor.redact(errorMessage(error));
 		log.error("job crashed", { error: message, jobId: job._id.toString() });
 		const released = {
 			lockedAt: null,
@@ -267,9 +330,14 @@ export class ProvisionerWorker {
 				runAfter: new Date(Date.now() + retryDelayMs(job.attempts)),
 			};
 		} else {
+			const finishedAt = new Date();
 			set = {
 				error: message,
-				finishedAt: new Date(),
+				errorClass: classifyJobError(message),
+				failedExpiresAt: new Date(
+					finishedAt.getTime() + FAILED_JOB_RETENTION_MS
+				),
+				finishedAt,
 				lockedAt: null,
 				lockedBy: null,
 				status: "failed",
@@ -292,8 +360,21 @@ export class ProvisionerWorker {
 			);
 	}
 
-	/** Wait for every running job (tests). */
-	async drain(): Promise<void> {
+	/**
+	 * Filter for writes to a job this worker runs: a no-op once another
+	 * instance requeued and claimed it (lost lock), so a stale worker never
+	 * overwrites the new owner's status or log.
+	 */
+	private ownedBy(job: ProvisionJobDoc) {
+		return {
+			_id: job._id,
+			lockedBy: this.workerId,
+			status: "running" as const,
+		};
+	}
+
+	/** Wait for every running job (tests; `drain()` also stops claiming). */
+	async settle(): Promise<void> {
 		await Promise.allSettled([...this.active.values()].map((a) => a.done));
 	}
 
@@ -302,12 +383,14 @@ export class ProvisionerWorker {
 		const jobId = job._id.toString();
 		const serverId = job.serverId.toString();
 		const { action } = job;
+		const token = generateAgentToken();
 		const jobLog = new JobLog(
 			{
-				persist: async (text) => {
+				persist: async (text, tail) => {
 					await ProvisionJob.updateOne(
-						{ _id: job._id },
-						{ $set: { log: text } }
+						// A worker that lost its lock never overwrites the new owner's log.
+						this.ownedBy(job),
+						{ $set: { log: text, logTail: tail } }
 					).exec();
 				},
 				publish: (append) =>
@@ -318,7 +401,7 @@ export class ProvisionerWorker {
 						type: "job",
 					}),
 			},
-			job.log
+			{ initial: job.log, secrets: [...(this.deps.secrets ?? []), token] }
 		);
 		jobLog.line(
 			`[${new Date().toISOString()}] ${action} attempt ${job.attempts}/${job.maxAttempts} on ${this.workerId} (driver: ${driver.name})`
@@ -334,7 +417,6 @@ export class ProvisionerWorker {
 			return;
 		}
 
-		const token = generateAgentToken();
 		const running = await store.update(serverId, {
 			$set: {
 				...(action === "destroy"
@@ -468,7 +550,13 @@ export class ProvisionerWorker {
 		await this.finish(job, jobLog, "succeeded", null);
 		await logActivity({
 			message: `${action} succeeded`,
-			metadata: { jobId },
+			metadata: {
+				jobId,
+				// Why the job ran (plan change, waker replaced, ...): notifications
+				// skip internal re-applies (v3 F1).
+				reason:
+					typeof job.context?.reason === "string" ? job.context.reason : null,
+			},
 			serverId,
 			type: `provision.${action}.succeeded`,
 		});
@@ -484,7 +572,7 @@ export class ProvisionerWorker {
 		const { action } = job;
 		const serverId = job.serverId.toString();
 		const jobId = job._id.toString();
-		const message = errorMessage(error);
+		const message = jobLog.redact(errorMessage(error));
 		if (aborted && this.stopped) {
 			// Control-plane shutdown / hot reload, not a real failure: requeue the
 			// job untouched (attempt not counted) so the next process resumes it.
@@ -492,18 +580,15 @@ export class ProvisionerWorker {
 				`[${new Date().toISOString()}] ${action} interrupted by control-plane shutdown; requeued`
 			);
 			await jobLog.flush();
-			await ProvisionJob.updateOne(
-				{ _id: job._id },
-				{
-					$inc: { attempts: -1 },
-					$set: {
-						lockedAt: null,
-						lockedBy: null,
-						runAfter: new Date(),
-						status: "queued",
-					},
-				}
-			).exec();
+			await ProvisionJob.updateOne(this.ownedBy(job), {
+				$inc: { attempts: -1 },
+				$set: {
+					lockedAt: null,
+					lockedBy: null,
+					runAfter: new Date(),
+					status: "queued",
+				},
+			}).exec();
 			return;
 		}
 		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
@@ -526,18 +611,16 @@ export class ProvisionerWorker {
 		if (willRetry) {
 			jobLog.line(`Retrying in ${Math.round(delayMs / 1000)}s`);
 			await jobLog.flush();
-			await ProvisionJob.updateOne(
-				{ _id: job._id },
-				{
-					$set: {
-						error: message,
-						lockedAt: null,
-						lockedBy: null,
-						runAfter: new Date(Date.now() + delayMs),
-						status: "queued",
-					},
-				}
-			).exec();
+			await ProvisionJob.updateOne(this.ownedBy(job), {
+				$set: {
+					error: message,
+					errorClass: classifyJobError(message),
+					lockedAt: null,
+					lockedBy: null,
+					runAfter: new Date(Date.now() + delayMs),
+					status: "queued",
+				},
+			}).exec();
 			bus.publish(serverId, {
 				jobId,
 				logAppend: "",
@@ -606,33 +689,51 @@ export class ProvisionerWorker {
 		error: string | null
 	): Promise<void> {
 		await jobLog.flush();
+		const finishedAt = new Date();
+		const { text } = jobLog;
+		const redactedError = error === null ? null : jobLog.redact(error);
 		const updated = await ProvisionJob.findOneAndUpdate(
-			{ _id: job._id },
+			this.ownedBy(job),
 			{
 				$set: {
-					error,
-					finishedAt: new Date(),
+					error: redactedError,
+					errorClass:
+						status === "succeeded" || redactedError === null
+							? null
+							: classifyJobError(redactedError),
+					failedExpiresAt:
+						status === "failed"
+							? new Date(finishedAt.getTime() + FAILED_JOB_RETENTION_MS)
+							: null,
+					finishedAt,
 					lockedAt: null,
 					lockedBy: null,
-					log: jobLog.text,
+					log: text,
+					logTail: jobLogTail(text),
 					status,
 				},
 			},
 			{ returnDocument: "after" }
-		).exec();
-		const serverId = job.serverId.toString();
-		this.deps.bus.publish(serverId, {
+		)
+			.select({ log: 0 })
+			.exec();
+		if (!updated) {
+			log.warn("provision job finished after losing its lock; not recorded", {
+				jobId: job._id.toString(),
+				status,
+			});
+			return;
+		}
+		this.deps.bus.publish(job.serverId.toString(), {
 			jobId: job._id.toString(),
 			logAppend: "",
 			status,
 			type: "job",
 		});
-		if (updated) {
-			log.info("provision job finished", {
-				...toProvisionJobDto(updated),
-				log: undefined,
-			});
-		}
+		log.info("provision job finished", {
+			...toJobSummaryDto(updated),
+			error: updated.error,
+		});
 	}
 
 	/** Re-attach driver-managed processes (local driver) after an API restart. */

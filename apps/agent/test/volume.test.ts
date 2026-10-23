@@ -3,6 +3,9 @@ import type { ExecResult } from "../src/util";
 import {
 	findMount,
 	growVolumeFilesystem,
+	hardenFstab,
+	hardenVolumeMounts,
+	missingMountOptions,
 	parseDumpe2fsSize,
 	parseMountTable,
 	waitForVolume,
@@ -139,5 +142,123 @@ describe("volume filesystem growth", () => {
 				run: failing,
 			})
 		).toEqual({ grown: false, reason: "no procfs" });
+	});
+});
+
+describe("volume mount hardening (v3 H2)", () => {
+	const VOLUME = "/mnt/gamevol";
+	const BACKUPS = "/mnt/gamevol/backups";
+	const FSTAB = [
+		"# /etc/fstab",
+		"UUID=root / ext4 defaults 0 1",
+		"/dev/disk/by-id/scsi-0HC_Volume_1 /mnt/gamevol ext4 discard,nofail,defaults 0 0",
+		"",
+	].join("\n");
+
+	test("missing options are computed per option", () => {
+		expect(
+			missingMountOptions("rw,nosuid,relatime", ["nosuid", "nodev"])
+		).toEqual(["nodev"]);
+		expect(missingMountOptions("rw,nodev,nosuid", ["nosuid", "nodev"])).toEqual(
+			[]
+		);
+	});
+
+	test("the fstab entry gains nosuid,nodev and nothing else changes", () => {
+		const next = hardenFstab(FSTAB, VOLUME, ["nosuid", "nodev"]);
+		expect(next).toBe(
+			[
+				"# /etc/fstab",
+				"UUID=root / ext4 defaults 0 1",
+				"/dev/disk/by-id/scsi-0HC_Volume_1 /mnt/gamevol ext4 discard,nofail,defaults,nosuid,nodev 0 0",
+				"",
+			].join("\n")
+		);
+		expect(hardenFstab(next ?? "", VOLUME, ["nosuid", "nodev"])).toBeNull();
+		expect(
+			hardenFstab("UUID=root / ext4 defaults 0 1\n", VOLUME, ["nodev"])
+		).toBeNull();
+	});
+
+	function fakeHost(mounts: string) {
+		const calls: string[][] = [];
+		let fstab = FSTAB;
+		const run = (cmd: string[]): Promise<ExecResult> => {
+			calls.push(cmd);
+			return Promise.resolve({
+				code: 0,
+				stderr: "",
+				stdout: "",
+				timedOut: false,
+			});
+		};
+		return {
+			calls,
+			fstab: () => fstab,
+			options: {
+				backupDir: BACKUPS,
+				mountPath: VOLUME,
+				readFstab: () => Promise.resolve(fstab),
+				readMounts: () => Promise.resolve(mounts),
+				run,
+				writeFstab: (text: string) => {
+					fstab = text;
+					return Promise.resolve();
+				},
+			},
+		};
+	}
+
+	test("remounts the Volume, persists fstab and binds the backups dir noexec", async () => {
+		const host = fakeHost(
+			"/dev/sdb /mnt/gamevol ext4 rw,relatime,discard 0 0\n"
+		);
+		const outcome = await hardenVolumeMounts(host.options);
+		expect(outcome.errors).toEqual([]);
+		expect(host.calls).toEqual([
+			["mount", "-o", "remount,nosuid,nodev", VOLUME],
+			["mount", "--bind", BACKUPS, BACKUPS],
+			["mount", "-o", "remount,bind,noexec,nosuid,nodev", BACKUPS],
+		]);
+		expect(host.fstab()).toContain("discard,nofail,defaults,nosuid,nodev");
+	});
+
+	test("is a no-op once everything is hardened", async () => {
+		const host = fakeHost(
+			[
+				"/dev/sdb /mnt/gamevol ext4 rw,nosuid,nodev,relatime 0 0",
+				"/dev/sdb /mnt/gamevol/backups ext4 rw,nosuid,nodev,noexec,relatime 0 0",
+				"",
+			].join("\n")
+		);
+		await host.options.writeFstab(
+			hardenFstab(FSTAB, VOLUME, ["nosuid", "nodev"]) ?? FSTAB
+		);
+		const outcome = await hardenVolumeMounts(host.options);
+		expect(outcome).toEqual({ actions: [], errors: [] });
+		expect(host.calls).toEqual([]);
+	});
+
+	test("reports instead of throwing when the Volume is not mounted", async () => {
+		const host = fakeHost("/dev/sda / ext4 rw 0 0\n");
+		const outcome = await hardenVolumeMounts(host.options);
+		expect(outcome.errors).toEqual(["/mnt/gamevol is not mounted"]);
+		expect(host.calls).toEqual([]);
+	});
+
+	test("a failing remount is reported and the other steps still run", async () => {
+		const host = fakeHost("/dev/sdb /mnt/gamevol ext4 rw 0 0\n");
+		const outcome = await hardenVolumeMounts({
+			...host.options,
+			run: (cmd) =>
+				Promise.resolve({
+					code: cmd.includes("--bind") ? 0 : 32,
+					stderr: "mount: permission denied",
+					stdout: "",
+					timedOut: false,
+				}),
+		});
+		expect(outcome.errors).toHaveLength(2);
+		expect(outcome.actions).toEqual(["fstab /mnt/gamevol"]);
 	});
 });

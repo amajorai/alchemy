@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-const { Schema, model } = mongoose;
+const { Schema } = mongoose;
 const { ObjectId } = Schema.Types;
 
 const userSchema = new Schema(
@@ -30,6 +30,11 @@ const sessionSchema = new Schema(
 	{ collection: "session" }
 );
 sessionSchema.index({ userId: 1 });
+/** v3 H14: expired sessions are removed by MongoDB. */
+sessionSchema.index(
+	{ expiresAt: 1 },
+	{ expireAfterSeconds: 0, name: "expiresAt_ttl" }
+);
 
 const accountSchema = new Schema(
 	{
@@ -64,7 +69,21 @@ const verificationSchema = new Schema(
 	{ collection: "verification" }
 );
 verificationSchema.index({ identifier: 1 });
+/** v3 H14: expired verification tokens are removed by MongoDB. */
+verificationSchema.index(
+	{ expiresAt: 1 },
+	{ expireAfterSeconds: 0, name: "expiresAt_ttl" }
+);
 
+/** Reuse a compiled model (`bun --hot` re-executes modules in one process). */
+function model(name: string, schema: mongoose.Schema) {
+	return mongoose.models[name] ?? mongoose.model(name, schema);
+}
+
+/**
+ * Better Auth collections (the MongoDB adapter writes them directly; these
+ * models only declare their indexes, which `syncIndexes` builds).
+ */
 const User = model("User", userSchema);
 const Session = model("Session", sessionSchema);
 const Account = model("Account", accountSchema);

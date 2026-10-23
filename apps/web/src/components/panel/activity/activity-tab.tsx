@@ -47,6 +47,8 @@ import {
 	panelKeys,
 } from "@/lib/panel/queries";
 
+import { useServerSocket } from "@/lib/panel/use-server-socket";
+
 import { usePanel } from "../panel-context";
 
 const ICONS: [prefix: string, icon: LucideIcon][] = [
@@ -127,13 +129,20 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 	);
 }
 
+const ACTIVITY_POLL_MS = 30_000;
+const ACTIVITY_CONNECTED_POLL_MS = 120_000;
+
 export function ActivityTab() {
 	const { server } = usePanel();
 	const [filter, setFilter] = useState("");
+	const { connected } = useServerSocket();
 	const query = useQuery({
 		queryFn: () => fetchActivity(server.id),
 		queryKey: panelKeys.activity(server.id),
-		refetchInterval: 30_000,
+		// Socket frames (status, backups, schedules, disk) invalidate this list;
+		// while connected only a slow safety-net poll remains for other entries.
+		refetchInterval: connected ? ACTIVITY_CONNECTED_POLL_MS : ACTIVITY_POLL_MS,
+		refetchIntervalInBackground: false,
 	});
 	const onFilter = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>

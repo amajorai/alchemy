@@ -71,12 +71,28 @@ your own Hetzner Cloud account. This section is for operators.
 
 ## Security model
 
-- Agents never accept inbound management connections. They authenticate to the
-  control plane with a per-server random token (the control plane stores only its
-  SHA-256) and the server id.
-- File paths are always relative to the data root. The agent rejects absolute paths,
-  `..` escapes and symlinks that resolve outside the root. Archive members are
-  checked the same way.
+The customer-facing summary is on the [Security](/docs/security) page.
+
+- **Two Hetzner projects.** Customer servers live in their own project
+  (`PROVISIONER_HCLOUD_TOKEN`), so an abuse lock on one customer can't stop the
+  control plane.
+- **Agents dial out.** Agents never accept inbound management connections. They
+  authenticate to the control plane with a per-server random token (the control
+  plane stores only its SHA-256) and the server id. `AGENT_IP_BINDING=true` also
+  binds each token to its VM's addresses.
+- **Bounded tunnel.** Agent frames are limited to 2 MiB (8 MiB for an RPC reply),
+  every string and list to a fixed size, and each connection to 50 messages and
+  4 MiB per second. Repeated authentication failures on `/agent/v1/connect` and
+  `/internal/waker` are rate limited per IP.
+- **Container sandbox.** Games run with all capabilities dropped except a short
+  list, `no-new-privileges`, a pids limit, a `nosuid,nodev` Volume, private ports on
+  loopback, and egress rules that block the metadata service, the host and SMTP.
+  Images are pinned by digest.
+- **File access as the game user.** File paths are always relative to the data
+  root. The agent rejects absolute paths, `..` escapes and symlinks that resolve
+  outside the root, and every read and write runs in a helper that has dropped to
+  the game's uid/gid, so a symlink swapped in between can't expose host files.
+  Archive members are checked the same way.
 - Every `/api/servers/:id/*` route checks that the session user is the owner or a
   member with the route's permission; non-members get `404`. The browser
   WebSocket re-checks permissions per frame, and the AI assistant only gets the
@@ -90,8 +106,12 @@ your own Hetzner Cloud account. This section is for operators.
 - The Hetzner Firewall opens only the game's public ports, ICMP, and SSH from
   `GS_SSH_ALLOWED_CIDRS`. In production that is the control VM's `/32`, because
   Alchemy deploys the agent over SSH. Password authentication is disabled.
-- Pull-from-URL refuses private, loopback and link-local destinations, including the
-  cloud metadata service.
+- Pull-from-URL and notification webhooks refuse private, loopback and link-local
+  destinations, including the cloud metadata service.
+- Provisioning logs are redacted before they are stored or streamed, and only the
+  owner and **Settings** holders can read them.
+- CS2 and TF2 get generated RCON passwords; weak ones are refused while the RCON
+  port is public.
 
 <Cards>
   <Card title="Local development" href="/docs/self-hosting/local-development" />
@@ -99,4 +119,6 @@ your own Hetzner Cloud account. This section is for operators.
   <Card title="Game server stack" href="/docs/self-hosting/game-server-stack" />
   <Card title="Platform stack" href="/docs/self-hosting/platform-stack" />
   <Card title="Wakers" href="/docs/self-hosting/wakers" />
+  <Card title="Operations" href="/docs/self-hosting/operations" />
+  <Card title="Disaster recovery" href="/docs/self-hosting/disaster-recovery" />
 </Cards>

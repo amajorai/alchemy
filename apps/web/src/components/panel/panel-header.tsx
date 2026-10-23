@@ -212,9 +212,11 @@ function LiveMeters({ className }: { className?: string }) {
 export function PanelHeader() {
 	const { server, game, plan, location, basePath } = usePanel();
 	const pathname = usePathname();
-	// On phones the console tab skips the meters so the terminal sits above the fold.
-	const onConsole = pathname.startsWith(`${basePath}/console`);
+	// On phones only Overview shows the meters, so every other tab starts above the fold.
+	const onOverview = pathname === basePath || pathname === `${basePath}/`;
 	const socket = useServerSocket();
+	// Only a lost connection is worth a chip; "connecting" on first load is not.
+	const reconnecting = socket.status !== "open" && socket.reconnectAttempt > 0;
 	const powerState = socket.powerState ?? server.powerState;
 	return (
 		<header className="space-y-4 pt-1 sm:space-y-6 sm:pt-2">
@@ -228,28 +230,31 @@ export function PanelHeader() {
 								powerState={powerState}
 								status={server.status}
 							/>
+							{/* The live region stays mounted (sr-only while empty) so the
+							    "Reconnecting…" text is announced when it appears. */}
 							<span
-								className={cn(
-									"inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
-								)}
-								title={
-									socket.connected
-										? "Live updates connected"
-										: "Live updates disconnected"
+								aria-live="polite"
+								className={
+									reconnecting
+										? "inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+										: "sr-only"
 								}
+								data-connection-status=""
+								role="status"
 							>
-								<span
-									className={cn(
-										"size-1.5 rounded-full",
-										socket.connected
-											? "bg-emerald-500"
-											: "bg-muted-foreground/50"
-									)}
-								/>
-								{socket.connected ? "live" : "offline"}
+								{reconnecting ? (
+									<>
+										<Loader2 aria-hidden className="size-3 animate-spin" />
+										Reconnecting…
+									</>
+								) : null}
 							</span>
 						</div>
-						<div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground text-xs">
+						{/* Below sm the meta collapses to one truncated line. */}
+						<p className="truncate font-mono text-muted-foreground text-xs sm:hidden">
+							{game.shortName} · {location.city} · {plan.name.split(" ")[0]}
+						</p>
+						<div className="hidden flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground text-xs sm:flex">
 							<span>{game.name}</span>
 							<span className="inline-flex items-center gap-1">
 								<MapPin className="size-3" />
@@ -276,7 +281,7 @@ export function PanelHeader() {
 				<PowerControls />
 			</div>
 			{server.status === "active" ? (
-				<LiveMeters className={onConsole ? "hidden sm:grid" : undefined} />
+				<LiveMeters className={onOverview ? undefined : "hidden sm:grid"} />
 			) : null}
 		</header>
 	);

@@ -55,6 +55,11 @@ export function filterFrame(
 			return hasPermission(access, "players") ? message : null;
 		case "schedule":
 			return hasPermission(access, "schedules") ? message : null;
+		case "job":
+			// v3 H7: raw provisioning output only for `settings` holders.
+			return hasPermission(access, "settings") || message.logAppend === ""
+				? message
+				: { ...message, logAppend: "" };
 		default:
 			return message;
 	}
@@ -312,6 +317,10 @@ export function createSocketRoutes(deps: AppDeps) {
 						send(ws, { message: "Failed to load server state", type: "error" });
 					}
 					ready = true;
+					const disk = bus.getDisk(serverId);
+					if (disk && disk.level !== null) {
+						send(ws, disk);
+					}
 					for (const message of backlog.splice(0)) {
 						if (message.type !== "console") {
 							send(ws, message);

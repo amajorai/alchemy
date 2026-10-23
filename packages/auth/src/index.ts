@@ -39,8 +39,20 @@ export interface VerificationEmail {
 }
 
 export interface CreateAuthOptions {
+	/** SameSite of the session cookies (v3 H14; default "lax"). */
+	cookieSameSite?: "lax" | "none" | "strict";
 	/** Extra trusted origins (desktop apps, browser extension, additional web origins). */
 	desktopOrigins?: readonly string[];
+	/**
+	 * Native app schemes trusted for redirects and Origin checks (v3 H14,
+	 * NATIVE_APP_ORIGINS); default `["alchemy://"]`.
+	 */
+	nativeOrigins?: readonly string[];
+	/**
+	 * v3 H14: in "production" a verification sender is mandatory (createAuth
+	 * throws without one) and the Expo dev origins are not trusted.
+	 */
+	nodeEnv?: "development" | "production" | "test";
 	/**
 	 * @deprecated The generic client checkout endpoint is not mounted (it let
 	 * clients attach arbitrary metadata to checkouts); kept for compatibility.
@@ -48,12 +60,41 @@ export interface CreateAuthOptions {
 	polarProducts?: Record<string, string>;
 	/**
 	 * Delivers email verification links. When set, sign-up sends one and
-	 * email/password sign-in requires a verified address; when unset, email
-	 * verification is off (invites still require a verified address).
+	 * email/password sign-in requires a verified address. Required in
+	 * production; elsewhere, without it email verification is off (invites
+	 * still require a verified address).
 	 */
 	sendVerificationEmail?: (email: VerificationEmail) => Promise<void>;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
+}
+
+/** Session cookie cache (v3 H14): sessions are re-read from Mongo every 5 min. */
+export const SESSION_COOKIE_CACHE_SECONDS = 300;
+/** Expo dev client / Metro origins, trusted outside production only. */
+export const DEV_NATIVE_ORIGINS = ["exp://", "http://localhost:8081"] as const;
+export const DEFAULT_NATIVE_ORIGINS = ["alchemy://"] as const;
+
+/** Better Auth `trustedOrigins` (v3 H14). */
+export function trustedOrigins(
+	env: Pick<AuthConfig, "CORS_ORIGIN">,
+	options: Pick<
+		CreateAuthOptions,
+		"desktopOrigins" | "nativeOrigins" | "nodeEnv"
+	>
+): string[] {
+	const native =
+		options.nativeOrigins && options.nativeOrigins.length > 0
+			? options.nativeOrigins
+			: DEFAULT_NATIVE_ORIGINS;
+	return [
+		...new Set([
+			env.CORS_ORIGIN,
+			...(options.desktopOrigins ?? []),
+			...native,
+			...(options.nodeEnv === "production" ? [] : DEV_NATIVE_ORIGINS),
+		]),
+	];
 }
 
 function polarPlugins(env: AuthConfig, options: CreateAuthOptions) {
@@ -98,11 +139,16 @@ export function createAuth(
 		? { desktopOrigins: optionsOrOrigins as readonly string[] }
 		: (optionsOrOrigins as CreateAuthOptions);
 	const { sendVerificationEmail } = options;
+	if (options.nodeEnv === "production" && !sendVerificationEmail) {
+		throw new Error(
+			"Email verification is required in production: configure RESEND_API_KEY and EMAIL_FROM"
+		);
+	}
 	const config = {
 		advanced: {
 			defaultCookieAttributes: {
 				httpOnly: true,
-				sameSite: "none",
+				sameSite: options.cookieSameSite ?? "lax",
 				secure: true,
 			},
 		},
@@ -110,7 +156,8 @@ export function createAuth(
 		database: mongodbAdapter(database),
 		emailAndPassword: {
 			enabled: true,
-			requireEmailVerification: Boolean(sendVerificationEmail),
+			requireEmailVerification:
+				options.nodeEnv === "production" || Boolean(sendVerificationEmail),
 		},
 		...(sendVerificationEmail
 			? {
@@ -133,14 +180,13 @@ export function createAuth(
 				}
 			: {}),
 		plugins: [...polarPlugins(env, options), expo(), bearer()],
+		// v3 H14: limits sign-in / sign-up attempts across API instances.
+		rateLimit: { enabled: true, storage: "database" },
 		secret: env.BETTER_AUTH_SECRET,
-		trustedOrigins: [
-			env.CORS_ORIGIN,
-			...(options.desktopOrigins ?? []),
-			"alchemy://",
-			"exp://",
-			"http://localhost:8081",
-		],
+		session: {
+			cookieCache: { enabled: true, maxAge: SESSION_COOKIE_CACHE_SECONDS },
+		},
+		trustedOrigins: trustedOrigins(env, options),
 	} satisfies BetterAuthOptions;
 	return betterAuth(config);
 }

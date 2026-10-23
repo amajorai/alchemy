@@ -9,7 +9,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
 import { getAuthHeaders, serverSocketUrl } from "@/lib/api";
+import type { DiskFrame } from "@/lib/disk";
 import { stripAnsi } from "@/lib/format";
+import { JobStatusTracker } from "@/lib/jobs";
 
 /** Console lines kept in memory on the device. */
 const MAX_CONSOLE_LINES = 1000;
@@ -48,7 +50,17 @@ export interface ServerSocketState {
 	accessRevoked: boolean;
 	connection: SocketConnection;
 	consoleLines: ConsoleLine[];
+	/**
+	 * Latest `disk` frame (v3 H9, agents with "disk-events"); null until one
+	 * arrives on this connection.
+	 */
+	disk: DiskFrame | null;
 	install: { message: string; progress: number } | null;
+	/**
+	 * Bumped whenever a provisioning job appears or changes status (`job`
+	 * frames), so the screen can refetch the job summaries.
+	 */
+	jobsVersion: number;
 	lastError: string | null;
 	/** Latest player list pushed by the server (only with the `players` permission). */
 	players: PlayersSnapshot | null;
@@ -61,7 +73,9 @@ const INITIAL_STATE: ServerSocketState = {
 	accessRevoked: false,
 	connection: "connecting",
 	consoleLines: [],
+	disk: null,
 	install: null,
+	jobsVersion: 0,
 	lastError: null,
 	players: null,
 	powerState: null,
@@ -101,6 +115,7 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 		let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 		let pingTimer: ReturnType<typeof setInterval> | null = null;
 		let fatal = false;
+		const jobStatuses = new JobStatusTracker();
 
 		const clearTimers = () => {
 			if (reconnectTimer) {
@@ -128,6 +143,18 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 				return;
 			}
 			const message = parsed.data;
+			if (message.type === "job") {
+				// One frame per log line for settings holders: only a new job or a
+				// status change is worth a refetch. Checked outside the state
+				// updater, which React may run twice.
+				if (jobStatuses.changed(message.jobId, message.status)) {
+					setState((prev) => ({
+						...prev,
+						jobsVersion: prev.jobsVersion + 1,
+					}));
+				}
+				return;
+			}
 			setState((prev) => {
 				switch (message.type) {
 					case "init":
@@ -136,6 +163,8 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 							consoleLines: toLines(message.consoleLines).slice(
 								-MAX_CONSOLE_LINES
 							),
+							// A still-raised disk level is replayed right after init.
+							disk: null,
 							lastError: null,
 							powerState: message.server.powerState,
 							server: message.server,
@@ -175,6 +204,16 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 						return { ...prev, lastError: message.message };
 					case "players":
 						return { ...prev, players: message.players };
+					case "disk":
+						return {
+							...prev,
+							disk: {
+								at: message.at,
+								level: message.level,
+								usedPct: message.usedPct,
+							},
+						};
+
 					case "access":
 						if (message.access === null) {
 							return { ...prev, accessRevoked: true };

@@ -114,14 +114,17 @@ export function isUnsafeMemberName(name: string): boolean {
 	return normalized.split("/").includes("..");
 }
 
+/** Member names of an archive, listed as the data owner (v3 H3). */
 async function listMembers(
 	archive: string,
-	kind: ArchiveKind
+	kind: ArchiveKind,
+	identity: { gid?: number; uid?: number }
 ): Promise<string[]> {
+	const options = { ...identity, timeoutMs: ARCHIVE_TIMEOUT_MS };
 	const result =
 		kind === "zip"
-			? await exec(["unzip", "-Z1", archive], { timeoutMs: ARCHIVE_TIMEOUT_MS })
-			: await exec(["tar", "-tf", archive], { timeoutMs: ARCHIVE_TIMEOUT_MS });
+			? await exec(["unzip", "-Z1", archive], options)
+			: await exec(["tar", "-tf", archive], options);
 	if (result.code !== 0) {
 		throw new AgentError(
 			"invalid_params",
@@ -161,9 +164,10 @@ export async function extractArchive(
 	await assertArchiveFits(
 		options.archive,
 		kind,
-		options.limits ?? (await extractLimits(options.destination))
+		options.limits ?? (await extractLimits(options.destination)),
+		scope.owner()
 	);
-	const members = await listMembers(options.archive, kind);
+	const members = await listMembers(options.archive, kind, identity);
 	const unsafe = members.find(isUnsafeMemberName);
 	if (unsafe !== undefined) {
 		throw new AgentError(

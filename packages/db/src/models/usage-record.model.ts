@@ -10,6 +10,11 @@ export const USAGE_RECORD_STATUSES = ["pending", "sent"] as const;
 export type UsageRecordStatus = (typeof USAGE_RECORD_STATUSES)[number];
 
 export interface UsageRecordFields {
+	/**
+	 * Ids of the meter advances already added to this bucket (the latest
+	 * few), so replaying a pending advance never counts it twice (v3 H11).
+	 */
+	appliedMeters: string[];
 	/** Failed ingest attempts since the last success (outbox backoff, F7b). */
 	attempts: number;
 	/**
@@ -47,6 +52,7 @@ export interface UsageRecordFields {
 
 const usageRecordSchema = new Schema<UsageRecordFields>(
 	{
+		appliedMeters: { default: () => [], type: [String] },
 		attempts: { default: 0, type: Number },
 		inflightMinutesHibernated: { default: null, type: Number },
 		inflightMinutesRunning: { default: null, type: Number },
@@ -76,14 +82,21 @@ usageRecordSchema.index(
 	{ periodStart: 1, planId: 1, serverId: 1 },
 	{ unique: true }
 );
-usageRecordSchema.index({ periodStart: -1, userId: 1 });
-usageRecordSchema.index({ nextAttemptAt: 1, status: 1 });
+/** Per-user usage history (key order matters, v3 H8). */
+usageRecordSchema.index({ userId: 1, periodStart: -1 });
+/** Outbox drain: pending records whose backoff elapsed. */
+usageRecordSchema.index({ status: 1, nextAttemptAt: 1 });
 
 /**
  * Indexes replaced by the plan-keyed bucket index; dropped by `syncIndexes`
  * (the old unique {periodStart, serverId} would reject a second bucket).
  */
-export const OBSOLETE_USAGE_RECORD_INDEXES = ["periodStart_1_serverId_1"];
+export const OBSOLETE_USAGE_RECORD_INDEXES = [
+	"periodStart_1_serverId_1",
+	// v3 H8: alphabetised compound keys, replaced by the orders above.
+	"periodStart_-1_userId_1",
+	"nextAttemptAt_1_status_1",
+];
 
 export type UsageRecordDoc = HydratedDocument<UsageRecordFields>;
 

@@ -21,6 +21,7 @@ import { GameCard } from "@/components/marketing/game-card";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { TerminalDemo } from "@/components/marketing/terminal-demo";
 import { SiteFooter } from "@/components/site-footer";
+import { POPULAR_PLAN_ID } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
 
 const FEATURES = [
@@ -310,7 +311,7 @@ export default function Home() {
 							>
 								<div className="flex items-center justify-between">
 									<h3 className="font-medium text-[15px]">{plan.name}</h3>
-									{plan.highlight ? (
+									{plan.id === POPULAR_PLAN_ID ? (
 										<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] text-foreground uppercase tracking-wider">
 											Popular
 										</span>

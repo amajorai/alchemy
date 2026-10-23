@@ -6,7 +6,8 @@ import {
 	ApiRequestError,
 	canUse,
 	checkoutServer,
-	fetchWakerLocations,
+	fetchCatalog,
+	fetchLatestJob,
 	getSessionUser,
 	isShared,
 	listServers,
@@ -15,7 +16,9 @@ import {
 	wakeServer,
 	wakesOnConnect,
 } from "@/lib/api";
+import { deployUrl, type GameOffer, recommendedOffers } from "@/lib/catalog";
 import { gameLabel, isTransitional, serverBadge } from "@/lib/format";
+import { type JobRow, jobLine } from "@/lib/jobs";
 import { requestBadgeRefresh } from "@/lib/messages";
 import { type ExtensionSettings, getSettings } from "@/lib/settings";
 
@@ -26,7 +29,11 @@ type ViewState =
 	| { kind: "signed-out" }
 	| { kind: "error"; message: string }
 	| {
+			/** Newest provisioning job per server that is changing or failed. */
+			jobs: Record<string, JobRow>;
 			kind: "ready";
+			/** Recommended plan per game, for the empty state (v3 U1). */
+			offers: GameOffer[];
 			servers: GameServerDto[];
 			user: SessionUser;
 			/** Undefined when the catalog could not be loaded. */
@@ -120,11 +127,13 @@ function CopyButton({ text }: { text: string }) {
 }
 
 function ServerItem({
+	job,
 	onAction,
 	server,
 	wakerLocations,
 	webUrl,
 }: {
+	job: JobRow | undefined;
 	onAction: (server: GameServerDto, action: QuickAction) => Promise<void>;
 	server: GameServerDto;
 	wakerLocations: string[] | undefined;
@@ -197,6 +206,11 @@ function ServerItem({
 			{server.pendingPlanId ? (
 				<div className="warning small">Changing plan…</div>
 			) : null}
+			{job ? (
+				<div className={`small ${job.status === "failed" ? "error" : "muted"}`}>
+					{jobLine(job)}
+				</div>
+			) : null}
 			{server.connectAddress ? (
 				<CopyButton text={server.connectAddress} />
 			) : (
@@ -233,6 +247,59 @@ function ServerItem({
 	);
 }
 
+/** Servers whose latest job is worth a line: changing, or failed. */
+function needsJob(server: GameServerDto): boolean {
+	return isTransitional(server.status) || server.status === "error";
+}
+
+/** Latest job of each changing or failed server; a failed lookup just omits it. */
+async function fetchJobs(
+	servers: GameServerDto[]
+): Promise<Record<string, JobRow>> {
+	const entries = await Promise.all(
+		servers.filter(needsJob).map(async (server) => {
+			try {
+				return [server.id, await fetchLatestJob(server.id)] as const;
+			} catch {
+				return [server.id, null] as const;
+			}
+		})
+	);
+	const jobs: Record<string, JobRow> = {};
+	for (const [id, job] of entries) {
+		if (job) {
+			jobs[id] = job;
+		}
+	}
+	return jobs;
+}
+
+function OfferItem({ offer, webUrl }: { offer: GameOffer; webUrl: string }) {
+	const onClick = useCallback(
+		() => openTab(deployUrl(webUrl, offer)),
+		[offer, webUrl]
+	);
+	return (
+		<li>
+			<button
+				className="offer"
+				onClick={onClick}
+				title={`Deploy ${offer.gameName} on ${offer.planName}`}
+				type="button"
+			>
+				<span className="offer-main">
+					<span className="offer-game">{offer.gameName}</span>
+					<span className="muted small">
+						{offer.planName} · {offer.specs}
+						{offer.recommended ? " · Recommended" : ""}
+					</span>
+				</span>
+				<span className="offer-price">{offer.price}</span>
+			</button>
+		</li>
+	);
+}
+
 /** Resolve what the popup should show: signed out, an error, or the server list. */
 async function fetchView(): Promise<ViewState> {
 	try {
@@ -240,12 +307,20 @@ async function fetchView(): Promise<ViewState> {
 		if (!user) {
 			return { kind: "signed-out" };
 		}
-		const [servers, wakerLocations] = await Promise.all([
+		const [servers, catalog] = await Promise.all([
 			listServers(),
-			// The wake hint is optional: a catalog failure must not hide the list.
-			fetchWakerLocations().catch(() => undefined),
+			// The wake hint and offers are optional: a catalog failure must not hide the list.
+			fetchCatalog().catch(() => null),
 		]);
-		return { kind: "ready", servers, user, wakerLocations };
+		const jobs = await fetchJobs(servers);
+		return {
+			jobs,
+			kind: "ready",
+			offers: servers.length === 0 ? recommendedOffers(catalog) : [],
+			servers,
+			user,
+			wakerLocations: catalog?.wakerLocations,
+		};
 	} catch (error) {
 		if (error instanceof ApiRequestError && error.status === 401) {
 			return { kind: "signed-out" };
@@ -393,6 +468,17 @@ function App() {
 					{view.servers.length === 0 ? (
 						<section className="center stack">
 							<p className="muted">No servers yet.</p>
+							{view.offers.length > 0 ? (
+								<ul aria-label="Recommended plans" className="offers">
+									{view.offers.map((offer) => (
+										<OfferItem
+											key={offer.gameId}
+											offer={offer}
+											webUrl={settings?.webUrl ?? ""}
+										/>
+									))}
+								</ul>
+							) : null}
 							<button
 								className="btn btn-primary"
 								onClick={openDeploy}
@@ -405,6 +491,7 @@ function App() {
 						<ul className="servers">
 							{view.servers.map((server) => (
 								<ServerItem
+									job={view.jobs[server.id]}
 									key={server.id}
 									onAction={onAction}
 									server={server}

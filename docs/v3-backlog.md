@@ -611,3 +611,124 @@ I checked a few claims against the repo (read-only). Confirmed: `MAX_BACKUPS = 2
 - **Out of this round:**
   - F2 (offsite backups) is the top pick for v4. It needs bucket provisioning and a presign helper.
   - F3 (API keys) is the second v4 pick, because it touches every route's auth path.
+---
+
+## v3 interfaces (Step 0, landed)
+
+The contract is in `packages/shared/src`. Import each module by its subpath (`@alchemy/shared/<module>`). Everything new is additive or has a default, so pre-v3 agents, APIs and stored documents still parse. The contract tests are in `packages/shared/src/v3-contract.test.ts`.
+
+### Where the contract differs from Step 0 as written
+
+- **Payload limit.** `AGENT_MAX_PAYLOAD_BYTES = 2 MiB` applies to every agent frame except `rpc_result`. An `rpc_result` that answers a pending call may be up to `AGENT_MAX_RPC_RESULT_BYTES = 8 MiB`, because `fs.readText` returns up to `TEXT_FILE_MAX_BYTES = 5 MiB` (the existing editor and log viewer limit). If a result is too large, only that call fails with `too_large`; the tunnel stays open. These replies are not charged to the byte bucket.
+- **Disk event shape.** The event is `{event: "disk", level: 85|95|98|null, usedPct}`. It uses the `event` discriminator like every other `AgentEvent`. `level: null` means usage fell below every threshold minus `DISK_HYSTERESIS_PERCENT`, so the banner can clear.
+- **Images.** `image` accepts a tag or a digest (`ImageReferenceSchema`). The catalog still holds tags. `imageTag` holds the same tag reference, which is the input for the digest resolver.
+- **Truncate or reject.** Free-text fields are truncated with `truncatedString(max)` instead of rejected: console lines, error messages, state reasons, install messages and player names. Rejecting them would drop whole frames from old agents. Ids, names, hostnames and arrays are rejected when they exceed their bound.
+- **Agent features.** The agent advertises `ADVERTISED_FEATURES` from `apps/agent/src/agent.ts`, not `[...AGENT_FEATURES]`. Add a feature to that list only once it is implemented.
+
+### protocol.ts
+
+| Export | Contract |
+|---|---|
+| `AGENT_FEATURES` | Adds `"disk-events"`, `"owned-reads"` and `"hardened-runtime"`. `hasAgentFeature(features, feature)` handles an absent list. |
+| Tunnel limits | `AGENT_MAX_PAYLOAD_BYTES`, `AGENT_MAX_RPC_RESULT_BYTES`, `TEXT_FILE_MAX_BYTES`, `AGENT_RATE_LIMIT_MESSAGES_PER_SECOND = 50`, `AGENT_RATE_LIMIT_BYTES_PER_SECOND = 4 MiB` (burst is 2 s of each). |
+| Field bounds | `CONSOLE_EVENT_MAX_LINES = 500`, `CONSOLE_LINE_MAX_CHARS = 4096`, `ERROR_MESSAGE_MAX_CHARS = 1024`, `NAME_MAX_CHARS = 64`, `ID_MAX_CHARS = 128`, `HOSTNAME_MAX_CHARS = 253`, `FS_LIST_MAX_ENTRIES`, `PATH_MAX_CHARS`, `FILE_NAME_MAX_CHARS`. `hello.publicIpv4` / `publicIpv6` are `z.ipv4()` / `z.ipv6()`. |
+| Disk | `DISK_LEVELS`, `DiskLevelSchema`, `DiskEventSchema` (also a member of `AgentEventSchema`), `diskLevelFor(usedPct)`, `DISK_FULL_PERCENT = 98`, `DISK_HYSTERESIS_PERCENT = 2`, `BACKUP_FREE_SPACE_FACTOR = 1.2`, `BACKUP_MIN_FREE_RATIO = 0.1`, `DU_INTERVAL_MS`. |
+| `RpcErrorCodeSchema` | Adds `"disk_full"`. The server maps it to HTTP 507. |
+| `backup.create` | Params gain `scheduleId?`. `BackupSchema` gains `scheduleId?`. |
+| `GameRuntimeConfigSchema` | `ports[]` is `RuntimePortSchema {port, protocol, public}`. `public` defaults to `true`. `container: ContainerSettingsSchema {capAdd: string[], pidsLimit}` defaults from the catalog defaults. The server already fills both from `gameContainerLimits(game)` and the catalog `public` flag. |
+
+### games.ts
+
+- **Variables.** Variables gain `generate?: "random32"` and `forceEmpty?: boolean`. `CS2_RCONPW` and `SRCDS_RCONPW` generate; `SRCDS_PW` is `forceEmpty`. `resolveGameEnv` already emits `""` for `forceEmpty` keys.
+- **Secret helpers.** `WEAK_SECRETS`, `isWeakSecret(value)`, `GENERATED_SECRET_BYTES = 24`, `generatedVariableKeys(game)`, `hasPublicRcon(game)`.
+- **Game fields.** Games gain `imageTag`, `capAdd?`, `pidsLimit?` and `recommendedPlan: PlanId`. The recommended plans are java ember, bedrock spark, tf2 ember and cs2 blaze.
+- **Container defaults.** `DEFAULT_CONTAINER_CAP_ADD`, `DEFAULT_CONTAINER_PIDS_LIMIT = 2048`, `CapabilitySchema`, `gameContainerLimits(game) -> {capAdd, pidsLimit}`.
+- **Image helpers.** `ImageReferenceSchema`, `isDigestPinnedImage(image)`, `imageRepository(image)`, `pinImageDigest(image, digest)`. The resolver writes `image = pinImageDigest(imageTag, digest)`.
+
+### schedules.ts
+
+- **Backup step.** The `backup` step gains `keepLast?` (`MIN_BACKUP_KEEP_LAST = 1` to `MAX_BACKUP_KEEP_LAST = 20`).
+- **Run reason.** `ScheduleRunSchema.reason?` takes `ScheduleRunReasonSchema` (`"creator_lost_permission"`).
+- **Creator.** `ScheduleDtoSchema.createdBy?: ScheduleCreatorSchema {id, name} | null`.
+
+### plans.ts
+
+- `PLAN_LIST` is sorted by `priceMonthlyCents` (then hourly price).
+- The `highlight` flag ("POPULAR") is unchanged. It is still on ember, the middle of the shared-vCPU tiers. The web decides how to present it.
+
+### players.ts
+
+- `PLAYERS_MAX = 500` bounds the list.
+- `PLAYER_NAME_MAX_CHARS = 64`; longer names are truncated.
+- `steamId` and `uuid` have a maximum of 64 characters.
+
+### api.ts
+
+- **Jobs.**
+  - `ProvisionJobStatusSchema`.
+  - `JobErrorClassSchema` (`provider_capacity`, `provider_rate_limited`, `provider_error`, `timeout`, `canceled`, `internal`).
+  - `JOB_LOG_TAIL_BYTES = 4096`.
+  - `JobSummaryDtoSchema {id, serverId, action, status, attempts, createdAt, startedAt, finishedAt, errorClass?, logTail?}`. Include `logTail` only for `settings` holders.
+  - `JobDetailDtoSchema` is the summary plus `{error, log}`.
+  - `JobsResponseSchema`.
+  - `ProvisionJobDtoSchema` is kept for older clients.
+- **WS frames.**
+  - New frame `{type: "disk", level, usedPct, at}`.
+  - `job` frames keep their shape. Sockets without `settings` get `logAppend: ""`.
+- **Health.** `HealthLiveDtoSchema {ok: true}` and `HealthReadyDtoSchema` (fields as in H12). `agentsOutdated` is optional. `ok: false` means the endpoint answers 503.
+- **Notifications.** `NotificationChannelDtoSchema` (`targetPreview`, never the target), `NotificationChannelsResponseSchema`, `CreateNotificationChannelResponseSchema {channel, signingSecret | null}` (the secret is returned only once) and `NotificationTestResponseSchema {ok, error}`.
+- **Stack env.** `GameServerStackEnvSchema` gains `GS_ALLOW_SMTP?` and `GS_USERNS_REMAP?`, each `"0" | "1"`.
+
+### notifications.ts (new)
+
+- **Events.**
+  - `NOTIFICATION_EVENTS` and `NotificationEventSchema`.
+  - `NOTIFICATION_EVENT_INFO` gives the label, description and severity of each event.
+  - `NotificationSeveritySchema` and `NOTIFICATION_SEVERITY_COLORS` (the Discord embed colours).
+- **Kinds.**
+  - `NOTIFICATION_KINDS` / `NotificationKindSchema` cover all four kinds.
+  - `DELIVERABLE_NOTIFICATION_KINDS` is discord, webhook and email. Slack is reserved but cannot be created yet.
+- **Inputs.**
+  - `NotificationChannelInputSchema {kind, target, events, enabled = true, name?}`. It validates the target per kind and removes duplicate events.
+  - `UpdateNotificationChannelInputSchema`: the server re-validates `target` against the stored kind with `isValidNotificationTarget`.
+  - `maskNotificationTarget(kind, target)`.
+- **Limits.** `MAX_NOTIFICATION_CHANNELS_PER_SERVER = 10`, `NOTIFICATION_MAX_FAILURES = 10`, `NOTIFICATION_DELIVERY_TIMEOUT_MS`, `NOTIFICATION_TARGET_MAX_CHARS`.
+- **Webhook signing.**
+  - Headers: `SIGNATURE_HEADER = "X-Alchemy-Signature"`, `EVENT_HEADER`, `DELIVERY_HEADER`. `DELIVERY_HEADER` carries the outbox id, which stays the same across retries.
+  - The header value is `t=<unix s>,v1=<hex hmac_sha256(secret, "<t>.<body>")>`.
+  - Helpers: `formatSignatureHeader`, `parseSignatureHeader`, `computeWebhookSignature` and `verifyWebhookSignature` (Web Crypto, constant time).
+  - `SIGNATURE_TOLERANCE_SECONDS = 300`, `WEBHOOK_SECRET_PREFIX = "whsec_"`.
+  - The body is `NotificationPayloadSchema {version: 1, id, event, severity, title, message, occurredAt, server {id, name}, data, test}`.
+
+### waker.ts
+
+`WakeRequest.username?` already existed (max 64), so there is no change.
+
+### What each component uses
+
+- **Agent.**
+  - Add each feature to `ADVERTISED_FEATURES` as it lands.
+  - Read `config.container` and `config.ports[].public`. Include them in `configHash` only once `hardened-runtime` ships.
+  - Send the `disk` event only after advertising `disk-events`.
+  - Throw `AgentError("disk_full", …)` when a write is refused because the disk is full.
+  - Store `scheduleId` in the backup metadata.
+  - Refuse a digest-less `image` only when the production flag is on (`isDigestPinnedImage`).
+- **Server.**
+  - Gate on `hasAgentFeature(hello.features, …)`.
+  - Generate secrets with `generatedVariableKeys` and `GENERATED_SECRET_BYTES`, and assert `!isWeakSecret` when `hasPublicRcon(game)`.
+  - Enforce the tunnel limits with the constants above.
+  - Return `JobSummaryDto[]` and `JobDetailDto`.
+  - Rotate backups with `step.keepLast` and `Backup.scheduleId`.
+  - Publish the `disk` WS frame.
+  - Skip runs with `reason: "creator_lost_permission"`.
+  - Build health responses from `HealthReadyDtoSchema`.
+  - Validate notification inputs, deliver them and sign them with the `notifications.ts` helpers.
+- **Infra.**
+  - Write digests with `pinImageDigest(game.imageTag, digest)`.
+  - Read `GS_ALLOW_SMTP` and `GS_USERNS_REMAP` from the parsed stack env.
+- **Web, native and extension.**
+  - Use `PLAN_LIST` (already sorted) and `game.recommendedPlan`.
+  - Use `JobSummaryDto` and `JobDetailDto`. A 403 or 404 from the detail route means the log is shown only to admins.
+  - Show `ScheduleDto.createdBy` and `lastRun.reason`, and add the `keepLast` field to the editor.
+  - Use the `disk` WS frame.
+  - Use the notification DTOs, `NOTIFICATION_EVENT_INFO` and `DELIVERABLE_NOTIFICATION_KINDS`.

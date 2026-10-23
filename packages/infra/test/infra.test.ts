@@ -176,9 +176,12 @@ describe("helpers", () => {
 		});
 		expect(script.startsWith("#!/bin/bash")).toBe(true);
 		expect(script).toContain("203.0.113.9");
-		expect(script).toContain("get.docker.com");
+		// v3 H5: Docker from its apt repo (pinned key), Bun from a pinned zip.
+		expect(script).toContain("https://download.docker.com/linux/ubuntu");
+		expect(script).not.toContain("get.docker.com");
 		expect(script).toContain(`docker pull ${GAMES["minecraft-java"].image}`);
-		expect(script).toContain("bun.sh/install");
+		expect(script).toContain("alchemy-install-bun");
+		expect(script).not.toContain("bun.sh/install");
 		expect(Buffer.byteLength(script)).toBeLessThan(24 * 1024);
 		expect(() => gameServerUserData({ image: "evil; rm -rf /" })).toThrow();
 		expect(() =>
@@ -430,9 +433,9 @@ describe("platform wakers", () => {
 	test("waker cloud-init installs Bun and enables non-local binds, no Docker", () => {
 		const script = wakerUserData();
 		expect(script.startsWith("#!/bin/bash")).toBe(true);
-		expect(script).toContain("bun.sh/install");
+		expect(script).toContain("alchemy-install-bun");
 		expect(script).toContain("net.ipv4.ip_nonlocal_bind = 1");
-		expect(script).not.toContain("get.docker.com");
+		expect(script).not.toContain("docker");
 	});
 
 	test("the waker bundles into one Bun file", async () => {

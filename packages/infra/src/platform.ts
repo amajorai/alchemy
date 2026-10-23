@@ -40,10 +40,17 @@ import { Effect } from "effect";
 
 import { controlPlaneUserData, wakerUserData } from "./cloud-init";
 import { lookupZone, normalizeDomain } from "./dns";
+import type { BackupConfig } from "./platform-backup";
+import { readBackupInputs } from "./platform-backup";
+import {
+	PLATFORM_BUNDLE_CACHE_DIR,
+	PLATFORM_CURRENT_DIR,
+} from "./platform-paths";
 import PlatformSupervisor, {
 	API_PORT,
-	PLATFORM_REPO_DIR,
+	DEFAULT_PROVISIONER_DRAIN_MS,
 	PlatformDeployment,
+	supervisorStopTimeoutSec,
 } from "./platform-supervisor";
 import { stateLayer } from "./state";
 import { buildWakerBundle } from "./waker-bundle";
@@ -62,6 +69,8 @@ const API_PASSTHROUGH = [
 	"ALCHEMY_STATE_URL",
 	// Shared secret of the internal waker API (also written to every waker).
 	"WAKER_TOKEN",
+	// v3 H13: Mongo has its own point-in-time backups (no mongodump timer).
+	"MONGO_HAS_PITR",
 ];
 /** Prefixes copied from the deploy environment into the API env. */
 const API_PASSTHROUGH_PREFIXES = [
@@ -114,6 +123,8 @@ export interface PlatformInputs {
 	readonly apiEnv: Record<string, string>;
 	readonly apiHost: string;
 	readonly appHost: string;
+	/** Platform backups (`PLATFORM_BACKUP_S3_*`, v3 H13); null = off. */
+	readonly backup: BackupConfig | null;
 	readonly destroyState: boolean;
 	readonly dnsZone: string | undefined;
 	readonly dnsZoneId: string | undefined;
@@ -127,7 +138,11 @@ export interface PlatformInputs {
 	readonly sshAllowedCidrs: string[];
 	readonly sshKeys: string[];
 	readonly stateVolumeGb: number;
+	/** `TimeoutStopSec` of the supervisor: `PROVISIONER_DRAIN_MS` + 60 s (v3 H12). */
+	readonly stopTimeoutSec: number;
 	readonly wakers: WakerInputs;
+	/** Operator warnings printed at plan time. */
+	readonly warnings: string[];
 }
 
 const optional = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
@@ -162,6 +177,8 @@ export const collectApiEnv = (
 	const apiUrl = `https://${hosts.apiHost}`;
 	const appUrl = `https://${hosts.appHost}`;
 	const apiEnv: Record<string, string> = {
+		// Agent/waker bundles shared by every provisioner job (v3 F4).
+		ALCHEMY_BUNDLE_CACHE: PLATFORM_BUNDLE_CACHE_DIR,
 		BETTER_AUTH_URL: apiUrl,
 		CONTROL_PLANE_URL: apiUrl,
 		CORS_ORIGIN: appUrl,
@@ -171,7 +188,8 @@ export const collectApiEnv = (
 		PUBLIC_WEB_URL: appUrl,
 		...passthrough,
 		...overrides,
-		ALCHEMY_REPO_ROOT: PLATFORM_REPO_DIR,
+		// The supervisor replaces it with the concrete release directory.
+		ALCHEMY_REPO_ROOT: PLATFORM_CURRENT_DIR,
 		HCLOUD_TOKEN:
 			optional(env, "PROVISIONER_HCLOUD_TOKEN") ??
 			requireEnv(env, "HCLOUD_TOKEN"),
@@ -254,6 +272,49 @@ export const readWakerInputs = (env: NodeJS.ProcessEnv): WakerInputs => {
 	};
 };
 
+const POSITIVE_INTEGER = /^[1-9]\d*$/;
+
+/** `PROVISIONER_DRAIN_MS` of the API (default 20 min). */
+export const provisionerDrainMs = (
+	apiEnv: Readonly<Record<string, string | undefined>>
+): number => {
+	const raw = apiEnv.PROVISIONER_DRAIN_MS?.trim();
+	if (!raw) {
+		return DEFAULT_PROVISIONER_DRAIN_MS;
+	}
+	if (!POSITIVE_INTEGER.test(raw)) {
+		throw new Error(
+			`PROVISIONER_DRAIN_MS must be a positive integer (got "${raw}")`
+		);
+	}
+	return Number(raw);
+};
+
+/**
+ * Plan-time warnings: a shared Hetzner project for the platform and the
+ * customer VMs (v3 H4: one abusive tenant could get the whole project
+ * locked), and local Alchemy state without backups (v3 H13).
+ */
+export const platformWarnings = (
+	env: NodeJS.ProcessEnv,
+	backup: BackupConfig | null
+): string[] => {
+	const warnings: string[] = [];
+	const provisionerToken = optional(env, "PROVISIONER_HCLOUD_TOKEN");
+	if (!provisionerToken || provisionerToken === optional(env, "HCLOUD_TOKEN")) {
+		warnings.push(
+			"PROVISIONER_HCLOUD_TOKEN is not set to a separate Hetzner project: customer VMs share the platform's project, so an abuse lock on one tenant locks the platform too. Create a dedicated customer project."
+		);
+	}
+	const state = (optional(env, "ALCHEMY_STATE") ?? "local").toLowerCase();
+	if (state === "local" && !backup) {
+		warnings.push(
+			"Game-server Alchemy state is local (ALCHEMY_STATE=local) and PLATFORM_BACKUP_S3_* is not set: losing the state Volume orphans every customer server. Use ALCHEMY_STATE=postgres or configure backups."
+		);
+	}
+	return warnings;
+};
+
 export const readPlatformInputs = (
 	env: NodeJS.ProcessEnv = process.env
 ): PlatformInputs => {
@@ -264,11 +325,14 @@ export const readPlatformInputs = (
 	if (!Number.isInteger(stateVolumeGb) || stateVolumeGb < 10) {
 		throw new Error("PLATFORM_STATE_VOLUME_GB must be an integer >= 10");
 	}
+	const apiEnv = collectApiEnv(env, { apiHost, appHost });
+	const backup = readBackupInputs(env);
 	return {
 		acmeEmail: optional(env, "PLATFORM_ACME_EMAIL"),
-		apiEnv: collectApiEnv(env, { apiHost, appHost }),
+		apiEnv,
 		apiHost,
 		appHost,
+		backup,
 		destroyState: env.PLATFORM_DESTROY_STATE === "true",
 		dnsZone: optional(env, "PLATFORM_DNS_ZONE"),
 		dnsZoneId: optional(env, "PLATFORM_DNS_ZONE_ID"),
@@ -285,7 +349,9 @@ export const readPlatformInputs = (
 		sshAllowedCidrs: splitList(env.PLATFORM_SSH_ALLOWED_CIDRS),
 		sshKeys: splitList(env.PLATFORM_SSH_KEYS),
 		stateVolumeGb,
+		stopTimeoutSec: supervisorStopTimeoutSec(provisionerDrainMs(apiEnv)),
 		wakers: readWakerInputs(env),
+		warnings: platformWarnings(env, backup),
 	};
 };
 
@@ -382,6 +448,9 @@ const deployWaker = (
 
 const platformProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readPlatformInputs());
+	for (const warning of inputs.warnings) {
+		yield* Effect.logWarning(warning);
+	}
 	const labels = { "alchemy-game-cloud/role": "control-plane" };
 
 	const firewall = yield* Firewall("ControlFirewall", {
@@ -461,10 +530,21 @@ const platformProgram = Effect.gen(function* () {
 				PLATFORM_API_ENV_B64: apiEnvB64,
 				PLATFORM_API_HOST: inputs.apiHost,
 				PLATFORM_APP_HOST: inputs.appHost,
+				// Restic + Mongo credentials of the backup timers ("" = off).
+				PLATFORM_BACKUP_ENV_B64: inputs.backup
+					? Buffer.from(
+							JSON.stringify({
+								config: inputs.backup,
+								databaseUrl: inputs.apiEnv.DATABASE_URL,
+							}),
+							"utf8"
+						).toString("base64")
+					: "",
 				PLATFORM_GIT_TOKEN: inputs.gitToken ?? "",
 				PLATFORM_RELEASE: inputs.release,
 				PLATFORM_REPO_REF: inputs.repoRef,
 				PLATFORM_REPO_URL: inputs.repoUrl,
+				PLATFORM_STOP_TIMEOUT_SEC: String(inputs.stopTimeoutSec),
 			},
 			server: control,
 			volume: stateVolume,

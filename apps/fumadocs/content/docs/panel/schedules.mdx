@@ -51,13 +51,21 @@ minutes** apart. Daylight-saving changes follow the time zone, so `0 2 * * *` in
 | --- | --- |
 | Power | `start`, `stop` or `restart` the game. Starting a hibernated server wakes it and waits up to 10 minutes for it to come online |
 | Command | Sends a console command, e.g. `say Restarting in 5 minutes`. Fails if the game isn't running |
-| Backup | Creates a backup and waits for it to finish (up to 30 minutes). Name tokens: `{date}` (YYYY-MM-DD), `{time}` (HH-mm), both in the schedule's time zone, plus `{schedule}` and `{server}`. Default: `Scheduled {date} {time}` |
+| Backup | Creates a backup and waits for it to finish (up to 30 minutes). Name tokens: `{date}` (YYYY-MM-DD), `{time}` (HH-mm), both in the schedule's time zone, plus `{schedule}` and `{server}`. Default: `Scheduled {date} {time}`. **Keep last** (1–20) deletes this schedule's oldest backups beyond that number after each successful backup |
 | Hibernate | Hibernates the server and waits for it to finish |
 | Wake | Wakes the server and waits for it to finish |
 | Wait | Pauses for 1 to 3600 seconds |
 
 The first step that fails stops the run, and the remaining steps are skipped. Each
 step adds a line such as `[2/4] backup: Scheduled 2026-10-23 04-00` to the run log.
+
+<Callout type="info" title="Daily backups and the 20-backup limit">
+  A server keeps at most 20 backups, so a daily backup schedule without **Keep
+  last** fails after 20 days. Set **Keep last**, for example to 7 for a week of
+  nightly backups. Rotation only deletes backups this schedule created; manual
+  backups and other schedules' backups are kept. It needs an up-to-date agent, so
+  **Redeploy** servers created before the feature existed.
+</Callout>
 
 ## Examples
 
@@ -110,5 +118,11 @@ wake the server at night just by joining.
 - A schedule can't be deleted while it is running. Deleting the server deletes its
   schedules.
 - Each server can have up to 20 schedules.
+- **Schedules run with their creator's permissions.** The list shows who created
+  each schedule. Before every run the creator's current access is checked; if they
+  were removed from the server or lost a permission a step needs, the run is
+  skipped and the schedule is disabled with **Disabled: creator lost permission**
+  (a `schedule.failed` [notification](/docs/panel/notifications) is sent).
+  Re-enabling it makes you its creator.
 
 See the [Schedules API](/docs/api/schedules) to manage them from scripts.

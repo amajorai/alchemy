@@ -7,10 +7,17 @@ name: Platform
 #   HCLOUD_TOKEN, ALCHEMY_STATE_URL (Postgres URL for Alchemy state; CI is
 #   stateless), DATABASE_URL, BETTER_AUTH_SECRET, POLAR_ACCESS_TOKEN,
 #   POLAR_WEBHOOK_SECRET, POLAR_PRODUCTS, GOOGLE_GENERATIVE_AI_API_KEY,
-#   PLATFORM_GIT_TOKEN (only for private repositories)
+#   PROVISIONER_HCLOUD_TOKEN (the separate customer Hetzner project; v3 H4),
+#   PLATFORM_GIT_TOKEN (only for private repositories),
+#   WAKER_TOKEN (only with PLATFORM_WAKER_LOCATIONS),
+#   PLATFORM_BACKUP_S3_ACCESS_KEY_ID, PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY,
+#   PLATFORM_BACKUP_PASSWORD (optional: control-plane backups, v3 H13)
 # and repository variables:
 #   PLATFORM_DOMAIN, PLATFORM_DNS_ZONE (optional), PLATFORM_LOCATION (optional),
-#   PLATFORM_SSH_KEYS (optional), PLATFORM_ACME_EMAIL (optional)
+#   PLATFORM_SSH_KEYS (optional), PLATFORM_ACME_EMAIL (optional),
+#   PLATFORM_WAKER_LOCATIONS (optional), PROVISIONER_DRAIN_MS (optional),
+#   PLATFORM_BACKUP_S3_ENDPOINT, PLATFORM_BACKUP_S3_BUCKET,
+#   PLATFORM_BACKUP_S3_REGION (optional, with backups), MONGO_HAS_PITR (optional)
 
 on:
   pull_request:
@@ -18,6 +25,8 @@ on:
       - "packages/infra/**"
       - "packages/shared/**"
       - "apps/agent/src/service.ts"
+      - "apps/waker/**"
+      - "scripts/**"
       - "alchemy.run.ts"
       - ".github/workflows/platform.yml"
   push:
@@ -26,6 +35,8 @@ on:
       - "packages/infra/**"
       - "packages/shared/**"
       - "apps/agent/src/service.ts"
+      - "apps/waker/**"
+      - "scripts/**"
       - "alchemy.run.ts"
   workflow_dispatch:
     inputs:
@@ -56,14 +67,20 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
-      - name: Typecheck infra
+      - name: Typecheck infra (and scripts/)
         working-directory: packages/infra
         run: bunx tsc --noEmit
       - name: Test infra
         working-directory: packages/infra
         run: bun test
-      - name: Lint infra
-        run: bunx biome check packages/infra apps/agent/src/service.ts alchemy.run.ts
+      - name: Typecheck waker
+        working-directory: apps/waker
+        run: bunx tsc --noEmit
+      - name: Test waker
+        working-directory: apps/waker
+        run: bun test --timeout 30000
+      - name: Lint infra, waker and scripts
+        run: bunx biome check packages/infra apps/waker apps/agent/src/service.ts scripts alchemy.run.ts
 
   deploy:
     if: github.event_name == 'workflow_dispatch'
@@ -82,6 +99,17 @@ jobs:
       POLAR_PRODUCTS: ${{ secrets.POLAR_PRODUCTS }}
       GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
       PLATFORM_GIT_TOKEN: ${{ secrets.PLATFORM_GIT_TOKEN }}
+      PROVISIONER_HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN }}
+      PROVISIONER_DRAIN_MS: ${{ vars.PROVISIONER_DRAIN_MS }}
+      WAKER_TOKEN: ${{ secrets.WAKER_TOKEN }}
+      PLATFORM_WAKER_LOCATIONS: ${{ vars.PLATFORM_WAKER_LOCATIONS }}
+      PLATFORM_BACKUP_S3_ENDPOINT: ${{ vars.PLATFORM_BACKUP_S3_ENDPOINT }}
+      PLATFORM_BACKUP_S3_BUCKET: ${{ vars.PLATFORM_BACKUP_S3_BUCKET }}
+      PLATFORM_BACKUP_S3_REGION: ${{ vars.PLATFORM_BACKUP_S3_REGION }}
+      PLATFORM_BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.PLATFORM_BACKUP_S3_ACCESS_KEY_ID }}
+      PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY }}
+      PLATFORM_BACKUP_PASSWORD: ${{ secrets.PLATFORM_BACKUP_PASSWORD }}
+      MONGO_HAS_PITR: ${{ vars.MONGO_HAS_PITR }}
       PLATFORM_DOMAIN: ${{ vars.PLATFORM_DOMAIN }}
       PLATFORM_DNS_ZONE: ${{ vars.PLATFORM_DNS_ZONE }}
       PLATFORM_LOCATION: ${{ vars.PLATFORM_LOCATION }}

@@ -11,6 +11,7 @@
     "ios": "expo run:ios",
     "prebuild": "expo prebuild",
     "start": "expo start",
+    "test": "bun test",
     "web": "expo start --web"
   },
   "dependencies": {

@@ -83,3 +83,40 @@ export function provisionStepIndex(status: ServerStatus): number {
 			return PROVISION_STEPS.length;
 	}
 }
+
+/** Dashboard refresh while something is changing (v3 U10 adaptive polling). */
+export const DASHBOARD_FAST_POLL_MS = 5000;
+/** Dashboard refresh while every server is settled. */
+export const DASHBOARD_IDLE_POLL_MS = 60_000;
+
+/**
+ * Whether a server is mid-change from the dashboard's point of view: infra
+ * work in flight, an unconfirmed payment, or the game starting / stopping.
+ */
+export function isServerChanging(
+	server: Pick<GameServerDto, "status" | "powerState" | "pendingPlanId">
+): boolean {
+	if (TRANSITIONAL_STATUSES.has(server.status)) {
+		return true;
+	}
+	if (server.status === "pending_payment" || server.pendingPlanId) {
+		return true;
+	}
+	return (
+		server.status === "active" &&
+		(server.powerState === "starting" ||
+			server.powerState === "stopping" ||
+			server.powerState === "installing")
+	);
+}
+
+/** 5 s while any server is changing, otherwise 60 s. */
+export function dashboardPollInterval(
+	servers:
+		| readonly Pick<GameServerDto, "status" | "powerState" | "pendingPlanId">[]
+		| undefined
+): number {
+	return servers?.some(isServerChanging)
+		? DASHBOARD_FAST_POLL_MS
+		: DASHBOARD_IDLE_POLL_MS;
+}

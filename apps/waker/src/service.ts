@@ -38,6 +38,11 @@ const BUN_CANDIDATES = [
 	"/root/.bun/bin/bun",
 	"/usr/bin/bun",
 ];
+/**
+ * Pinned Bun installer written by cloud-init (`BUN_INSTALLER_PATH` in
+ * packages/infra/src/cloud-init.ts).
+ */
+const BUN_INSTALLER = "/usr/local/sbin/alchemy-install-bun";
 /** SIGKILL backstop after a stop signal (the waker stops in well under 10s). */
 const STOP_TIMEOUT_MS = 20_000;
 
@@ -66,21 +71,30 @@ const findBun = (): string | undefined => {
 	return BUN_CANDIDATES.find((candidate) => existsSync(candidate));
 };
 
-/** Cloud-init installs Bun; this is a fallback for VMs where it did not. */
+/**
+ * Cloud-init installs Bun. If it did not (a transient download failure),
+ * run the pinned, checksum-verified installer cloud-init wrote
+ * ({@link BUN_INSTALLER}); never `curl | bash` (v3 H5). Without the
+ * installer the unit fails and systemd retries.
+ */
 const ensureBun = (): string => {
 	const found = findBun();
 	if (found) {
 		return found;
 	}
-	log("bun not found, installing it to /usr/local/bin");
-	const result = spawnSync(
-		"/bin/sh",
-		["-c", "curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash"],
-		{ env: { ...process.env, HOME: "/root" }, stdio: "inherit" }
-	);
+	if (!existsSync(BUN_INSTALLER)) {
+		throw new Error(
+			`bun is not installed and ${BUN_INSTALLER} is missing (set WAKER_BUN_PATH or reprovision the VM)`
+		);
+	}
+	log(`bun not found, running ${BUN_INSTALLER}`);
+	const result = spawnSync(BUN_INSTALLER, [], {
+		env: { ...process.env, HOME: "/root" },
+		stdio: "inherit",
+	});
 	const installed = findBun();
 	if (result.status !== 0 || !installed) {
-		throw new Error("bun is not installed and could not be installed");
+		throw new Error(`bun is not installed and ${BUN_INSTALLER} failed`);
 	}
 	return installed;
 };

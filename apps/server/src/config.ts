@@ -9,7 +9,13 @@ export type ProvisionerDriverName = "local" | "alchemy";
 export type BillingMode = "subscription" | "usage" | "disabled";
 
 export interface AppConfig {
+	/** AGENT_IP_BINDING (v3 H10): bind agent tokens to their VM's addresses. */
+	agentIpBinding: boolean;
 	aiModel: string;
+	/** Alchemy state backend of the provisioner (v3 H12 readiness, H7 redaction). */
+	alchemyState: { kind: string; url: string | null };
+	/** SameSite of the Better Auth session cookies (v3 H14). */
+	authCookieSameSite: "lax" | "none" | "strict";
 	betterAuthSecret: string;
 	betterAuthUrl: string;
 	billingMode: BillingMode;
@@ -22,6 +28,8 @@ export interface AppConfig {
 	googleApiKey: string | null;
 	hcloudToken: string | null;
 	maxServersPerUser: number;
+	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
+	nativeAppOrigins: string[];
 	nodeEnv: "development" | "production" | "test";
 	polarAccessToken: string | null;
 	polarProducts: Record<string, string>;
@@ -29,6 +37,8 @@ export interface AppConfig {
 	polarSuccessUrl: string;
 	polarWebhookSecret: string | null;
 	port: number;
+	/** SIGTERM: wait this long for running provision jobs, then abort (v3 H12). */
+	provisionerDrainMs: number;
 	provisionerDriver: ProvisionerDriverName;
 	/** http(s) base URL agents dial. */
 	publicApiUrl: string;
@@ -78,14 +88,30 @@ export function parseWakerServerIds(
 const blank = (value: string | undefined | null): string | null =>
 	value && value.trim() !== "" ? value.trim() : null;
 
+/** Default of PROVISIONER_DRAIN_MS: 20 minutes (v3 H12). */
+export const DEFAULT_PROVISIONER_DRAIN_MS = 20 * 60_000;
+/** Default of NATIVE_APP_ORIGINS: the native app's scheme. */
+export const DEFAULT_NATIVE_APP_ORIGINS = ["alchemy://"];
+
+function splitList(value: string | undefined | null): string[] {
+	return (value ?? "")
+		.split(",")
+		.map((entry) => entry.trim())
+		.filter(Boolean);
+}
+
 /** Build the typed application config from the varlock-validated env. */
 export function loadConfig(env: CoercedEnvSchema): AppConfig {
-	const extraOrigins = (env.CORS_EXTRA_ORIGINS ?? "")
-		.split(",")
-		.map((o) => o.trim())
-		.filter(Boolean);
+	const extraOrigins = splitList(env.CORS_EXTRA_ORIGINS);
+	const nativeAppOrigins = splitList(env.NATIVE_APP_ORIGINS);
 	const config: AppConfig = {
+		agentIpBinding: env.AGENT_IP_BINDING === true,
 		aiModel: blank(env.AI_MODEL) ?? "gemini-2.5-flash",
+		alchemyState: {
+			kind: (blank(env.ALCHEMY_STATE) ?? "local").toLowerCase(),
+			url: blank(env.ALCHEMY_STATE_URL),
+		},
+		authCookieSameSite: env.AUTH_COOKIE_SAME_SITE ?? "lax",
 		betterAuthSecret: env.BETTER_AUTH_SECRET,
 		betterAuthUrl: env.BETTER_AUTH_URL,
 		billingMode: env.BILLING_MODE,
@@ -96,6 +122,10 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		googleApiKey: blank(env.GOOGLE_GENERATIVE_AI_API_KEY),
 		hcloudToken: blank(env.HCLOUD_TOKEN),
 		maxServersPerUser: env.MAX_SERVERS_PER_USER,
+		nativeAppOrigins:
+			nativeAppOrigins.length > 0
+				? nativeAppOrigins
+				: DEFAULT_NATIVE_APP_ORIGINS,
 		nodeEnv: env.NODE_ENV,
 		polarAccessToken: blank(env.POLAR_ACCESS_TOKEN),
 		polarProducts: parsePolarProducts(env.POLAR_PRODUCTS),
@@ -103,6 +133,8 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		polarSuccessUrl: env.POLAR_SUCCESS_URL,
 		polarWebhookSecret: blank(env.POLAR_WEBHOOK_SECRET),
 		port: env.PORT ?? 3000,
+		provisionerDrainMs:
+			env.PROVISIONER_DRAIN_MS ?? DEFAULT_PROVISIONER_DRAIN_MS,
 		provisionerDriver: env.PROVISIONER_DRIVER,
 		publicApiUrl: (blank(env.PUBLIC_API_URL) ?? env.BETTER_AUTH_URL).replace(
 			TRAILING_SLASHES,

@@ -2,14 +2,21 @@
 import { describe, expect, test } from "bun:test";
 
 import { GAMES } from "@alchemy/shared/games";
+import { PLANS } from "@alchemy/shared/plans";
 
 import {
 	buildCreateInput,
 	defaultVariables,
+	deploySearchParams,
 	firstIncompleteStep,
+	initialDeployState,
 	isLocationAllowed,
 	isPlanAllowed,
+	maxReachableStep,
+	partitionLocations,
 } from "./deploy-state";
+
+const suggest = () => "Suggested";
 
 describe("deploy-state", () => {
 	test("rejects plans that cannot run the game", () => {
@@ -95,5 +102,80 @@ describe("deploy-state", () => {
 				variables: {},
 			})
 		).toBe(1);
+	});
+
+	test("URL state round-trips (U7)", () => {
+		const state = initialDeployState(
+			new URLSearchParams(
+				"game=cs2&plan=blaze&location=fsn1&name=Scrims&step=4"
+			),
+			suggest
+		);
+		expect(state.draft).toMatchObject({
+			gameId: "cs2",
+			location: "fsn1",
+			name: "Scrims",
+			planId: "blaze",
+		});
+		expect(state.step).toBe(3);
+		expect(state.nameFromUrl).toBe(true);
+		const params = deploySearchParams(state.draft, state.step);
+		expect(params.toString()).toBe(
+			"game=cs2&plan=blaze&location=fsn1&name=Scrims&step=4"
+		);
+	});
+
+	test("an untouched (auto-suggested) name is not mirrored in the URL", () => {
+		const state = initialDeployState(new URLSearchParams("game=cs2"), suggest);
+		const params = deploySearchParams(state.draft, 1, false);
+		expect(params.has("name")).toBe(false);
+		const restored = initialDeployState(params, () => "Fresh");
+		expect(restored.nameFromUrl).toBe(false);
+		expect(restored.draft.name).toBe("Fresh");
+		expect(deploySearchParams(state.draft, 1, true).get("name")).toBe(
+			"Suggested"
+		);
+	});
+
+	test("a game deep link preselects the recommended plan on the plan step (U1)", () => {
+		const state = initialDeployState(new URLSearchParams("game=cs2"), suggest);
+		expect(state.draft.planId).toBe("blaze");
+		expect(state.draft.name).toBe("Suggested");
+		expect(state.nameFromUrl).toBe(false);
+		expect(state.step).toBe(1);
+	});
+
+	test("invalid URL values are dropped and the step is clamped", () => {
+		const state = initialDeployState(
+			new URLSearchParams("game=tf2&plan=spark&location=ash&step=4"),
+			suggest
+		);
+		// spark is not sold in Ashburn, so the region is dropped.
+		expect(state.draft.location).toBeNull();
+		expect(state.step).toBe(maxReachableStep(state.draft));
+		expect(state.step).toBe(2);
+		const junk = initialDeployState(
+			new URLSearchParams("game=nope&plan=nope&location=mars&step=9"),
+			suggest
+		);
+		expect(junk.draft).toMatchObject({
+			gameId: null,
+			location: null,
+			planId: null,
+		});
+		expect(junk.step).toBe(0);
+	});
+
+	test("regions are split into available and unavailable (U7)", () => {
+		const { available, unavailable } = partitionLocations(PLANS.spark);
+		expect(
+			available.every((loc) => PLANS.spark.locations.includes(loc.id))
+		).toBe(true);
+		expect(unavailable.map((loc) => loc.id).sort()).toEqual([
+			"ash",
+			"hil",
+			"sin",
+		]);
+		expect(partitionLocations(undefined).unavailable).toEqual([]);
 	});
 });

@@ -8,7 +8,7 @@ import {
 import {
 	formatCents,
 	gameMemoryMb,
-	LOCATION_LIST,
+	type LOCATION_LIST,
 	LOCATIONS,
 	type LocationId,
 	PLAN_LIST,
@@ -16,6 +16,7 @@ import {
 	planAvailableIn,
 	planSupportsGame,
 } from "@alchemy/shared/plans";
+import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import {
@@ -32,9 +33,21 @@ import { useCallback, useId, useState } from "react";
 
 import { ChoiceCard } from "@/components/choice-card";
 import { GameIcon } from "@/components/game-icon";
+import { PriceTag } from "@/components/price-tag";
 import { formatMemory, formatRate } from "@/lib/format";
+import {
+	type BillingMode,
+	isFreeBilling,
+	isRecommendedPlan,
+	POPULAR_PLAN_ID,
+} from "@/lib/plans-view";
 
-import { DEPLOY_STEPS, type DeployStep } from "./deploy-state";
+import {
+	DEPLOY_STEPS,
+	type DeployStep,
+	partitionLocations,
+	STEP_HEADING_ID,
+} from "./deploy-state";
 
 export function Stepper({
 	current,
@@ -111,7 +124,13 @@ function StepHeading({
 }) {
 	return (
 		<div className="mb-5">
-			<h2 className="font-semibold text-xl tracking-[-0.03em]">{title}</h2>
+			<h2
+				className="scroll-mt-4 font-semibold text-xl tracking-[-0.03em] outline-none"
+				id={STEP_HEADING_ID}
+				tabIndex={-1}
+			>
+				{title}
+			</h2>
 			{description ? (
 				<p className="mt-1 text-muted-foreground text-sm">{description}</p>
 			) : null}
@@ -175,17 +194,20 @@ function unsupportedReason(plan: Plan, game: GameDefinition): string | null {
 }
 
 export function StepPlan({
+	billingMode,
 	game,
 	location,
 	selected,
 	onSelect,
 }: {
+	billingMode: BillingMode;
 	game: GameDefinition;
 	location: LocationId | null;
 	selected: string | null;
 	onSelect: (id: string) => void;
 }) {
 	const region = location ? LOCATIONS[location] : undefined;
+	const free = isFreeBilling(billingMode);
 	return (
 		<fieldset>
 			<legend className="contents">
@@ -204,12 +226,12 @@ export function StepPlan({
 					} else if (region && !inRegion) {
 						reason = `Not available in ${region.city} — pick another region to use this plan`;
 					}
-					const recommended =
-						supported && plan.recommendedFor.includes(game.id);
+					const recommended = supported && isRecommendedPlan(plan, game);
 					return (
 						<ChoiceCard
 							checked={selected === plan.id}
 							disabled={!(supported && inRegion)}
+							disabledReason={reason}
 							key={plan.id}
 							name="plan"
 							onSelect={onSelect}
@@ -225,7 +247,7 @@ export function StepPlan({
 												{game.shortName}
 											</span>
 										) : null}
-										{plan.highlight ? (
+										{plan.id === POPULAR_PLAN_ID ? (
 											<span className="rounded-full border px-2 py-0.5 font-mono font-normal text-[10px] text-muted-foreground uppercase tracking-wider">
 												Popular
 											</span>
@@ -237,13 +259,8 @@ export function StepPlan({
 										{formatMemory(gameMemoryMb(plan))} for the game) ·{" "}
 										{plan.volumeGb} GB volume
 									</p>
-									{reason ? (
-										<p className="mt-1 text-amber-600 text-xs dark:text-amber-400">
-											{reason}
-										</p>
-									) : null}
 								</div>
-								<div className="shrink-0 sm:text-right">
+								<PriceTag className="shrink-0 sm:text-right" free={free}>
 									<p>
 										<span className="font-medium font-mono text-base">
 											{formatCents(plan.priceMonthlyCents)}
@@ -253,7 +270,7 @@ export function StepPlan({
 									<p className="font-mono text-[11px] text-muted-foreground">
 										or {formatRate(plan.priceHourlyCents)}/h
 									</p>
-								</div>
+								</PriceTag>
 							</div>
 						</ChoiceCard>
 					);
@@ -267,55 +284,90 @@ export function StepRegion({
 	plan,
 	selected,
 	onSelect,
+	onSwitchPlan,
 }: {
 	plan: Plan | undefined;
 	selected: string | null;
 	onSelect: (id: string) => void;
+	onSwitchPlan: () => void;
 }) {
+	const { available, unavailable } = partitionLocations(plan);
 	return (
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description={
-						plan
-							? `Pick the location closest to most of your players. Regions without ${plan.name} capacity are disabled.`
-							: "Pick the location closest to most of your players."
-					}
+					description="Pick the location closest to most of your players."
 					title="Choose a region"
 				/>
 			</legend>
 			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-				{LOCATION_LIST.map((loc) => {
-					const available = !plan || planAvailableIn(plan, loc.id);
-					return (
-						<ChoiceCard
-							checked={selected === loc.id}
-							disabled={!available}
-							key={loc.id}
-							name="location"
-							onSelect={onSelect}
-							value={loc.id}
-						>
-							<span className="font-mono text-[11px] text-muted-foreground uppercase">
-								{loc.id}
-							</span>
-							<span className="mt-3 font-medium">{loc.city}</span>
-							<span className="text-muted-foreground text-xs">
-								{loc.country}
-							</span>
-							{available || !plan ? null : (
-								<span
-									className="mt-2 text-amber-600 text-xs dark:text-amber-400"
-									title={`The ${plan.name} plan's server type isn't offered in ${loc.city}`}
-								>
-									{plan.name} isn't offered here
-								</span>
-							)}
-						</ChoiceCard>
-					);
-				})}
+				{available.map((loc) => (
+					<RegionCard
+						checked={selected === loc.id}
+						key={loc.id}
+						location={loc}
+						onSelect={onSelect}
+					/>
+				))}
 			</div>
+			{plan && unavailable.length > 0 ? (
+				<div className="mt-8 border-t pt-6">
+					<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+						<p className="text-muted-foreground text-sm">
+							Not available on {plan.name}
+						</p>
+						<Button
+							onClick={onSwitchPlan}
+							size="sm"
+							type="button"
+							variant="link"
+						>
+							Switch plan
+						</Button>
+					</div>
+					<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+						{unavailable.map((loc) => (
+							<RegionCard
+								checked={false}
+								disabledReason={`${plan.name} isn't offered in ${loc.city}. Switch to a plan sold in this region to deploy here.`}
+								key={loc.id}
+								location={loc}
+								onSelect={onSelect}
+							/>
+						))}
+					</div>
+				</div>
+			) : null}
 		</fieldset>
+	);
+}
+
+function RegionCard({
+	location,
+	checked,
+	disabledReason,
+	onSelect,
+}: {
+	location: (typeof LOCATION_LIST)[number];
+	checked: boolean;
+	disabledReason?: string;
+	onSelect: (id: string) => void;
+}) {
+	return (
+		<ChoiceCard
+			checked={checked}
+			disabled={Boolean(disabledReason)}
+			disabledReason={disabledReason}
+			name="location"
+			onSelect={onSelect}
+			value={location.id}
+		>
+			<span className="font-mono text-[11px] text-muted-foreground uppercase">
+				{location.id}
+			</span>
+			<span className="mt-3 font-medium">{location.city}</span>
+			<span className="text-muted-foreground text-xs">{location.country}</span>
+		</ChoiceCard>
 	);
 }
 
@@ -388,6 +440,8 @@ export function StepConfigure({
 }
 
 interface ControlProps {
+	/** Id of the hint / error text, for aria-describedby. */
+	describedBy?: string;
 	error?: string;
 	id: string;
 	onChange: (key: string, value: string) => void;
@@ -407,8 +461,20 @@ function VariableField({
 	onChange: (key: string, value: string) => void;
 }) {
 	const id = useId();
-	const hint = error ?? variable.description;
-	const props: ControlProps = { error, id, onChange, value, variable };
+	const hint =
+		error ??
+		(variable.generate
+			? "Leave empty and a strong random password is generated for you."
+			: variable.description);
+	const hintId = `${id}-hint`;
+	const props: ControlProps = {
+		describedBy: hint ? hintId : undefined,
+		error,
+		id,
+		onChange,
+		value,
+		variable,
+	};
 	return (
 		<div className="space-y-2">
 			<Label className="flex items-center gap-1.5" htmlFor={id}>
@@ -427,6 +493,7 @@ function VariableField({
 						"text-xs",
 						error ? "text-destructive" : "text-muted-foreground"
 					)}
+					id={hintId}
 				>
 					{hint}
 				</p>
@@ -449,6 +516,7 @@ function VariableControl(props: ControlProps) {
 }
 
 function EnumControl({
+	describedBy,
 	id,
 	value,
 	error,
@@ -463,6 +531,7 @@ function EnumControl({
 	return (
 		<Select onValueChange={onValueChange} value={value}>
 			<SelectTrigger
+				aria-describedby={describedBy}
 				aria-invalid={error ? true : undefined}
 				className="w-full"
 				id={id}
@@ -480,7 +549,13 @@ function EnumControl({
 	);
 }
 
-function BooleanControl({ id, value, variable, onChange }: ControlProps) {
+function BooleanControl({
+	describedBy,
+	id,
+	value,
+	variable,
+	onChange,
+}: ControlProps) {
 	const onCheckedChange = useCallback(
 		(checked: boolean) => onChange(variable.key, checked ? "true" : "false"),
 		[onChange, variable.key]
@@ -488,6 +563,7 @@ function BooleanControl({ id, value, variable, onChange }: ControlProps) {
 	return (
 		<div className="flex h-8 items-center gap-2">
 			<Switch
+				aria-describedby={describedBy}
 				checked={value === "true"}
 				id={id}
 				onCheckedChange={onCheckedChange}
@@ -499,7 +575,14 @@ function BooleanControl({ id, value, variable, onChange }: ControlProps) {
 	);
 }
 
-function SecretControl({ id, value, error, variable, onChange }: ControlProps) {
+function SecretControl({
+	describedBy,
+	id,
+	value,
+	error,
+	variable,
+	onChange,
+}: ControlProps) {
 	const [reveal, setReveal] = useState(false);
 	const toggle = useCallback(() => setReveal((r) => !r), []);
 	const onInput = useCallback(
@@ -510,12 +593,13 @@ function SecretControl({ id, value, error, variable, onChange }: ControlProps) {
 	return (
 		<div className="relative">
 			<Input
+				aria-describedby={describedBy}
 				aria-invalid={error ? true : undefined}
 				autoComplete="new-password"
 				className="pr-9"
 				id={id}
 				onChange={onInput}
-				placeholder="Optional"
+				placeholder={variable.generate ? "Generated automatically" : "Optional"}
 				type={reveal ? "text" : "password"}
 				value={value}
 			/>
@@ -531,7 +615,14 @@ function SecretControl({ id, value, error, variable, onChange }: ControlProps) {
 	);
 }
 
-function TextControl({ id, value, error, variable, onChange }: ControlProps) {
+function TextControl({
+	describedBy,
+	id,
+	value,
+	error,
+	variable,
+	onChange,
+}: ControlProps) {
 	const onInput = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
 			onChange(variable.key, event.target.value),
@@ -539,6 +630,7 @@ function TextControl({ id, value, error, variable, onChange }: ControlProps) {
 	);
 	return (
 		<Input
+			aria-describedby={describedBy}
 			aria-invalid={error ? true : undefined}
 			id={id}
 			inputMode={variable.type === "number" ? "numeric" : undefined}

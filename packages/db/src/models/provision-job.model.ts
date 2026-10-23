@@ -1,4 +1,4 @@
-import type { ProvisionAction } from "@alchemy/shared/api";
+import type { JobErrorClass, ProvisionAction } from "@alchemy/shared/api";
 import mongoose, {
 	type HydratedDocument,
 	type Model,
@@ -27,6 +27,11 @@ export const PROVISION_ACTIONS: readonly ProvisionAction[] = [
 /** Max size of the stored job log; older output is dropped from the head. */
 export const JOB_LOG_MAX_BYTES = 256 * 1024;
 
+/** Succeeded / canceled jobs are deleted this long after they finished (v3 H8). */
+export const JOB_RETENTION_SECONDS = 30 * 24 * 60 * 60;
+/** Failed jobs are kept longer for support (`failedExpiresAt`, v3 H8). */
+export const FAILED_JOB_RETENTION_MS = 90 * 24 * 60 * 60_000;
+
 export interface ProvisionJobContext {
 	from?: string;
 	reason: string;
@@ -44,10 +49,17 @@ export interface ProvisionJobFields {
 	context: ProvisionJobContext | null;
 	createdAt: Date;
 	error: string | null;
+	/** Coarse failure cause, safe to show to every member (v3 H7). */
+	errorClass: JobErrorClass | null;
+	/** TTL anchor of failed jobs (finishedAt + 90 d); null otherwise (v3 H8). */
+	failedExpiresAt: Date | null;
 	finishedAt: Date | null;
 	lockedAt: Date | null;
 	lockedBy: string | null;
+	/** Redacted log (v3 H7), capped at JOB_LOG_MAX_BYTES. */
 	log: string;
+	/** Last JOB_LOG_TAIL_BYTES of `log`, returned with job summaries (v3 H8). */
+	logTail: string;
 	maxAttempts: number;
 	runAfter: Date;
 	serverId: Types.ObjectId;
@@ -62,10 +74,13 @@ const provisionJobSchema = new Schema<ProvisionJobFields>(
 		attempts: { default: 0, type: Number },
 		context: { default: null, type: Schema.Types.Mixed },
 		error: { default: null, type: String },
+		errorClass: { default: null, type: String },
+		failedExpiresAt: { default: null, type: Date },
 		finishedAt: { default: null, type: Date },
 		lockedAt: { default: null, type: Date },
 		lockedBy: { default: null, type: String },
 		log: { default: "", type: String },
+		logTail: { default: "", type: String },
 		maxAttempts: { default: 3, type: Number },
 		runAfter: { default: Date.now, type: Date },
 		serverId: {
@@ -79,19 +94,36 @@ const provisionJobSchema = new Schema<ProvisionJobFields>(
 	{ collection: "provision_job", timestamps: true }
 );
 
-/** Queue polling: oldest runnable job first. */
-provisionJobSchema.index({ createdAt: 1, runAfter: 1, status: 1 });
-provisionJobSchema.index({ createdAt: -1, serverId: 1 });
-
-/** Keep only the last `JOB_LOG_MAX_BYTES` (approximately, by UTF-16 length) of a log. */
-export function capJobLog(log: string): string {
-	if (log.length <= JOB_LOG_MAX_BYTES) {
-		return log;
+// Key order matters (equality, then sort/range): biome's useSortedKeys is off
+// for this directory (v3 H8).
+/** Queue polling (`claimNext`): queued jobs, oldest first. */
+provisionJobSchema.index({ status: 1, createdAt: 1 });
+/** Per-server job lists (`/jobs`, pending checks). */
+provisionJobSchema.index({ serverId: 1, createdAt: -1 });
+/** Stale-lock sweeps (`recoverStale`). */
+provisionJobSchema.index({ status: 1, lockedAt: 1 });
+/** Retention: finished successful / canceled jobs expire after 30 days. */
+provisionJobSchema.index(
+	{ finishedAt: 1 },
+	{
+		expireAfterSeconds: JOB_RETENTION_SECONDS,
+		name: "finishedAt_ttl",
+		partialFilterExpression: {
+			status: { $in: ["succeeded", "canceled"] },
+		},
 	}
-	const tail = log.slice(log.length - JOB_LOG_MAX_BYTES);
-	const newline = tail.indexOf("\n");
-	return `[… earlier output truncated …]\n${newline >= 0 ? tail.slice(newline + 1) : tail}`;
-}
+);
+/** Retention: failed jobs expire at `failedExpiresAt` (90 days). */
+provisionJobSchema.index(
+	{ failedExpiresAt: 1 },
+	{ expireAfterSeconds: 0, name: "failedExpiresAt_ttl" }
+);
+
+/** Pre-v3 indexes whose key order was alphabetised; dropped by `syncIndexes`. */
+export const OBSOLETE_PROVISION_JOB_INDEXES = [
+	"createdAt_1_runAfter_1_status_1",
+	"createdAt_-1_serverId_1",
+];
 
 export type ProvisionJobDoc = HydratedDocument<ProvisionJobFields>;
 

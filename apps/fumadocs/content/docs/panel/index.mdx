@@ -17,14 +17,14 @@ Open a server from **Servers** to get to its panel. The header always shows:
 
 | Tab | What it does |
 | --- | --- |
-| Overview | Live CPU, memory, disk, network, players and uptime, plus the provisioning job log |
+| Overview | Live CPU, memory, disk, network, players and uptime, plus the provisioning jobs (the full log needs **Settings**) |
 | [Console](/docs/panel/console) | Live output and command input |
 | [Files](/docs/panel/files) | File manager, uploads, archives, pull from URL and the editor |
 | [Backups](/docs/panel/backups) | Create, restore and delete snapshots |
 | [Schedules](/docs/panel/schedules) | Cron-scheduled restarts, commands, backups, hibernation and wake-ups |
 | [Players](/docs/panel/players) | Online players, kick, ban, op, whitelist, and the list files |
 | [Mods](/docs/panel/mods) | Modrinth plugins and mods, modpacks, Steam Workshop maps |
-| [Settings](/docs/panel/startup-variables) | Name, startup variables, auto-hibernate, auto-wake, [plan](/docs/billing#changing-plans), [members](/docs/panel/members), reinstall, delete |
+| [Settings](/docs/panel/startup-variables) | Name, startup variables, auto-hibernate, auto-wake, [plan](/docs/billing#changing-plans), [members](/docs/panel/members), [notifications](/docs/panel/notifications), reinstall, delete |
 | Activity | Audit log of power actions, file changes, backups, billing and hibernation |
 | [AI assistant](/docs/panel/ai-assistant) | Chat with an assistant that can read logs and files and run actions |
 
@@ -54,7 +54,8 @@ The agent samples the container every few seconds and streams the results:
 
 - **CPU:** percent of one core, so 250% means 2.5 cores busy.
 - **Memory:** container memory against the game's limit (plan RAM minus about 768 MB).
-- **Disk:** Volume usage against Volume size.
+- **Disk:** Volume usage against Volume size. A banner appears at 85%, 95% and 98%
+  (see [When the disk fills up](/docs/panel/backups#when-the-disk-fills-up)).
 - **Players:** online and max, from Server List Ping (Minecraft Java) or Steam A2S
   (TF2 and CS2).
 - **Network:** received and transmitted bytes since the container started.
@@ -65,9 +66,14 @@ The agent samples the container every few seconds and streams the results:
   servers carry a **Shared** badge), live status and stats, power, hibernate and
   wake, copy address, a live console with command history, a Players tab with
   kick, **Complete payment** for unpaid servers and a banner while a plan change
-  runs. Controls you don't have permission for are hidden.
+  runs. The server screen also shows recent provisioning jobs, a low-disk banner
+  and, for owners, the game's plans cheapest first with the recommended plan.
+  Controls you don't have permission for are hidden.
 - **Browser extension (Chrome and Firefox):** toolbar badge with the number of
   running servers, a popup with status badges, a **Shared** badge, copy address,
   Start, Stop, Restart and Wake buttons (with the Power permission), a "Wakes when
-  a player joins" hint for hibernated servers, and **Complete payment**. It reuses
-  your web session. Set the API and web URLs in its options page if you self-host.
+  a player joins" hint for hibernated servers, the latest provisioning job of
+  servers that are changing or failed, and **Complete payment**. With no servers
+  yet, it lists the recommended plan of each game and opens the deploy wizard with
+  it. It reuses your web session. Set the API and web URLs in its options page if
+  you self-host.

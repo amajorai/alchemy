@@ -83,6 +83,11 @@ export class RpcClient {
 		return this.pending.size;
 	}
 
+	/** Whether a call with this id is waiting for its result. */
+	isPending(id: string): boolean {
+		return this.pending.has(id);
+	}
+
 	call<M extends RpcMethod>(
 		method: M,
 		params: RpcParams<M>,

@@ -227,10 +227,13 @@ function RenameDialog({
 		>
 			<Field error={name.value ? error : null} id={id} label="New name">
 				<Input
+					aria-invalid={name.value && error ? true : undefined}
+					autoComplete="off"
 					autoFocus
 					id={id}
 					onChange={name.onChange}
 					onFocus={selectBaseName}
+					spellCheck={false}
 					value={name.value}
 				/>
 			</Field>
@@ -597,10 +600,13 @@ function NewEntryDialog({
 		>
 			<Field error={name.value ? error : null} id={id} label="Name">
 				<Input
+					aria-invalid={name.value && error ? true : undefined}
+					autoComplete="off"
 					autoFocus
 					id={id}
 					onChange={name.onChange}
 					placeholder={isFile ? "config.yml" : "plugins"}
+					spellCheck={false}
 					value={name.value}
 				/>
 			</Field>

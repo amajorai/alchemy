@@ -223,6 +223,7 @@ async function launch(
 function gameConfig(gamePort: number): GameRuntimeConfig {
 	return {
 		autoStart: true,
+		container: { capAdd: ["CHOWN"], pidsLimit: 2048 },
 		cpuLimit: 1,
 		dataMountPath: "/data",
 		env: { FAKE_GAME_BOOT_MS: "600", FAKE_GAME_PORT: String(gamePort) },
@@ -230,7 +231,7 @@ function gameConfig(gamePort: number): GameRuntimeConfig {
 		gameId: "minecraft-java",
 		image: "fake",
 		memoryLimitMb: 1024,
-		ports: [{ port: gamePort, protocol: "tcp" }],
+		ports: [{ port: gamePort, protocol: "tcp", public: true }],
 		query: "minecraft",
 		startedPattern: String.raw`Done \([\d.]+s\)! For help, type "help"`,
 		stopCommand: "stop",
@@ -257,6 +258,9 @@ describe("agent integration (process runtime + fake game)", () => {
 			"players",
 			"extract-guard",
 			"streaming-upload",
+			"disk-events",
+			"owned-reads",
+			"hardened-runtime",
 		]);
 		expect(cp.authHeaders[0]).toEqual({
 			auth: `Bearer ${TOKEN}`,
@@ -367,14 +371,14 @@ describe("agent integration (process runtime + fake game)", () => {
 				m.payload.stats.players !== null,
 			10_000
 		);
-		expect(
-			stats.type === "event" &&
-				stats.payload.event === "stats" &&
-				stats.payload.stats.players
-		).toEqual({
-			max: 20,
-			online: 0,
-		});
+		const ping =
+			stats.type === "event" && stats.payload.event === "stats"
+				? stats.payload.stats.players
+				: null;
+		expect(ping?.max).toBe(20);
+		// The first sample can land before or after Steve joined (Alex was
+		// kicked again before any later assertion).
+		expect([0, 1, 2]).toContain(ping?.online ?? -1);
 
 		const history = await cp.rpc("console.history", { lines: 1000 });
 		expect((history.result as { lines: string[] }).lines.join("\n")).toContain(
@@ -451,6 +455,7 @@ describe("agent integration (process runtime + fake game)", () => {
 
 		// Backup while running (save-off / save-all / save-on dance).
 		const created = await cp.rpc("backup.create", { name: "first" });
+		expect(created.error).toBeUndefined();
 		expect(created.ok).toBe(true);
 		const backupId = (created.result as { id: string }).id;
 		await cp.waitFor(

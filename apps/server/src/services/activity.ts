@@ -16,8 +16,41 @@ export interface ActivityInput {
 	userId?: string | null;
 }
 
-/** Append an activity entry. Never throws (activity is best-effort). */
+/** Receives every activity entry after it was written (v3 F1 notifier). */
+export type ActivityListener = (
+	entry: ActivityInput & { createdAt: Date }
+) => void;
+
+const listeners = new Set<ActivityListener>();
+
+/** Observe activity entries in-process; returns the unsubscribe function. */
+export function onActivity(listener: ActivityListener): () => void {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
+function notifyListeners(input: ActivityInput): void {
+	const entry = { ...input, createdAt: new Date() };
+	for (const listener of [...listeners]) {
+		try {
+			listener(entry);
+		} catch (error) {
+			log.warn("activity listener failed", {
+				error: errorMessage(error),
+				type: input.type,
+			});
+		}
+	}
+}
+
+/**
+ * Append an activity entry and notify listeners. Never throws (activity is
+ * best-effort).
+ */
 export async function logActivity(input: ActivityInput): Promise<void> {
+	notifyListeners(input);
 	try {
 		await ActivityLog.create({
 			message: input.message.slice(0, 2000),

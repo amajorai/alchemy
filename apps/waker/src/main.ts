@@ -7,6 +7,11 @@ import type { LocationId } from "@alchemy/shared/plans";
 import { WakerEnvSchema } from "@alchemy/shared/waker";
 
 import { ControlClient } from "./control";
+import {
+	DEFAULT_HEALTH_HOST,
+	DEFAULT_HEALTH_PORT,
+	startHealthServer,
+} from "./health";
 import type { LogLevel } from "./log";
 import { createLogger, registerSecret, setLogLevel } from "./log";
 import { hetznerServerId } from "./metadata";
@@ -15,10 +20,17 @@ import { Waker } from "./waker";
 
 const log = createLogger("main");
 const NUMERIC_ID = /^\d{1,12}$/;
+const PORT_NUMBER = /^\d{1,5}$/;
+const MAX_PORT = 65_535;
 const STOP_TIMEOUT_MS = 10_000;
 
 export interface WakerConfig {
 	controlPlaneUrl: string;
+	/**
+	 * `GET /healthz` listener (`WAKER_HEALTH_HOST`, default 127.0.0.1;
+	 * `WAKER_HEALTH_PORT`, default 9180), or null when the port is 0.
+	 */
+	health: { hostname: string; port: number } | null;
 	/** Hetzner server id of this VM; null = ask the metadata service. */
 	hetznerServerId: number | null;
 	iface: string;
@@ -47,8 +59,22 @@ export function loadWakerConfigFromEnv(
 	if (serverId && !NUMERIC_ID.test(serverId)) {
 		throw new Error(`WAKER_SERVER_ID must be numeric (got "${serverId}")`);
 	}
+	const healthPort =
+		env.WAKER_HEALTH_PORT?.trim() || String(DEFAULT_HEALTH_PORT);
+	if (!PORT_NUMBER.test(healthPort) || Number(healthPort) > MAX_PORT) {
+		throw new Error(
+			`WAKER_HEALTH_PORT must be a port number or 0 (got "${healthPort}")`
+		);
+	}
 	return {
 		controlPlaneUrl: parsed.data.WAKER_CONTROL_PLANE_URL,
+		health:
+			Number(healthPort) === 0
+				? null
+				: {
+						hostname: env.WAKER_HEALTH_HOST?.trim() || DEFAULT_HEALTH_HOST,
+						port: Number(healthPort),
+					},
 		hetznerServerId: serverId ? Number(serverId) : null,
 		iface: parsed.data.WAKER_INTERFACE,
 		location: parsed.data.WAKER_LOCATION,
@@ -83,6 +109,22 @@ export async function runWaker(config: WakerConfig): Promise<never> {
 		serverId,
 	});
 	await waker.start();
+	const health = config.health
+		? startHealthServer({
+				...config.health,
+				identity: () => ({
+					location: config.location,
+					serverId,
+					version: WAKER_VERSION,
+				}),
+				snapshot: () => waker.health(),
+			})
+		: null;
+	if (health) {
+		log.info(
+			`health endpoint on http://${config.health?.hostname}:${health.port}/healthz`
+		);
+	}
 	if (serverId === null) {
 		// Keep trying in the background; the next poll sends the id.
 		const retry = setInterval(async () => {
@@ -99,6 +141,7 @@ export async function runWaker(config: WakerConfig): Promise<never> {
 			process.once(signal, () => {
 				log.info(`received ${signal}, stopping`);
 				setTimeout(() => process.exit(0), STOP_TIMEOUT_MS).unref();
+				health?.stop(true);
 				waker
 					.stop()
 					.catch((error: unknown) => log.warn("stop failed", error))

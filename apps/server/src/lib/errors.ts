@@ -61,6 +61,7 @@ const RPC_STATUS: Record<RpcErrorCode, ContentfulStatusCode> = {
 	agent_offline: 503,
 	already_exists: 409,
 	busy: 409,
+	disk_full: 507,
 	internal: 502,
 	invalid_params: 400,
 	invalid_path: 400,

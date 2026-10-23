@@ -1,6 +1,6 @@
 ---
 title: Hetzner & Alchemy setup
-description: Create a Hetzner Cloud API token and give it to Alchemy, either with an Alchemy profile or with CI=true.
+description: Create the platform and customer Hetzner Cloud projects and tokens, and give them to Alchemy with an Alchemy profile or with CI=true.
 icon: KeyRound
 ---
 
@@ -9,25 +9,47 @@ All infrastructure is managed with [Alchemy v2](https://alchemy.run/hetzner/)
 Effect-based infrastructure-as-code library. Stacks are plain TypeScript files in
 `packages/infra`.
 
-## 1. Create a Hetzner Cloud project and token
+## 1. Create two Hetzner Cloud projects and tokens
+
+Production needs **two** projects:
+
+| Project | Holds | Token |
+| --- | --- | --- |
+| Platform, e.g. `alchemy-platform` | The control VM, its State Volume and the waker VMs | `HCLOUD_TOKEN` of the platform deploy |
+| Customers, e.g. `alchemy-customers` | Every customer game server: VMs, Volumes, Floating IPs, Firewalls | `PROVISIONER_HCLOUD_TOKEN` |
+
+<Callout type="warn" title="A separate customer project is required">
+  Hetzner handles abuse reports per project. If one customer's server sends spam
+  or attacks someone and the project gets locked, everything in it stops, including
+  your control plane. Keeping customers in their own project limits the damage to
+  customer servers. The Platform stack warns when `PROVISIONER_HCLOUD_TOKEN` is
+  missing or equal to `HCLOUD_TOKEN`. Game containers also have
+  [egress limits](/docs/security#outbound-traffic) that make abuse less likely.
+</Callout>
+
+Floating IPs can only move between servers of one project, which affects
+[wake-on-connect](/docs/self-hosting/wakers#enabling-wakers): see the note on
+projects there.
 
 <Steps>
 <Step>
-In the [Hetzner Cloud Console](https://console.hetzner.cloud), create a project, for
-example `alchemy-game-cloud`.
+In the [Hetzner Cloud Console](https://console.hetzner.cloud), create both
+projects.
 </Step>
 <Step>
-Go to **Security → API tokens → Generate API token** with **Read & Write**
-permission. Copy it; you won't see it again.
+In each project, go to **Security → API tokens → Generate API token** with **Read &
+Write** permission. Copy them; you won't see them again.
 </Step>
 <Step>
 Optional: create a DNS zone for game addresses, such as `play.example.com` or its
-parent `example.com`, **in the same project**, and point your registrar's NS records
-at Hetzner. The stacks look the zone up; they never create or delete zones.
+parent `example.com`, **in the customer project**, and point your registrar's NS
+records at Hetzner. The stacks look the zone up; they never create or delete zones.
+The `app` and `api` records of `PLATFORM_DNS_ZONE` live in the platform project.
 </Step>
 <Step>
-Check your **limits** (Project → Limits). Every game server uses one server, one
-Volume and one Floating IP. Ask Hetzner to raise the limits before you launch.
+Check the customer project's **limits** (Project → Limits). Every game server uses
+one server, one Volume and one Floating IP. Ask Hetzner to raise the limits before
+you launch.
 </Step>
 </Steps>
 
@@ -66,8 +88,9 @@ export HCLOUD_TOKEN=…            # required
 ```
 
 This is how the API server's provisioner runs every game-server deploy: its
-`buildGameServerCommand` always passes `CI=true` and `HCLOUD_TOKEN`. The GitHub
-workflow uses the same mode.
+`buildGameServerCommand` always passes `CI=true` and `HCLOUD_TOKEN`, which the
+Platform stack sets to `PROVISIONER_HCLOUD_TOKEN` (the customer project). The
+GitHub workflow uses the same mode.
 
 </Tab>
 </Tabs>
@@ -86,8 +109,11 @@ Alchemy records what it deployed in a state store:
 
 | `ALCHEMY_STATE` | Storage | When to use |
 | --- | --- | --- |
-| `local` (default) | `<cwd>/.alchemy/state/` | Single control VM; the repo checkout lives on a persistent Volume |
-| `postgres` | `ALCHEMY_STATE_URL=postgres://…` (tables `alchemy_resource_state`, `alchemy_stack_output`, advisory lock per stack and stage) | CI, several operators, or a stateless control plane |
+| `postgres` (**production**) | `ALCHEMY_STATE_URL=postgres://…` (tables `alchemy_resource_state`, `alchemy_stack_output`, advisory lock per stack and stage) | Production, CI, several operators, a stateless control plane |
+| `local` (default) | `<cwd>/.alchemy/state/`, on the control VM's State Volume | Development, or a single control VM with [platform backups](/docs/self-hosting/disaster-recovery#platform-backups) |
 
 The provisioner and the platform deploy must use the **same** state store, or Alchemy
-will try to create resources that already exist.
+will try to create resources that already exist. Losing the state orphans every
+customer server, so use Postgres on a managed database with backups in production.
+To move existing local state, see
+[Moving local state to Postgres](/docs/self-hosting/disaster-recovery#moving-local-state-to-postgres).

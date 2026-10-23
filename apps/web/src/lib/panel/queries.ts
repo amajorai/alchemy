@@ -10,6 +10,9 @@ export const panelKeys = {
 	files: (id: string, path: string) =>
 		[...queryKeys.server(id), "files", path] as const,
 	filesRoot: (id: string) => [...queryKeys.server(id), "files"] as const,
+	/** Full redacted log of one job (v3 H7, `settings` only). */
+	jobDetail: (id: string, jobId: string) =>
+		[...queryKeys.server(id), "jobs", jobId] as const,
 	jobs: (id: string) => [...queryKeys.server(id), "jobs"] as const,
 	members: (id: string) => [...queryKeys.server(id), "members"] as const,
 	modSearch: (
@@ -19,6 +22,8 @@ export const panelKeys = {
 	mods: (id: string) => [...queryKeys.server(id), "mods"] as const,
 	modVersions: (id: string, projectId: string) =>
 		[...queryKeys.server(id), "mods", "versions", projectId] as const,
+	notifications: (id: string) =>
+		[...queryKeys.server(id), "notifications"] as const,
 	playerLists: (id: string) =>
 		[...queryKeys.server(id), "player-lists"] as const,
 	players: (id: string) => [...queryKeys.server(id), "players"] as const,

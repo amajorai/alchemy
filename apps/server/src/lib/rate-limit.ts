@@ -48,6 +48,23 @@ export class TokenBucketLimiter {
 		return Math.ceil((cost - bucket.tokens) / this.refill);
 	}
 
+	/**
+	 * Seconds until `cost` tokens are available, without taking any (0 when
+	 * a `take` would succeed now).
+	 */
+	peek(key: string, cost = 1): number {
+		const bucket = this.buckets.get(key);
+		if (!bucket) {
+			return 0;
+		}
+		const elapsed = Math.max(0, this.now() - bucket.updatedAt) / 1000;
+		const tokens = Math.min(
+			this.capacity,
+			bucket.tokens + elapsed * this.refill
+		);
+		return tokens >= cost ? 0 : Math.ceil((cost - tokens) / this.refill);
+	}
+
 	private store(key: string, bucket: Bucket): void {
 		if (!this.buckets.has(key) && this.buckets.size >= MAX_KEYS) {
 			this.prune();

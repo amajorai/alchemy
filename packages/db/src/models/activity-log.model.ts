@@ -36,11 +36,15 @@ const activityLogSchema = new Schema<ActivityLogFields>(
 	{ collection: "activity_log", minimize: false }
 );
 
-activityLogSchema.index({ createdAt: -1, serverId: 1 });
+/** Per-server feed, newest first (key order matters, v3 H8). */
+activityLogSchema.index({ serverId: 1, createdAt: -1 });
 activityLogSchema.index(
 	{ createdAt: 1 },
 	{ expireAfterSeconds: ACTIVITY_TTL_SECONDS }
 );
+
+/** Pre-v3 index with alphabetised keys; dropped by `syncIndexes`. */
+export const OBSOLETE_ACTIVITY_LOG_INDEXES = ["createdAt_-1_serverId_1"];
 
 export type ActivityLogDoc = HydratedDocument<ActivityLogFields>;
 

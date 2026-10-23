@@ -34,9 +34,13 @@ container's stdin and stdout attached so the console works.
 - **Graceful stop.** **Stop** first sends the game's stop command (`stop` for
   Minecraft, `quit` for Source games). If the game doesn't exit in time, the agent
   sends SIGTERM. **Kill** stops the container right away.
-- **Firewall.** Only the game's public ports are opened on the Hetzner Firewall. RCON
-  for Minecraft Java is internal-only. For Source games the RCON port is the same
-  as the game port (27015/tcp), so set a strong RCON password.
+- **Firewall.** Only the game's public ports are opened on the Hetzner Firewall.
+  RCON for Minecraft Java is bound to `127.0.0.1` on the VM. For Source games the
+  RCON port is the same as the game port (27015/tcp), so the platform generates a
+  random RCON password and refuses weak ones. See [Security](/docs/security).
+- **Recommended plans.** Each game has one recommended plan, marked in the deploy
+  wizard and on the pricing page: Ember for Minecraft Java and TF2, Spark for
+  Bedrock, Blaze for CS2. Plans are always listed cheapest first.
 
 <Callout type="warn" title="Player counts and auto-hibernate">
   Auto-hibernate needs a player count. Minecraft Java reports one through Server

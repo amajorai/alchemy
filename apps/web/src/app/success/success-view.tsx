@@ -23,6 +23,7 @@ import { GameIcon } from "@/components/game-icon";
 import { ServerStatusBadge } from "@/components/server-status-badge";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import { inlineJobLog } from "@/lib/panel/jobs";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
@@ -151,7 +152,12 @@ function ProvisioningLog({
 		.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))
 		.at(0);
 	const logRef = useRef<HTMLDivElement>(null);
-	const logTail = latestJob?.log.split("\n").slice(-60).join("\n") ?? "";
+	// Pre-v3 APIs return the full log; v3 returns the owner's `logTail`.
+	const logTail =
+		(latestJob ? inlineJobLog(latestJob) : null)
+			?.split("\n")
+			.slice(-60)
+			.join("\n") ?? "";
 
 	useEffect(() => {
 		if (logTail && logRef.current) {

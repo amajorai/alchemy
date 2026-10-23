@@ -10,6 +10,7 @@ import { createApp } from "../../src/app";
 import { BillingService } from "../../src/billing/service";
 import type { AppConfig, BillingMode } from "../../src/config";
 import { UploadSlots } from "../../src/lib/upload-slots";
+import type { Notifier } from "../../src/notifications/notifier";
 import { JobQueue } from "../../src/provisioner/queue";
 import { ServerBus } from "../../src/realtime/bus";
 import { Scheduler } from "../../src/scheduler/scheduler";
@@ -31,7 +32,10 @@ export interface TestUser {
 
 export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 	return {
+		agentIpBinding: false,
 		aiModel: "test",
+		alchemyState: { kind: "local", url: null },
+		authCookieSameSite: "lax",
 		betterAuthSecret: "s".repeat(32),
 		betterAuthUrl: "https://api.test",
 		billingMode: "disabled",
@@ -42,6 +46,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		googleApiKey: null,
 		hcloudToken: null,
 		maxServersPerUser: 5,
+		nativeAppOrigins: ["alchemy://"],
 		// "production" keeps the evlog fs drain off in tests.
 		nodeEnv: "production",
 		polarAccessToken: null,
@@ -50,6 +55,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		polarSuccessUrl: "https://app.test/success",
 		polarWebhookSecret: null,
 		port: 0,
+		provisionerDrainMs: 60_000,
 		provisionerDriver: "local",
 		publicApiUrl: "https://api.test",
 		publicWebUrl: "https://app.test",
@@ -92,6 +98,8 @@ export interface TestAppOptions {
 	fetch?: typeof fetch;
 	/** Replace the tunnel hub (e.g. a scripted fake agent). */
 	hub?: TunnelHub;
+	/** Event notifications (v3 F1); null disables the routes. */
+	notifier?: Notifier | null;
 	polar?: PolarClient | null;
 	products?: Record<string, string>;
 }
@@ -137,6 +145,7 @@ export function createTestApp(options: TestAppOptions = {}) {
 				bus,
 				getHub: () => realHub as TunnelHub,
 				queue,
+				secret: config.betterAuthSecret,
 				store,
 			})
 		);
@@ -158,6 +167,7 @@ export function createTestApp(options: TestAppOptions = {}) {
 		hub,
 		limits: createLimits(),
 		modrinth: new ModrinthClient({ fetch: options.fetch }),
+		notifier: options.notifier ?? null,
 		queue,
 		scheduler: new Scheduler({ billing, bus, hub, queue, store }),
 		store,

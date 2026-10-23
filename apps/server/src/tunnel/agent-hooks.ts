@@ -6,11 +6,14 @@ import type { ServerStatus } from "@alchemy/shared/api";
 import {
 	type AgentEvent,
 	type Backup,
+	DISK_FULL_PERCENT,
+	type DiskEvent,
 	HEARTBEAT_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 
 import { createLogger, errorMessage } from "../lib/logger";
 import { buildRuntimeConfig } from "../lib/runtime-config";
+import { applyPendingConfig } from "../migrations/rcon-passwords";
 import type { JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
@@ -65,6 +68,11 @@ export function helloUpdate(
 	if (hello.publicIpv6) {
 		set.ipv6 = hello.publicIpv6;
 	}
+	// v3 H10: the VM's own addresses, for AGENT_IP_BINDING on reconnects.
+	set.agentPublicIpv4 = hello.publicIpv4 ?? null;
+	if (meta.remoteIp) {
+		set.agentRemoteIp = meta.remoteIp;
+	}
 	if (meta.usedNextToken && server.agentTokenHashNext) {
 		set.agentTokenHash = server.agentTokenHashNext;
 		set.agentTokenHashNext = null;
@@ -83,6 +91,8 @@ export interface AgentHooksDeps {
 	bus: ServerBus;
 	getHub: () => TunnelHub;
 	queue: JobQueue;
+	/** Platform secret for generated-secret fallbacks (v3 H1, BETTER_AUTH_SECRET). */
+	secret?: string | null;
 	store: ServerStore;
 	/** Offline grace before a running server is marked unreachable (default 3 heartbeats). */
 	unreachableAfterMs?: number;
@@ -191,6 +201,48 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		});
 	};
 
+	/** Last disk level reported per server (activity only on changes). */
+	const diskLevels = new Map<string, DiskEvent["level"]>();
+
+	const onDisk = async (serverId: string, event: DiskEvent) => {
+		// v3 H9: only agents advertising "disk-events" send these.
+		if (!deps.getHub().hasFeature(serverId, "disk-events")) {
+			return;
+		}
+		bus.setDisk(serverId, {
+			at: new Date().toISOString(),
+			level: event.level,
+			type: "disk",
+			usedPct: event.usedPct,
+		});
+		const previous = diskLevels.get(serverId) ?? null;
+		diskLevels.set(serverId, event.level);
+		if (previous === event.level) {
+			return;
+		}
+		const usedPct = Math.round(event.usedPct * 10) / 10;
+		if (event.level === null) {
+			await logActivity({
+				message: `Disk usage back to normal (${usedPct}% used)`,
+				metadata: { level: null, usedPct },
+				serverId,
+				type: "server.disk_ok",
+			});
+			return;
+		}
+		// A lower level than before is easing, not a new alert (the notifier
+		// skips those too).
+		const easing = previous !== null && event.level < previous;
+		await logActivity({
+			message: easing
+				? `Disk usage easing (${usedPct}% used, now below the ${previous}% threshold)`
+				: `Disk ${usedPct}% full (threshold ${event.level}%)${event.level >= DISK_FULL_PERCENT ? ": uploads, extracts and backups are refused until space is freed" : ""}`,
+			metadata: { level: event.level, previousLevel: previous, usedPct },
+			serverId,
+			type: "server.disk_low",
+		});
+	};
+
 	const handleEvent = async (serverId: string, event: AgentEvent) => {
 		switch (event.event) {
 			case "console":
@@ -221,6 +273,9 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 				if (event.players.online > 0) {
 					await touchLastSeen(serverId);
 				}
+				return;
+			case "disk":
+				await onDisk(serverId, event);
 				return;
 			default:
 				return;
@@ -272,6 +327,10 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 				return null;
 			}
 			clearTimeout(offlineTimers.get(serverId));
+			// v3 H9: a new agent session re-announces a raised disk level after
+			// welcome; anything cached from the previous session is stale.
+			bus.clearDisk(serverId);
+			diskLevels.delete(serverId);
 			const set = helloUpdate(server, hello, meta);
 			// Hibernation stops the game (persisted by the agent as the desired state);
 			// waking must start it again.
@@ -283,10 +342,17 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 				startAfterWake.add(serverId);
 			}
 			const updated = await store.update(serverId, { $set: set });
-			return buildRuntimeConfig(updated ?? server);
+			return buildRuntimeConfig(updated ?? server, { secret: deps.secret });
 		},
 
 		async onReady(serverId) {
+			const current = await store.findById(serverId);
+			if (current?.configApplyPending) {
+				applyPendingConfig(
+					{ hub: deps.getHub(), secret: deps.secret ?? "", store },
+					current
+				).catch(() => undefined);
+			}
 			if (startAfterWake.delete(serverId)) {
 				deps
 					.getHub()
@@ -314,6 +380,31 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 					serverId,
 				});
 			}
+		},
+
+		async onViolation(serverId, reason) {
+			log.warn("agent tunnel closed for protocol violations", {
+				reason,
+				serverId,
+			});
+			await store.update(
+				serverId,
+				{
+					$set: {
+						agentConnected: false,
+						status: "unreachable",
+						statusMessage:
+							"The server's agent was disconnected for flooding the control plane",
+					},
+				},
+				{ desiredState: "running", status: { $in: ["active", "installing"] } }
+			);
+			await logActivity({
+				message: `Agent tunnel closed: ${reason}`,
+				metadata: { reason },
+				serverId,
+				type: "security.tunnel_violation",
+			});
 		},
 	};
 }

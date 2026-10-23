@@ -39,7 +39,11 @@ const installedModSchema = new Schema<InstalledModRecordFields>(
 	{ collection: "installed_mod", timestamps: true }
 );
 
-installedModSchema.index({ path: 1, serverId: 1 }, { unique: true });
+/** One record per installed file; per-server lists use the prefix (v3 H8). */
+installedModSchema.index({ serverId: 1, path: 1 }, { unique: true });
+
+/** Pre-v3 index with alphabetised keys; dropped by `syncIndexes`. */
+export const OBSOLETE_INSTALLED_MOD_INDEXES = ["path_1_serverId_1"];
 
 export type InstalledModRecordDoc = HydratedDocument<InstalledModRecordFields>;
 

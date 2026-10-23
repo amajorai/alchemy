@@ -10,6 +10,7 @@ import { ENV } from "./env.server";
 import { createResendTransport, createVerificationSender } from "./lib/email";
 import { TokenBucketLimiter } from "./lib/rate-limit";
 import { UploadSlots } from "./lib/upload-slots";
+import { Notifier } from "./notifications/notifier";
 import { JobQueue } from "./provisioner/queue";
 import { ServerBus } from "./realtime/bus";
 import { Scheduler } from "./scheduler/scheduler";
@@ -57,7 +58,10 @@ export async function createServices(
 		},
 		db,
 		{
+			cookieSameSite: config.authCookieSameSite,
 			desktopOrigins: config.corsOrigins.slice(1),
+			nativeOrigins: config.nativeAppOrigins,
+			nodeEnv: config.nodeEnv,
 			polarProducts: config.polarProducts,
 			...(sendVerificationEmail ? { sendVerificationEmail } : {}),
 			webhooks: billing.webhookHandlers(),
@@ -69,6 +73,7 @@ export async function createServices(
 			bus,
 			getHub: () => hub as TunnelHub,
 			queue,
+			secret: config.betterAuthSecret,
 			store,
 		})
 	);
@@ -83,6 +88,12 @@ export async function createServices(
 		modrinth: new ModrinthClient({
 			userAgent: `alchemy-game-cloud/2.0 (${config.publicWebUrl})`,
 		}),
+		notifier: new Notifier({
+			email,
+			logEmailsWithoutTransport: config.nodeEnv === "development",
+			secret: config.betterAuthSecret,
+			webUrl: config.publicWebUrl,
+		}),
 		queue,
 		scheduler: new Scheduler({ billing, bus, hub, queue, store }),
 		store,
@@ -91,10 +102,16 @@ export async function createServices(
 }
 
 const HOUR_SECONDS = 3600;
+const AUTH_FAILURES_PER_MINUTE = 10;
 
 /** Per-key token buckets (in-memory; one API instance). */
 export function createLimits(): AppDeps["limits"] {
 	return {
+		// v3 H10: 10 failed authentications per IP and minute, then 429.
+		authFailures: new TokenBucketLimiter({
+			capacity: AUTH_FAILURES_PER_MINUTE,
+			refillPerSecond: AUTH_FAILURES_PER_MINUTE / 60,
+		}),
 		checkout: new TokenBucketLimiter({
 			capacity: 10,
 			refillPerSecond: 10 / HOUR_SECONDS,
@@ -104,6 +121,10 @@ export function createLimits(): AppDeps["limits"] {
 		invites: new TokenBucketLimiter({
 			capacity: 20,
 			refillPerSecond: 20 / HOUR_SECONDS,
+		}),
+		notificationTests: new TokenBucketLimiter({
+			capacity: 5,
+			refillPerSecond: 5 / 60,
 		}),
 		wake: new TokenBucketLimiter({
 			capacity: WAKE_REQUESTS_PER_MINUTE,

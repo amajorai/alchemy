@@ -40,10 +40,10 @@ import { errorMessage } from "@/lib/errors";
 import { formatMemory, formatRelativeTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
+import { dashboardPollInterval } from "@/lib/server-status";
 import { useBillingEnabled } from "@/lib/use-billing";
 import { useCompleteCheckout } from "@/lib/use-checkout";
 
-const POLL_MS = 5000;
 const VIEW_KEY = "alchemy.dashboard.view";
 
 type View = "grid" | "list";
@@ -165,7 +165,10 @@ export function DashboardView() {
 	const servers = useQuery({
 		queryFn: api.listServers,
 		queryKey: queryKeys.servers,
-		refetchInterval: POLL_MS,
+		// Adaptive (v3 U10): fast only while a server is changing, never in a hidden tab.
+		refetchInterval: (query) =>
+			dashboardPollInterval(query.state.data?.servers),
+		refetchIntervalInBackground: false,
 		select: selectVisibleServers,
 	});
 	const billingEnabled = useBillingEnabled();
@@ -292,6 +295,7 @@ function ServerCard({ server }: { server: GameServerDto }) {
 					</div>
 				</div>
 				<ServerStatusBadge
+					live={false}
 					powerState={server.powerState}
 					status={server.status}
 				/>
@@ -408,6 +412,7 @@ function ServerRow({ server }: { server: GameServerDto }) {
 			</div>
 			<div className="relative z-10 flex items-center justify-between gap-3 md:w-72 md:justify-end">
 				<ServerStatusBadge
+					live={false}
 					powerState={server.powerState}
 					status={server.status}
 				/>

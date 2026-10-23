@@ -2,10 +2,12 @@
 
 import { Toaster } from "@alchemy/ui/components/sonner";
 import { TooltipProvider } from "@alchemy/ui/components/tooltip";
+import { useIsMobile } from "@alchemy/ui/hooks/use-mobile";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { ApiRequestError } from "@/lib/api";
+import { TOAST_MOBILE_OFFSET, TOAST_OFFSET } from "@/lib/toast-offset";
 
 import { ThemeProvider } from "./theme-provider";
 
@@ -32,6 +34,21 @@ function makeQueryClient() {
 	});
 }
 
+/**
+ * Bottom-right on desktop, bottom-center on phones (v3 U4). The upload
+ * queue floats bottom-left from md up; below md toasts are lifted above it.
+ */
+function AppToaster() {
+	const isMobile = useIsMobile();
+	return (
+		<Toaster
+			mobileOffset={TOAST_MOBILE_OFFSET}
+			offset={TOAST_OFFSET}
+			position={isMobile ? "bottom-center" : "bottom-right"}
+		/>
+	);
+}
+
 export default function Providers({ children }: { children: React.ReactNode }) {
 	const [queryClient] = useState(makeQueryClient);
 	return (
@@ -44,13 +61,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 			<QueryClientProvider client={queryClient}>
 				<TooltipProvider>
 					{children}
-					{/* Top-center, below the sticky header: the bottom corners belong to
-					    floating panels like the upload queue. */}
-					<Toaster
-						mobileOffset={{ top: 64 }}
-						offset={{ top: 68 }}
-						position="top-center"
-					/>
+					<AppToaster />
 				</TooltipProvider>
 			</QueryClientProvider>
 		</ThemeProvider>

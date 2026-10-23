@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import type { GameRuntimeConfig } from "@alchemy/shared/protocol";
+import { isDigestPinnedImage } from "@alchemy/shared/games";
+import type {
+	ContainerSettings,
+	GameRuntimeConfig,
+	RuntimePort,
+} from "@alchemy/shared/protocol";
+import {
+	GAME_NETWORK_BRIDGE_INTERFACE,
+	GAME_NETWORK_NAME,
+	GAME_NETWORK_SUBNET,
+} from "@alchemy/shared/protocol";
 import { AgentError } from "../errors";
 import { createLogger } from "../log";
 import { exec, lastLine, readLines, withTimeout } from "../util";
@@ -100,6 +110,41 @@ export class PullProgress {
 	}
 }
 
+/** Non-public ports are only reachable from the VM itself (v3 H2). */
+const LOOPBACK = "127.0.0.1";
+/** Fixed sandbox limits applied to every game container (v3 H2). */
+export const CONTAINER_ULIMITS = ["nofile=65536:65536", "nproc=4096"] as const;
+export const CONTAINER_TMPFS = "/tmp:rw,nosuid,nodev,size=512m";
+
+/** `--publish` value of a port: public ports on every address, others on loopback. */
+export function publishArg(port: RuntimePort): string {
+	const mapping = `${port.port}:${port.port}/${port.protocol}`;
+	return port.public ? mapping : `${LOOPBACK}:${mapping}`;
+}
+
+/**
+ * Sandbox flags of the game container (v3 H2): no capabilities beyond
+ * `capAdd`, no privilege gain through setuid binaries, bounded pids and
+ * file descriptors, a private `/tmp`, and the isolated game network.
+ */
+export function hardeningArgs(container: ContainerSettings): string[] {
+	const args = ["--cap-drop", "ALL"];
+	for (const capability of container.capAdd) {
+		args.push("--cap-add", capability);
+	}
+	args.push(
+		"--security-opt",
+		"no-new-privileges:true",
+		"--pids-limit",
+		String(container.pidsLimit)
+	);
+	for (const ulimit of CONTAINER_ULIMITS) {
+		args.push("--ulimit", ulimit);
+	}
+	args.push("--tmpfs", CONTAINER_TMPFS, "--network", GAME_NETWORK_NAME);
+	return args;
+}
+
 /** Hash of everything that requires recreating the container. */
 export function configHash(config: GameRuntimeConfig, dataDir: string): string {
 	const env = Object.entries(expandEnv(config)).sort(([a], [b]) =>
@@ -111,14 +156,92 @@ export function configHash(config: GameRuntimeConfig, dataDir: string): string {
 				cpu: config.cpuLimit,
 				dataDir,
 				env,
+				// Every sandbox flag, so containers created before (or with
+				// other) hardening settings are recreated on their next start.
+				hardening: hardeningArgs(config.container),
 				image: config.image,
 				memory: config.memoryLimitMb,
 				mount: config.dataMountPath,
+				publish: config.ports.map(publishArg),
 			})
 		)
 		.digest("hex")
 		.slice(0, 32);
 }
+
+/** The full `docker run` argument list for the game container. */
+export function buildRunArgs(
+	config: GameRuntimeConfig,
+	options: { dataDir: string; hash: string }
+): string[] {
+	const args = [
+		"run",
+		"--detach",
+		"--name",
+		CONTAINER_NAME,
+		"--label",
+		`${HASH_LABEL}=${options.hash}`,
+		"--label",
+		"alchemy.managed=true",
+		"--interactive",
+		"--restart",
+		"no",
+		"--stop-timeout",
+		"10",
+		"--log-driver",
+		"json-file",
+		"--log-opt",
+		"max-size=20m",
+		"--log-opt",
+		"max-file=3",
+		...hardeningArgs(config.container),
+		"--volume",
+		`${options.dataDir}:${config.dataMountPath}`,
+	];
+	// Publish ports instead of host networking: replies to a Floating IP
+	// must come from the address players dialed, which docker-proxy/NAT
+	// guarantees but host-networked UDP servers do not.
+	for (const port of config.ports) {
+		args.push("--publish", publishArg(port));
+	}
+	if (config.memoryLimitMb > 0) {
+		args.push(
+			"--memory",
+			`${config.memoryLimitMb}m`,
+			"--memory-swap",
+			`${config.memoryLimitMb}m`
+		);
+	}
+	if (config.cpuLimit > 0) {
+		args.push("--cpus", String(config.cpuLimit));
+	}
+	for (const [key, value] of Object.entries(expandEnv(config))) {
+		args.push("--env", `${key}=${value}`);
+	}
+	args.push(config.image);
+	return args;
+}
+
+/**
+ * `docker network create` arguments of the game network (ICC disabled).
+ * Identical to what the VM's `alchemy-egress` service creates, so the
+ * network is the same whichever of the two creates it first.
+ */
+export const NETWORK_CREATE_ARGS = [
+	"network",
+	"create",
+	"--driver",
+	"bridge",
+	"--subnet",
+	GAME_NETWORK_SUBNET,
+	"--opt",
+	"com.docker.network.bridge.enable_icc=false",
+	"--opt",
+	`com.docker.network.bridge.name=${GAME_NETWORK_BRIDGE_INTERFACE}`,
+	"--label",
+	"alchemy.managed=true",
+	GAME_NETWORK_NAME,
+] as const;
 
 interface ContainerInfo {
 	Config?: { Labels?: Record<string, string> | null; StdinOnce?: boolean };
@@ -128,6 +251,11 @@ interface ContainerInfo {
 export interface DockerDriverOptions {
 	dataDir: string;
 	docker?: string;
+	/**
+	 * Production (v3 H5): refuse images that are not pinned by digest
+	 * (`repo@sha256:…`), so a moved tag can never change what runs.
+	 */
+	requireImageDigest?: boolean;
 }
 
 /**
@@ -146,10 +274,12 @@ export class DockerDriver implements RuntimeDriver {
 	readonly kind = "docker" as const;
 	private readonly dataDir: string;
 	private readonly docker: string;
+	private readonly requireImageDigest: boolean;
 
 	constructor(options: DockerDriverOptions) {
 		this.dataDir = options.dataDir;
 		this.docker = options.docker ?? "docker";
+		this.requireImageDigest = options.requireImageDigest ?? false;
 	}
 
 	private run(args: string[], timeoutMs = 120_000, signal?: AbortSignal) {
@@ -180,6 +310,13 @@ export class DockerDriver implements RuntimeDriver {
 		onProgress: ProgressSink,
 		signal: AbortSignal
 	): Promise<void> {
+		const pinned = isDigestPinnedImage(config.image);
+		if (this.requireImageDigest && !pinned) {
+			throw new AgentError(
+				"invalid_params",
+				`Refusing image "${config.image}": production agents only run images pinned by digest (repo@sha256:...)`
+			);
+		}
 		onProgress(`Pulling ${config.image}`, 0);
 		const proc = Bun.spawn([this.docker, "pull", config.image], {
 			stderr: "pipe",
@@ -220,9 +357,14 @@ export class DockerDriver implements RuntimeDriver {
 			throw new AgentError("busy", "Install cancelled");
 		}
 		if (code !== 0) {
-			// Offline or registry hiccup: fall back to a locally cached image.
-			const local = await this.run(["image", "inspect", config.image]);
-			if (local.code !== 0) {
+			// Registry hiccup: a locally cached copy is only used when it is
+			// provably the same content (a digest reference), or outside
+			// production. A cached tag may be a different image (v3 H5).
+			const cacheUsable = pinned || !this.requireImageDigest;
+			const local = cacheUsable
+				? await this.run(["image", "inspect", config.image])
+				: null;
+			if (local?.code !== 0) {
 				throw new AgentError(
 					"internal",
 					`docker pull failed: ${lastLine(errors.join("\n")) || `exit ${code}`}`
@@ -243,50 +385,8 @@ export class DockerDriver implements RuntimeDriver {
 		hash: string
 	): Promise<void> {
 		await mkdir(this.dataDir, { recursive: true });
-		const args = [
-			"run",
-			"--detach",
-			"--name",
-			CONTAINER_NAME,
-			"--label",
-			`${HASH_LABEL}=${hash}`,
-			"--label",
-			"alchemy.managed=true",
-			"--interactive",
-			"--restart",
-			"no",
-			"--stop-timeout",
-			"10",
-			"--log-driver",
-			"json-file",
-			"--log-opt",
-			"max-size=20m",
-			"--log-opt",
-			"max-file=3",
-			"--volume",
-			`${this.dataDir}:${config.dataMountPath}`,
-		];
-		// Publish ports instead of host networking: replies to a Floating IP
-		// must come from the address players dialed, which docker-proxy/NAT
-		// guarantees but host-networked UDP servers do not.
-		for (const port of config.ports) {
-			args.push("--publish", `${port.port}:${port.port}/${port.protocol}`);
-		}
-		if (config.memoryLimitMb > 0) {
-			args.push(
-				"--memory",
-				`${config.memoryLimitMb}m`,
-				"--memory-swap",
-				`${config.memoryLimitMb}m`
-			);
-		}
-		if (config.cpuLimit > 0) {
-			args.push("--cpus", String(config.cpuLimit));
-		}
-		for (const [key, value] of Object.entries(expandEnv(config))) {
-			args.push("--env", `${key}=${value}`);
-		}
-		args.push(config.image);
+		await this.ensureNetwork();
+		const args = buildRunArgs(config, { dataDir: this.dataDir, hash });
 		const result = await this.run(args);
 		if (result.code !== 0) {
 			throw new AgentError(
@@ -294,6 +394,26 @@ export class DockerDriver implements RuntimeDriver {
 				`docker run failed: ${lastLine(result.stderr)}`
 			);
 		}
+	}
+
+	/** Create the game network when it is missing (idempotent). */
+	private async ensureNetwork(): Promise<void> {
+		const existing = await this.run(
+			["network", "inspect", "--format", "{{.Name}}", GAME_NETWORK_NAME],
+			30_000
+		);
+		if (existing.code === 0) {
+			return;
+		}
+		const created = await this.run([...NETWORK_CREATE_ARGS], 30_000);
+		// Another start may have created it concurrently.
+		if (created.code !== 0 && !created.stderr.includes("already exists")) {
+			throw new AgentError(
+				"internal",
+				`docker network create failed: ${lastLine(created.stderr)}`
+			);
+		}
+		log.info("created the game network", { network: GAME_NETWORK_NAME });
 	}
 
 	async attach(

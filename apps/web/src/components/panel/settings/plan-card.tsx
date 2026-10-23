@@ -1,6 +1,7 @@
 "use client";
 
-import { PLAN_LIST, type Plan } from "@alchemy/shared/plans";
+import type { GameServerDto } from "@alchemy/shared/api";
+import { formatCents, PLAN_LIST, type Plan } from "@alchemy/shared/plans";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -31,13 +32,13 @@ import {
 } from "@alchemy/ui/components/table";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowRight, ArrowUp, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUp, Loader2, Star } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
-import { formatMemory } from "@/lib/format";
+import { formatMemory, formatRate } from "@/lib/format";
 import {
 	canChangePlanNow,
 	type DiffDirection,
@@ -48,6 +49,7 @@ import {
 	planOptions,
 } from "@/lib/panel/plan-change";
 import { panelKeys } from "@/lib/panel/queries";
+import { FREE_PRICE_LABEL, isRecommendedPlan } from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 
 import { usePanel } from "../panel-context";
@@ -99,15 +101,25 @@ function DiffTable({ rows }: { rows: PlanDiffRow[] }) {
 	);
 }
 
+function planPrice(plan: Plan, mode: GameServerDto["billing"]["mode"]): string {
+	return mode === "usage"
+		? `${formatRate(plan.priceHourlyCents)}/h`
+		: `${formatCents(plan.priceMonthlyCents)}/mo`;
+}
+
 function PlanChoice({
 	option,
 	selected,
 	current,
+	recommended,
+	billingMode,
 	onSelect,
 }: {
 	option: PlanOption;
 	selected: boolean;
 	current: boolean;
+	recommended: boolean;
+	billingMode: GameServerDto["billing"]["mode"];
 	onSelect: (plan: Plan) => void;
 }) {
 	const { plan, check } = option;
@@ -119,7 +131,7 @@ function PlanChoice({
 			aria-pressed={selected}
 			className={cn(
 				"flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors",
-				"hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+				"hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
 				selected && "border-foreground bg-foreground/[0.04]",
 				disabled && "cursor-not-allowed opacity-45 hover:border-border"
 			)}
@@ -131,10 +143,27 @@ function PlanChoice({
 			<span className="flex w-full items-center justify-between gap-2">
 				<span className="font-medium text-sm">{plan.name}</span>
 				{current ? <Badge variant="secondary">Current</Badge> : null}
+				{!current && recommended ? (
+					<Badge variant="outline">
+						<Star className="fill-current" /> Recommended
+					</Badge>
+				) : null}
 			</span>
 			<span className="font-mono text-[11px] text-muted-foreground">
 				{plan.vcpu} vCPU · {formatMemory(plan.memoryMb)} · {plan.volumeGb} GB
 			</span>
+			{billingMode === "free" ? (
+				<span className="text-[11px]">
+					<del className="font-mono text-muted-foreground">
+						{planPrice(plan, billingMode)}
+					</del>{" "}
+					{FREE_PRICE_LABEL}
+				</span>
+			) : (
+				<span className="font-mono text-[11px]">
+					{planPrice(plan, billingMode)}
+				</span>
+			)}
 			{reason ? (
 				<span className="text-[11px] text-muted-foreground">{reason}</span>
 			) : null}
@@ -214,10 +243,12 @@ export function PlanCard() {
 				<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 					{options.map((option) => (
 						<PlanChoice
+							billingMode={mode}
 							current={option.plan.id === plan.id}
 							key={option.plan.id}
 							onSelect={onSelect}
 							option={option}
+							recommended={isRecommendedPlan(option.plan, game)}
 							selected={target?.id === option.plan.id}
 						/>
 					))}

@@ -20,6 +20,7 @@ import { cn } from "@alchemy/ui/lib/utils";
 import { ChevronDown, ExternalLink, Menu } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
 
 import { DOCS_URL, routes } from "@/lib/routes";
 
@@ -28,19 +29,37 @@ import { Logo } from "./logo";
 import { ModeToggle } from "./mode-toggle";
 import UserMenu from "./user-menu";
 
-const NAV_LINK =
-	"rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground";
+const FOCUS_RING =
+	"outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+
+const NAV_LINK = `rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground ${FOCUS_RING}`;
+
+const MOBILE_LINK = `rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05] aria-[current=page]:text-foreground aria-[current=page]:font-medium ${FOCUS_RING}`;
+
+function useActive() {
+	const pathname = usePathname();
+	return (prefix: string) =>
+		pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+/** `aria-current="page"` for an active nav link. */
+function current(active: boolean): "page" | undefined {
+	return active ? "page" : undefined;
+}
 
 export default function Header() {
-	const pathname = usePathname();
-	const isActive = (prefix: string) =>
-		pathname === prefix || pathname.startsWith(`${prefix}/`);
+	const isActive = useActive();
+	const dashboardActive = isActive("/dashboard") || isActive("/servers");
 
 	return (
-		<header className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-background/85">
+		<header className="sticky top-0 z-40 border-b bg-background md:bg-background/90 md:backdrop-blur-xl md:backdrop-saturate-150 md:supports-[backdrop-filter]:bg-background/85">
 			<div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
 				<div className="flex items-center gap-5">
-					<Link aria-label="Alchemy home" href={routes.home}>
+					<Link
+						aria-label="Alchemy home"
+						className={cn("rounded-md", FOCUS_RING)}
+						href={routes.home}
+					>
 						<Logo />
 					</Link>
 					<nav
@@ -51,7 +70,7 @@ export default function Header() {
 							<DropdownMenuTrigger
 								className={cn(
 									NAV_LINK,
-									"flex items-center gap-1 outline-none",
+									"flex items-center gap-1",
 									isActive("/games") && "text-foreground"
 								)}
 							>
@@ -78,6 +97,7 @@ export default function Header() {
 							</DropdownMenuContent>
 						</DropdownMenu>
 						<Link
+							aria-current={current(isActive("/pricing"))}
 							className={cn(
 								NAV_LINK,
 								isActive("/pricing") && "text-foreground"
@@ -92,14 +112,12 @@ export default function Header() {
 							rel="noopener"
 							target="_blank"
 						>
-							Docs <ExternalLink className="size-3 opacity-60" />
+							Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
+							<span className="sr-only"> (opens in a new tab)</span>
 						</a>
 						<Link
-							className={cn(
-								NAV_LINK,
-								(isActive("/dashboard") || isActive("/servers")) &&
-									"text-foreground"
-							)}
+							aria-current={current(dashboardActive)}
+							className={cn(NAV_LINK, dashboardActive && "text-foreground")}
 							href={routes.dashboard}
 						>
 							Dashboard
@@ -126,8 +144,19 @@ export default function Header() {
 }
 
 function MobileNav() {
+	const pathname = usePathname();
+	const isActive = useActive();
+	const [open, setOpen] = useState(false);
+	const onOpenChange = useCallback((next: boolean) => setOpen(next), []);
+	// Close the sheet once a link has navigated.
+	useEffect(() => {
+		if (pathname) {
+			setOpen(false);
+		}
+	}, [pathname]);
+
 	return (
-		<Sheet>
+		<Sheet onOpenChange={onOpenChange} open={open}>
 			<SheetTrigger
 				render={
 					<Button
@@ -150,7 +179,8 @@ function MobileNav() {
 					<p className="label-caps px-2 pt-2 pb-1">Games</p>
 					{GAME_LIST.map((game) => (
 						<Link
-							className="flex items-center gap-3 rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
+							aria-current={current(pathname === routes.game(game.id))}
+							className={cn(MOBILE_LINK, "flex items-center gap-3")}
 							href={routes.game(game.id)}
 							key={game.id}
 						>
@@ -160,21 +190,26 @@ function MobileNav() {
 					))}
 					<div className="my-2 border-t" />
 					<Link
-						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
+						aria-current={current(isActive("/pricing"))}
+						className={MOBILE_LINK}
 						href={routes.pricing}
 					>
 						Pricing
 					</Link>
 					<a
-						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
+						className={cn(MOBILE_LINK, "flex items-center gap-1")}
 						href={DOCS_URL}
 						rel="noopener"
 						target="_blank"
 					>
-						Docs
+						Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
+						<span className="sr-only"> (opens in a new tab)</span>
 					</a>
 					<Link
-						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
+						aria-current={current(
+							isActive("/dashboard") || isActive("/servers")
+						)}
+						className={MOBILE_LINK}
 						href={routes.dashboard}
 					>
 						Dashboard

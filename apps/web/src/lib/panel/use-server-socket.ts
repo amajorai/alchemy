@@ -3,8 +3,8 @@
 import {
 	type ClientSocketMessage,
 	type GameServerDto,
+	type JobDetailDto,
 	type PowerAction,
-	type ProvisionJobDto,
 	type ServerSocketMessage,
 	ServerSocketMessageSchema,
 } from "@alchemy/shared/api";
@@ -29,6 +29,19 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 
+import {
+	applyJobFrameToDetail,
+	isTerminalJobStatus,
+	type JobFrame,
+	type JobListResponse,
+	mergeJobFrame,
+} from "./jobs";
+import {
+	type DiskAlert,
+	POWER_WAIT_TIMEOUT_MS,
+	type PowerOutcome,
+	powerOutcome,
+} from "./live-state";
 import { panelKeys } from "./queries";
 import { mergeSchedule } from "./schedule-steps";
 import { appendStats, type StatsPoint } from "./stats-history";
@@ -61,10 +74,18 @@ export interface LiveJob {
 
 export type SocketStatus = "connecting" | "open" | "closed";
 
+/** Result of {@link ServerSocketValue.waitForPower}. */
+export type PowerWaitResult = Exclude<PowerOutcome, "pending"> | "timeout";
+
 export interface ServerSocketValue {
 	/** Clear the local console buffer (does not affect the server). */
 	clearConsole: () => void;
 	connected: boolean;
+	/**
+	 * Latest disk threshold frame (v3 H9, agents with "disk-events"); null
+	 * until one arrives or once usage fell back below every threshold.
+	 */
+	disk: DiskAlert | null;
 	/** Snapshot of the current console buffer. */
 	getConsoleLines: () => string[];
 	install: InstallProgress | null;
@@ -82,7 +103,18 @@ export interface ServerSocketValue {
 	status: SocketStatus;
 	/** Subscribe to console output. The listener first receives a "reset" with the current buffer. */
 	subscribeConsole: (listener: ConsoleListener) => () => void;
+	/**
+	 * Resolve once the game's power state settles `action` (v3 U4): running
+	 * after start/restart, stopped after stop/kill, "failed" on a crash, or
+	 * "timeout" after `timeoutMs` without a matching state.
+	 */
+	waitForPower: (
+		action: PowerAction,
+		timeoutMs?: number
+	) => Promise<PowerWaitResult>;
 }
+
+type PowerWaiter = (state: PowerState | null) => void;
 
 export const ServerSocketContext = createContext<ServerSocketValue | null>(
 	null
@@ -137,30 +169,29 @@ function updateServerCache(
 function applyJobFrame(
 	queryClient: QueryClient,
 	id: string,
-	frame: { jobId: string; logAppend: string; status: string }
+	frame: JobFrame
 ): boolean {
 	let found = false;
-	queryClient.setQueryData<{ jobs: ProvisionJobDto[] }>(
-		panelKeys.jobs(id),
-		(prev) => {
-			if (!prev) {
-				return prev;
-			}
-			return {
-				jobs: prev.jobs.map((job) => {
-					if (job.id !== frame.jobId) {
-						return job;
-					}
-					found = true;
-					return {
-						...job,
-						log: job.log + frame.logAppend,
-						status: frame.status as ProvisionJobDto["status"],
-					};
-				}),
-			};
+	queryClient.setQueryData<JobListResponse>(panelKeys.jobs(id), (prev) => {
+		if (!prev) {
+			return prev;
 		}
+		const { found: matched, next } = mergeJobFrame(prev, frame);
+		found = matched;
+		return next;
+	});
+	// The expanded job's full log (v3 H7) gets the live tail too.
+	queryClient.setQueryData<JobDetailDto>(
+		panelKeys.jobDetail(id, frame.jobId),
+		(prev) => (prev ? applyJobFrameToDetail(prev, frame) : prev)
 	);
+	if (isTerminalJobStatus(frame.status)) {
+		// Refetch the canonical (flushed) log once the job is done.
+		queryClient.invalidateQueries({
+			exact: true,
+			queryKey: panelKeys.jobDetail(id, frame.jobId),
+		});
+	}
 	return found;
 }
 
@@ -229,6 +260,9 @@ export function useServerSocketConnection(
 	const [statsHistory, setStatsHistory] = useState<StatsPoint[]>([]);
 	const [install, setInstall] = useState<InstallProgress | null>(null);
 	const [jobs, setJobs] = useState<Record<string, LiveJob>>({});
+	const [disk, setDisk] = useState<DiskAlert | null>(null);
+	const powerStateRef = useRef<PowerState | null>(null);
+	const powerWaitersRef = useRef(new Set<PowerWaiter>());
 	const [reconnectAttempt, setReconnectAttempt] = useState(0);
 	const [reconnectNonce, setReconnectNonce] = useState(0);
 
@@ -249,13 +283,21 @@ export function useServerSocketConnection(
 		lastStatsRef.current = sample;
 	}, []);
 
+	const notifyPower = useCallback((state: PowerState | null) => {
+		powerStateRef.current = state;
+		for (const waiter of powerWaitersRef.current) {
+			waiter(state);
+		}
+	}, []);
+
 	const applyServer = useCallback(
 		(next: GameServerDto) => {
 			setServer(next);
 			setPowerState(next.powerState);
+			notifyPower(next.powerState);
 			updateServerCache(queryClient, id, next);
 		},
-		[id, queryClient]
+		[id, notifyPower, queryClient]
 	);
 
 	const appendConsole = useCallback(
@@ -305,6 +347,7 @@ export function useServerSocketConnection(
 	const applyPower = useCallback(
 		(state: PowerState) => {
 			setPowerState(state);
+			notifyPower(state);
 			queryClient.setQueryData<GameServerDto>(queryKeys.server(id), (prev) =>
 				prev ? { ...prev, powerState: state } : prev
 			);
@@ -312,7 +355,7 @@ export function useServerSocketConnection(
 				setInstall(null);
 			}
 		},
-		[id, queryClient]
+		[id, notifyPower, queryClient]
 	);
 
 	const applyAccess = useCallback(
@@ -343,6 +386,8 @@ export function useServerSocketConnection(
 					if (frame.stats) {
 						pushStats(frame.stats);
 					}
+					// A still-raised disk level is replayed right after init.
+					setDisk(null);
 					return;
 				case "console":
 					appendConsole(frame.lines);
@@ -355,8 +400,9 @@ export function useServerSocketConnection(
 					return;
 				case "server":
 					applyServer(frame.server);
-					// Jobs may have changed with the status transition.
+					// Jobs and activity may have changed with the status transition.
 					queryClient.invalidateQueries({ queryKey: panelKeys.jobs(id) });
+					queryClient.invalidateQueries({ queryKey: panelKeys.activity(id) });
 					queryClient.invalidateQueries({
 						exact: true,
 						queryKey: queryKeys.servers,
@@ -392,6 +438,14 @@ export function useServerSocketConnection(
 					return;
 				case "access":
 					applyAccess(frame.access);
+					return;
+				case "disk":
+					setDisk(
+						frame.level === null
+							? null
+							: { at: frame.at, level: frame.level, usedPct: frame.usedPct }
+					);
+					queryClient.invalidateQueries({ queryKey: panelKeys.activity(id) });
 					return;
 				default:
 					return;
@@ -589,10 +643,41 @@ export function useServerSocketConnection(
 
 	const reconnect = useCallback(() => setReconnectNonce((n) => n + 1), []);
 
+	const waitForPower = useCallback(
+		(action: PowerAction, timeoutMs = POWER_WAIT_TIMEOUT_MS) =>
+			new Promise<PowerWaitResult>((resolve) => {
+				const waiters = powerWaitersRef.current;
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				// A restart passes through "running" before it stops, so ignore
+				// the state the action started from.
+				const initial = powerStateRef.current;
+				let left = action !== "restart" || initial !== "running";
+				const finish = (result: PowerWaitResult) => {
+					clearTimeout(timer);
+					waiters.delete(waiter);
+					resolve(result);
+				};
+				function waiter(state: PowerState | null) {
+					if (!left) {
+						left = state !== "running";
+						return;
+					}
+					const outcome = powerOutcome(action, state);
+					if (outcome !== "pending") {
+						finish(outcome);
+					}
+				}
+				waiters.add(waiter);
+				timer = setTimeout(() => finish("timeout"), timeoutMs);
+			}),
+		[]
+	);
+
 	return useMemo(
 		() => ({
 			clearConsole,
 			connected: status === "open",
+			disk,
 			getConsoleLines,
 			install,
 			jobs,
@@ -606,9 +691,11 @@ export function useServerSocketConnection(
 			statsHistory,
 			status,
 			subscribeConsole,
+			waitForPower,
 		}),
 		[
 			clearConsole,
+			disk,
 			getConsoleLines,
 			install,
 			jobs,
@@ -622,6 +709,7 @@ export function useServerSocketConnection(
 			statsHistory,
 			status,
 			subscribeConsole,
+			waitForPower,
 		]
 	);
 }

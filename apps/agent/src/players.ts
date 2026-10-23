@@ -29,6 +29,17 @@ const RCON_TIMEOUT_MS = 5000;
 const A2S_TIMEOUT_MS = 2000;
 const FIRST_POLL_MS = 5000;
 const LINE_SPLIT = /\r?\n/;
+/**
+ * `rcon-cli` runs inside the container and talks to RCON over loopback; the
+ * RCON port is published on the VM's 127.0.0.1 only (v3 H2).
+ */
+export const RCON_LIST_COMMAND = [
+	"rcon-cli",
+	"--host",
+	"127.0.0.1",
+	"list",
+	"uuids",
+] as const;
 
 /** The parts of the GameManager the tracker needs. */
 export interface PlayerGame {
@@ -91,7 +102,7 @@ function fromListReply(
  * Produces player snapshots for the `players.list` RPC and pushes `players`
  * events when the list changes:
  *
- * - minecraft-java: `rcon-cli list uuids` in the container (docker), else
+ * - minecraft-java: `rcon-cli --host 127.0.0.1 list uuids` in the container (docker), else
  *   console `list uuids`;
  * - minecraft-bedrock: console `list` (two-line reply);
  * - tf2 / cs2: A2S_INFO + A2S_PLAYER, enriched with console `status`
@@ -236,7 +247,7 @@ export class PlayerTracker {
 		const { runtime } = this.options;
 		if (runtime.kind === "docker") {
 			try {
-				const result = await runtime.exec(["rcon-cli", "list", "uuids"], {
+				const result = await runtime.exec([...RCON_LIST_COMMAND], {
 					timeoutMs: RCON_TIMEOUT_MS,
 				});
 				const reply =

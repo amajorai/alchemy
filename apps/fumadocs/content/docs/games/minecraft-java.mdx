@@ -6,7 +6,8 @@ icon: Pickaxe
 
 | | |
 | --- | --- |
-| Image | `itzg/minecraft-server:latest` ([docs](https://docker-minecraft-server.readthedocs.io)) |
+| Image | `itzg/minecraft-server:latest` ([docs](https://docker-minecraft-server.readthedocs.io)), [pinned by digest](/docs/self-hosting/operations#image-digests) |
+| Recommended plan | **Ember** |
 | Data path in container | `/data` |
 | Minimum RAM | 2 GB (any plan) |
 | Stop command | `stop` |
@@ -17,7 +18,7 @@ icon: Pickaxe
 | Name | Port | Protocol | Public |
 | --- | --- | --- | --- |
 | game | 25565 | TCP | yes |
-| rcon | 25575 | TCP | no (internal only) |
+| rcon | 25575 | TCP | no (bound to `127.0.0.1` on the VM) |
 
 Players connect to your connect address. On the default port, Minecraft lets them
 leave out `:25565`.

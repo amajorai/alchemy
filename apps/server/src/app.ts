@@ -12,9 +12,11 @@ import { createAiRoutes } from "./routes/ai";
 import { createBackupRoutes } from "./routes/backups";
 import { createCatalogRoutes } from "./routes/catalog";
 import { createFileRoutes } from "./routes/files";
+import { createHealthRoutes } from "./routes/health";
 import { createInviteRoutes } from "./routes/invites";
 import { createMemberRoutes } from "./routes/members";
 import { createModRoutes } from "./routes/mods";
+import { createNotificationRoutes } from "./routes/notifications";
 import { createPlayerRoutes } from "./routes/players";
 import { createScheduleRoutes } from "./routes/schedules";
 import { createServerRoutes } from "./routes/servers";
@@ -46,15 +48,29 @@ function bodyLimitFor(path: string): number {
 	}
 	return DEFAULT_BODY_LIMIT;
 }
-const ALLOWED_NATIVE_PROTOCOLS = new Set([
-	"exp:",
-	new URL(NATIVE_APP_URL).protocol,
-]);
+/** Schemes `/polar/success` may redirect to (Expo Go only outside production). */
+export function allowedNativeProtocols(
+	config: Pick<AppDeps["config"], "nativeAppOrigins" | "nodeEnv">
+): Set<string> {
+	const protocols = new Set<string>([new URL(NATIVE_APP_URL).protocol]);
+	for (const origin of config.nativeAppOrigins) {
+		try {
+			protocols.add(new URL(origin).protocol);
+		} catch {
+			// Not a URL; ignored.
+		}
+	}
+	if (config.nodeEnv !== "production") {
+		protocols.add("exp:");
+	}
+	return protocols;
+}
 
 /** Build the Hono application (no side effects; boot lives in index.ts). */
 export function createApp(deps: AppDeps) {
 	const { auth, config } = deps;
 	const app = new Hono<AppEnv>();
+	const nativeProtocols = allowedNativeProtocols(config);
 
 	app.onError((error, c) => {
 		const http = toApiHttpError(error);
@@ -85,9 +101,17 @@ export function createApp(deps: AppDeps) {
 		)
 	);
 
-	// Agent tunnel and waker API first: no CORS / session middleware there.
-	app.route("/", createTunnelRoutes(deps.hub));
+	// Agent tunnel, waker API and health probes first: no CORS / session
+	// middleware there.
+	app.route(
+		"/",
+		createTunnelRoutes(deps.hub, {
+			authFailures: deps.limits.authFailures,
+			ipBinding: config.agentIpBinding,
+		})
+	);
 	app.route("/", createWakerRoutes(deps));
+	app.route("/", createHealthRoutes(deps));
 
 	app.use(
 		evlog({
@@ -100,6 +124,7 @@ export function createApp(deps: AppDeps) {
 			exclude: [
 				"/api/auth/**",
 				"/health",
+				"/health/**",
 				"/api/catalog",
 				"/agent/**",
 				"/internal/**",
@@ -129,8 +154,10 @@ export function createApp(deps: AppDeps) {
 		})
 	);
 
-	// CSRF: session cookies are SameSite=None, so reject cross-site
-	// state-changing requests. Better Auth checks trustedOrigins on /api/auth/*.
+	// CSRF: session cookies are SameSite=Lax (v3 H14; None when configured
+	// for cross-site deployments), and Lax still sends them on same-site
+	// subdomain requests, so reject state-changing requests from other
+	// origins. Better Auth checks trustedOrigins on /api/auth/*.
 	app.use("*", async (c, next) => {
 		if (
 			!(
@@ -169,20 +196,12 @@ export function createApp(deps: AppDeps) {
 		} catch {
 			return c.text("Invalid return URL", 400);
 		}
-		if (!ALLOWED_NATIVE_PROTOCOLS.has(redirectUrl.protocol)) {
+		if (!nativeProtocols.has(redirectUrl.protocol)) {
 			return c.text("Invalid return URL", 400);
 		}
 		return c.redirect(redirectUrl.toString(), 302);
 	});
 
-	app.get("/health", (c) =>
-		c.json({
-			agentsConnected: deps.hub.connectedServerIds().length,
-			billingMode: config.billingMode,
-			ok: true,
-			provisioner: config.provisionerDriver,
-		})
-	);
 	app.get("/", (c) => c.text("OK"));
 
 	app.route("/api/catalog", createCatalogRoutes(config));
@@ -196,6 +215,7 @@ export function createApp(deps: AppDeps) {
 	app.route("/api/servers", createScheduleRoutes(deps));
 	app.route("/api/servers", createPlayerRoutes(deps));
 	app.route("/api/servers", createModRoutes(deps));
+	app.route("/api/servers", createNotificationRoutes(deps));
 	app.route("/api/servers", createServerRoutes(deps));
 
 	return app;

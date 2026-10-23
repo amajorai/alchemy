@@ -19,6 +19,7 @@ interface Backup {
   sizeBytes: number;
   createdAt: number; // ms since epoch
   error?: string;
+  scheduleId?: string; // set when a schedule's backup step created it
 }
 ```
 
@@ -28,6 +29,11 @@ interface Backup {
 - Only one backup operation (create or restore) runs at a time. Starting another
   returns `409 busy`.
 - A server keeps up to 20 backups. Creating a 21st returns an error until you
-  delete one.
+  delete one. Backup steps of [schedules](/docs/api/schedules) can rotate their own
+  backups with `keepLast`.
+- Before it starts, a backup needs free space of at least 1.2 times the last
+  backup's size, or 10% of the Volume, whichever is more; otherwise it fails with
+  `413 too_large`. At 98% disk usage backups, uploads and extracts are refused with
+  `507 disk_full`.
 - Restoring stops the game, swaps in the snapshot (rolling back on failure) and
   restarts the game if it was running.

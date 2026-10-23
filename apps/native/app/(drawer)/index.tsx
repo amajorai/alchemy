@@ -12,6 +12,7 @@ import {
 } from "react-native";
 
 import { Container } from "@/components/container";
+import { RecommendedPlans } from "@/components/recommended-plans";
 import { ServerCard } from "@/components/server-card";
 import { SignIn } from "@/components/sign-in";
 import { SignUp } from "@/components/sign-up";
@@ -108,6 +109,7 @@ function ServerList() {
 						Deploy a Minecraft, TF2 or CS2 server from the web dashboard and it
 						will show up here.
 					</Text>
+					<RecommendedPlans />
 				</Centered>
 			}
 			ListHeaderComponent={

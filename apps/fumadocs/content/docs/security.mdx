@@ -1,0 +1,166 @@
+---
+title: Security
+description: How game servers are isolated, what the container may reach, how RCON passwords work, and what each member permission really allows.
+icon: ShieldCheck
+---
+
+Every game server runs on its **own Hetzner VM**, so customers never share a
+machine, a disk or a kernel. On that VM the game runs in a locked-down Docker
+container, managed by the Alchemy agent. This page describes the boundaries
+between the game, the VM, the platform and the people you invite.
+
+## The game container
+
+Mods, plugins and uploaded files run inside the game container. Treat everything
+in the container as code you don't control: a malicious plugin can do anything
+the game process can do. The container is set up so that this is as little as
+possible.
+
+| Control | Setting |
+| --- | --- |
+| Linux capabilities | `--cap-drop ALL`, then only `CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE` and `FOWNER` back (what the images need to hand the data directory to the game user). A game may declare its own list in the catalog (`capAdd`) |
+| Privilege escalation | `no-new-privileges` on the container and as a Docker daemon default, so setuid binaries can't gain privileges |
+| Process limits | `--pids-limit 2048` (per game: `pidsLimit`), `nofile` 65536 and `nproc` 4096 |
+| Scratch space | `/tmp` is a 512 MB `tmpfs` mounted `nosuid,nodev` |
+| Network | A dedicated `alchemy` bridge with inter-container traffic off, plus the [egress rules](#outbound-traffic) below |
+| Data Volume | Remounted `nosuid,nodev` on every boot, so files planted on the Volume can't become setuid programs or device nodes |
+| Backups | Stored outside the data directory, on a `noexec` mount the game can't see |
+| Image | Pinned by digest (`repo@sha256:…`); production agents refuse unpinned images. See [Image digests](/docs/self-hosting/operations#image-digests) |
+
+### File manager and backups
+
+The agent itself runs as root on the VM, so it never touches your files as root.
+Every file-manager read and write, archive listing, extract and players-list read
+runs in a helper process that has already switched to the game's user. Even if a
+plugin swaps a folder for a symlink to `/` between the agent's path check and the
+read, the helper can only open what the game itself could. Paths are also checked
+up front: absolute paths, `..` and symlinks that leave the data directory are
+rejected.
+
+- **Backups** are created without extended attributes or ACLs, and device files
+  and FIFOs are skipped.
+- **Restores** unpack as the data owner, without restoring stored owners or
+  permissions, and then strip setuid, setgid and device entries.
+- **Archives** are scanned before extraction (at most 200,000 entries, and no more
+  than 50 GiB or 90% of the free disk uncompressed).
+
+### Ports
+
+The [Hetzner Firewall](/docs/self-hosting/game-server-stack#resources) of each
+server opens only the game's **public** ports. Ports that aren't public, such as
+the Minecraft RCON port 25575, are published on `127.0.0.1` only. The panel
+console reaches them from the VM, but nobody can reach them from the internet.
+
+### Outbound traffic
+
+An `alchemy-egress` service on the VM applies these rules to traffic from the game
+container. It runs at boot and again every 5 minutes:
+
+| Destination | Rule |
+| --- | --- |
+| `169.254.0.0/16` (Hetzner metadata, which holds the VM's user data) | Dropped |
+| The VM itself (bridge gateway, public IPv4/IPv6, Floating IP) | Dropped, except replies to connections the VM opened |
+| SMTP (tcp/25, 465, 587) | Dropped unless the operator sets `GS_ALLOW_SMTP=1` |
+| Anything else | Allowed, at most 200 new connections per second (burst 1,000) per container |
+
+Drops are logged on the VM with the prefix `alchemy-egress drop:`. A game that
+needs to send email, for example for a forum plugin, should use an HTTPS email API.
+
+## RCON passwords
+
+Counter-Strike 2 and Team Fortress 2 expose RCON on the same public port as the
+game (27015/tcp), so a weak RCON password would let anyone on the internet
+control the server.
+
+- **New servers get a random password.** When a CS2 or TF2 server is created
+  without an RCON password, the platform generates a 32-character random one and
+  stores it as a secret startup variable.
+- **Weak passwords are refused.** The platform won't start CS2 or TF2 with an
+  empty RCON password or `changeme`.
+- **Existing servers were migrated.** Servers created before this change that had
+  no password, or `changeme`, got a generated one. A running server restarted
+  with it; others pick it up on their next start.
+- **TF2's join password is never inherited from the image.** `SRCDS_PW` is
+  always passed, empty unless you set one, so a server is never protected by the
+  image's default password.
+
+### Where to find it
+
+Saved secrets can't be displayed again, not even to the owner. You don't need the
+RCON password for the panel: the [console](/docs/panel/console), schedules,
+player actions and the AI assistant talk to the game through the agent.
+
+To use an external RCON tool:
+
+1. Open **Settings → Startup variables** and type a new, strong password into
+   **RCON password**. Use a password manager to generate it.
+2. Click **Save**. The change applies on the next (re)start, so restart the server.
+3. Use that password in your RCON tool.
+
+Clearing the field gives the server a new random password.
+
+Minecraft Java's RCON is only reachable from the VM, so its password never leaves
+the platform.
+
+## Member permissions: what they really allow
+
+[Member permissions](/docs/panel/members#permissions) are enforced on every API
+request and WebSocket frame. But some permissions reach further than their name
+suggests, because the game itself can act on them. Before you invite someone,
+check what each permission is equivalent to:
+
+| Permission | Equivalent to |
+| --- | --- |
+| View console | Reading everything the game logs, including player IPs and chat |
+| Run commands | **Game admin.** Any server command: op players, change game rules, stop the server, run plugin commands with console rights |
+| Power | Starting, stopping and waking the server, which costs running hours on usage billing. **Reinstall with "wipe data" deletes the data directory** |
+| View files | Downloading the whole world and every config file. Config files can hold secrets: database passwords of plugins, Minecraft's `rcon.password` in `server.properties`, webhook URLs |
+| Edit files | **Running any code inside the game container.** A plugin or a changed start script can do everything the game can, including reading its environment (the RCON password) and deleting all data. Treat it like Run commands plus View files |
+| Backups | Rolling the world back to an older state, and deleting backups |
+| Settings | Changing startup variables, including the RCON password (so they can use RCON from outside on CS2/TF2), the game version and auto-hibernate. Version changes can upgrade a world irreversibly |
+| Schedules | Running steps later, unattended. A schedule only runs while its **creator** still holds the permissions for every step; otherwise it is disabled ("creator lost permission") |
+| Players | Kick, ban, whitelist and **op**, which in Minecraft grants in-game admin commands |
+| Mods | Installing code from Modrinth into the container. Downloads are limited to `cdn.modrinth.com`, but a mod still runs with the game's rights |
+| Billing, Delete | Owner only; can't be granted |
+
+A good rule: **Edit files, Mods and Run commands are admin-level.** Give them only
+to people you'd trust with the whole server. Viewer and Operator presets are safe
+for friends and moderators.
+
+When you remove a member or take away permissions, their open panels lose access
+immediately, and every schedule they created that now needs a permission they
+lack is disabled at once.
+
+## Provisioning logs
+
+Deploy and wake logs come from the `alchemy` CLI and can include error details
+from Hetzner. Before a line is stored or streamed, the control plane replaces the
+agent token, the Hetzner tokens, the database URL and other platform secrets with
+`[redacted]`.
+
+- Every member sees each job's action, status, attempts and a short failure
+  reason.
+- The full log, and the live log on the WebSocket, are only for the owner and
+  members with **Settings**.
+
+## The control plane
+
+- **Agents dial out.** The VM accepts no management connections. The agent opens
+  a TLS WebSocket to the control plane with a per-server random token; the
+  platform stores only its SHA-256. Operators can bind each token to its VM's
+  addresses (`AGENT_IP_BINDING=true`).
+- **The tunnel is bounded.** Frames are limited to 2 MiB (8 MiB for a file read
+  reply), each connection to 50 messages and 4 MiB per second, and every string
+  and list to a fixed size. Repeated 401s from one IP on the agent and waker
+  endpoints are answered with `429`.
+- **Sessions.** Session cookies are `SameSite=Lax`, email addresses must be
+  verified in production, and sign-in attempts are rate limited. Sessions are
+  re-checked against the database at least every 5 minutes, and billing, delete
+  and member changes always re-check.
+- **Customer isolation from the platform.** Customer VMs live in their own
+  Hetzner project, separate from the control plane, so an abuse report against
+  one customer server can't take the platform down. See
+  [Hetzner & Alchemy setup](/docs/self-hosting/hetzner-and-alchemy).
+
+The architecture behind all of this is described in
+[Architecture](/docs/self-hosting) and in `ARCHITECTURE.md` in the repository.

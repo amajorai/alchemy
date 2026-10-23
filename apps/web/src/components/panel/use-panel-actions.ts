@@ -6,6 +6,10 @@ import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import {
+	POWER_DONE_LABELS,
+	POWER_PROGRESS_LABELS,
+} from "@/lib/panel/live-state";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -26,12 +30,37 @@ export function usePanelActions(server: GameServerDto) {
 		queryClient.invalidateQueries({ exact: true, queryKey: queryKeys.servers });
 	};
 
-	const power = useMutation({
-		mutationFn: (action: PowerAction) => socket.sendPower(action),
-		onError: (error, action) =>
-			toast.error(`${POWER_LABELS[action]} failed: ${errorMessage(error)}`),
-		onSuccess: (_data, action) =>
-			toast.success(`${POWER_LABELS[action]} signal sent`),
+	// One toast per action (v3 U4): loading while the request runs, then a
+	// toast.promise that settles when the socket reports the target state.
+	const power = useMutation<void, Error, PowerAction, string | number>({
+		mutationFn: (action) => socket.sendPower(action),
+		onError: (error, action, toastId) =>
+			toast.error(`${POWER_LABELS[action]} failed: ${errorMessage(error)}`, {
+				id: toastId,
+			}),
+		onMutate: (action) => toast.loading(POWER_PROGRESS_LABELS[action]),
+		onSuccess: (_data, action, toastId) => {
+			if (!socket.connected) {
+				toast.success(`${POWER_LABELS[action]} signal sent`, { id: toastId });
+				return;
+			}
+			const settled = socket.waitForPower(action).then((result) => {
+				if (result === "failed") {
+					throw new Error("the game crashed. Check the console for details");
+				}
+				return result;
+			});
+			toast.promise(settled, {
+				error: (error: unknown) =>
+					`${POWER_LABELS[action]} failed: ${errorMessage(error)}`,
+				id: toastId,
+				loading: POWER_PROGRESS_LABELS[action],
+				success: (result) =>
+					result === "timeout"
+						? `${POWER_LABELS[action]} is taking longer than usual. Check the console.`
+						: POWER_DONE_LABELS[action],
+			});
+		},
 	});
 
 	const wake = useMutation({

@@ -1,8 +1,10 @@
 "use client";
 
 import {
+	MAX_BACKUP_KEEP_LAST,
 	MAX_SCHEDULE_STEPS,
 	MAX_WAIT_SECONDS,
+	MIN_BACKUP_KEEP_LAST,
 	SCHEDULE_STEP_PERMISSIONS,
 	type SchedulePowerAction,
 	type ScheduleStep,
@@ -29,7 +31,9 @@ import { useCallback, useId } from "react";
 
 import {
 	defaultStep,
+	keepLastError,
 	moveItem,
+	parseKeepLast,
 	STEP_TYPES,
 	stepError,
 } from "@/lib/panel/schedule-steps";
@@ -80,12 +84,24 @@ function StepFields({
 			if (step.type === "command") {
 				onChange({ command: value, type: "command" });
 			} else if (step.type === "backup") {
-				onChange({ nameTemplate: value, type: "backup" });
+				// Keep the rotation setting while the name changes.
+				onChange({ ...step, nameTemplate: value });
 			} else if (step.type === "wait") {
 				onChange({ seconds: Number(value), type: "wait" });
 			}
 		},
-		[onChange, step.type]
+		[onChange, step]
+	);
+	const onKeepLast = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) => {
+			if (step.type !== "backup") {
+				return;
+			}
+			const { keepLast: _previous, ...rest } = step;
+			const keepLast = parseKeepLast(event.target.value);
+			onChange(keepLast === undefined ? rest : { ...rest, keepLast });
+		},
+		[onChange, step]
 	);
 	const error = stepError(step);
 
@@ -126,23 +142,55 @@ function StepFields({
 					{error ? <p className="text-destructive text-xs">{error}</p> : null}
 				</div>
 			);
-		case "backup":
+		case "backup": {
+			const keepError = keepLastError(step.keepLast);
+			const nameError = step.nameTemplate.trim() ? null : error;
 			return (
-				<div className="grid gap-1.5">
-					<Label htmlFor={id}>Backup name</Label>
-					<Input
-						aria-invalid={Boolean(error)}
-						id={id}
-						maxLength={100}
-						onChange={onText}
-						value={step.nameTemplate}
-					/>
-					<p className="text-muted-foreground text-xs">
-						Tokens: <code>{"{date}"}</code> <code>{"{time}"}</code>{" "}
-						<code>{"{server}"}</code> <code>{"{schedule}"}</code>
-					</p>
+				<div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+					<div className="grid gap-1.5">
+						<Label htmlFor={id}>Backup name</Label>
+						<Input
+							aria-invalid={Boolean(nameError)}
+							id={id}
+							maxLength={100}
+							onChange={onText}
+							value={step.nameTemplate}
+						/>
+						<p className="text-muted-foreground text-xs">
+							Tokens: <code>{"{date}"}</code> <code>{"{time}"}</code>{" "}
+							<code>{"{server}"}</code> <code>{"{schedule}"}</code>
+						</p>
+					</div>
+					<div className="grid content-start gap-1.5">
+						<Label htmlFor={`${id}-keep`}>Keep last</Label>
+						<Input
+							aria-describedby={`${id}-keep-hint`}
+							aria-invalid={Boolean(keepError)}
+							className="w-28"
+							id={`${id}-keep`}
+							inputMode="numeric"
+							max={MAX_BACKUP_KEEP_LAST}
+							min={MIN_BACKUP_KEEP_LAST}
+							onChange={onKeepLast}
+							placeholder="All"
+							type="number"
+							value={step.keepLast ?? ""}
+						/>
+						<p
+							className={
+								keepError
+									? "max-w-56 text-destructive text-xs"
+									: "max-w-56 text-muted-foreground text-xs"
+							}
+							id={`${id}-keep-hint`}
+						>
+							{keepError ??
+								"Older backups from this schedule are deleted. Empty keeps all."}
+						</p>
+					</div>
 				</div>
 			);
+		}
 		case "wait":
 			return (
 				<div className="grid gap-1.5">

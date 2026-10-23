@@ -1,14 +1,17 @@
 import { mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
-import type { ControlToAgentMessage } from "@alchemy/shared/protocol";
+import type {
+	AgentFeature,
+	ControlToAgentMessage,
+} from "@alchemy/shared/protocol";
 import {
 	AGENT_CONNECT_PATH,
-	AGENT_FEATURES,
 	AGENT_PROTOCOL_VERSION,
 	PLAYERS_POLL_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 import { BackupManager } from "./backups";
 import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
+import { DiskMonitor } from "./disk";
 import { FileManager } from "./fs";
 import { GameManager } from "./game";
 import { createLogger, registerSecret, setLogLevel } from "./log";
@@ -25,11 +28,26 @@ import { Tunnel } from "./tunnel";
 import { UploadManager } from "./uploads";
 import {
 	growVolumeFilesystem,
+	hardenVolumeMounts,
 	VOLUME_MOUNT_PATH,
 	waitForVolume,
 } from "./volume";
 
 const log = createLogger("agent");
+
+/**
+ * Capabilities this agent build implements, sent in `hello.features`. Only
+ * list a feature of `AGENT_FEATURES` once it is implemented: the control
+ * plane gates RPCs, config fields and expected events on this list.
+ */
+export const ADVERTISED_FEATURES: readonly AgentFeature[] = [
+	"players",
+	"extract-guard",
+	"streaming-upload",
+	"disk-events",
+	"owned-reads",
+	"hardened-runtime",
+];
 
 /**
  * Long-running power operations (docker pull, graceful stop, restore) can take
@@ -101,6 +119,28 @@ async function growDataVolume(config: AgentConfig): Promise<void> {
 	}
 }
 
+/**
+ * v3 H2: remount the Volume nosuid,nodev and bind the backups dir noexec.
+ * Production (docker) VMs only; never fatal.
+ */
+async function hardenDataVolume(config: AgentConfig): Promise<void> {
+	if (
+		config.runtime !== "docker" ||
+		!isWithin(config.dataDir, VOLUME_MOUNT_PATH)
+	) {
+		return;
+	}
+	const result = await hardenVolumeMounts({ backupDir: config.backupDir });
+	if (result.actions.length > 0) {
+		log.info("hardened the data volume mounts", { actions: result.actions });
+	}
+	if (result.errors.length > 0) {
+		log.warn("could not fully harden the data volume mounts", {
+			errors: result.errors,
+		});
+	}
+}
+
 function createDriver(config: AgentConfig): RuntimeDriver {
 	if (config.runtime === "process") {
 		return new ProcessDriver({
@@ -109,7 +149,10 @@ function createDriver(config: AgentConfig): RuntimeDriver {
 			stateDir: config.stateDir,
 		});
 	}
-	return new DockerDriver({ dataDir: config.dataDir });
+	return new DockerDriver({
+		dataDir: config.dataDir,
+		requireImageDigest: config.requireImageDigest,
+	});
 }
 
 /** Wire every subsystem together and connect the tunnel. */
@@ -123,6 +166,9 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	await mkdir(config.dataDir, { recursive: true });
 	await mkdir(config.backupDir, { recursive: true });
 	await mkdir(config.stateDir, { mode: 0o700, recursive: true });
+	await hardenDataVolume(config).catch((error) =>
+		log.warn("volume mount hardening failed", error)
+	);
 
 	// Late-bound so subsystems can emit before the tunnel exists.
 	let tunnel: Tunnel | null = null;
@@ -145,18 +191,21 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		game,
 		runtime: driver,
 	});
-	const files = new FileManager(config.dataDir, () =>
-		parseOwner(game.config?.fileOwner)
-	);
+	const disk = new DiskMonitor({ dir: config.dataDir, emit });
+	const owner = () => parseOwner(game.config?.fileOwner);
+	const files = new FileManager(config.dataDir, owner, { disk });
 	const uploads = new UploadManager(files);
 	const backups = new BackupManager({
 		backupDir: config.backupDir,
 		dataDir: config.dataDir,
+		disk,
 		emit,
 		game,
+		owner,
+		reserveVolumeShare: isWithin(config.backupDir, VOLUME_MOUNT_PATH),
 	});
 	const stats = new StatsCollector({
-		dataDir: config.dataDir,
+		disk,
 		emit,
 		game,
 		intervalMs: config.statsIntervalMs,
@@ -173,7 +222,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 
 	const ok = { ok: true } as const;
 	const handlers: RpcHandlers = {
-		"backup.create": (p) => backups.create(p.name),
+		"backup.create": (p) => backups.create(p.name, p.scheduleId),
 		"backup.delete": (p) => backups.delete(p.id),
 		"backup.list": () => backups.list(),
 		"backup.restore": (p) => withGrace(backups.restore(p.id), "backup.restore"),
@@ -232,6 +281,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 				}
 				tunnel?.markHealthy();
 				tunnel?.sendEvent({ event: "state", state: game.state });
+				disk.announce();
 				game
 					.onWelcome(message.config)
 					.catch((error) => log.error("failed to apply welcome config", error));
@@ -268,7 +318,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			const ips = await discoverPublicIps(config.metadataUrl);
 			return {
 				agentVersion: config.agentVersion,
-				features: [...AGENT_FEATURES],
+				features: [...ADVERTISED_FEATURES],
 				hostname: hostname(),
 				protocolVersion: AGENT_PROTOCOL_VERSION,
 				publicIpv4: ips.ipv4,

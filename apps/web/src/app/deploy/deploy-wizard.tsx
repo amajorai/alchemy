@@ -6,19 +6,20 @@ import {
 	LOCATION_LIST,
 	type LocationId,
 	type PlanId,
-	planSupportsGame,
 } from "@alchemy/shared/plans";
 import { Button } from "@alchemy/ui/components/button";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import { defaultPlanFor } from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
+import { useCatalog } from "@/lib/use-billing";
 
 import {
 	buildCreateInput,
@@ -26,9 +27,13 @@ import {
 	type DeployDraft,
 	type DeployStep,
 	defaultVariables,
-	firstIncompleteStep,
+	deploySearchParams,
+	initialDeployState,
 	isLocationAllowed,
 	isPlanAllowed,
+	maxReachableStep,
+	STEP_HEADING_ID,
+	stepComplete,
 	suggestName,
 	validateVariables,
 } from "./deploy-state";
@@ -39,41 +44,12 @@ import {
 	Stepper,
 	StepRegion,
 } from "./deploy-steps";
-import { DeploySummary } from "./deploy-summary";
+import { DeploySummary, MobileDeployBar } from "./deploy-summary";
 
-function initialDraft(params: URLSearchParams): DeployDraft {
-	const game = getGame(params.get("game") ?? "");
-	const plan = getPlan(params.get("plan") ?? "");
-	const planOk = plan && (!game || planSupportsGame(plan, game));
-	return {
-		gameId: game?.id ?? null,
-		location: null,
-		name: game ? suggestName(game) : "",
-		planId: planOk ? plan.id : null,
-		variables: game ? defaultVariables(game) : {},
-	};
-}
+const FORM_ID = "deploy-wizard-form";
 
-function stepComplete(draft: DeployDraft, step: DeployStep): boolean {
-	switch (step) {
-		case 0:
-			return Boolean(draft.gameId);
-		case 1:
-			return isPlanAllowed(draft.planId, draft.gameId);
-		case 2:
-			return isLocationAllowed(draft.planId, draft.location);
-		default:
-			return true;
-	}
-}
-
-/** Highest step the user may jump to via the stepper. */
-function maxReachableStep(draft: DeployDraft): DeployStep {
-	let step: DeployStep = 0;
-	while (step < 3 && stepComplete(draft, step)) {
-		step = (step + 1) as DeployStep;
-	}
-	return step;
+function prefersReducedMotion(): boolean {
+	return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 function stepForErrors(errors: Record<string, string>): DeployStep | null {
@@ -93,33 +69,58 @@ export function DeployWizard() {
 	const searchParams = useSearchParams();
 	const router = useRouter();
 	const queryClient = useQueryClient();
-	const [draft, setDraft] = useState<DeployDraft>(() =>
-		initialDraft(searchParams)
-	);
-	// Deep links land on the first step that still needs input (never straight on configure).
-	const [step, setStep] = useState<DeployStep>(
-		() => Math.min(firstIncompleteStep(draft), 2) as DeployStep
-	);
+	const [initial] = useState(() => initialDeployState(searchParams));
+	const [draft, setDraft] = useState<DeployDraft>(initial.draft);
+	const [step, setStep] = useState<DeployStep>(initial.step);
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	// A user-typed name is kept when switching games; auto-suggestions are replaced.
-	const [nameTouched, setNameTouched] = useState(false);
+	const [nameTouched, setNameTouched] = useState(initial.nameFromUrl);
 
-	const catalog = useQuery({
-		queryFn: api.catalog,
-		queryKey: queryKeys.catalog,
-		staleTime: 5 * 60_000,
-	});
+	const catalog = useCatalog();
 	const billingMode = catalog.data?.billingMode ?? "subscription";
+
+	// Mirror step, game, plan, region and name in the URL (reload / share safe).
+	// The native History API keeps Next's router in sync without a navigation.
+	useEffect(() => {
+		const qs = deploySearchParams(draft, step, nameTouched).toString();
+		const next = `${window.location.pathname}?${qs}`;
+		if (`${window.location.pathname}${window.location.search}` !== next) {
+			window.history.replaceState(window.history.state, "", next);
+		}
+	}, [draft, step, nameTouched]);
+
+	// Move focus to the new step's heading (not on first render).
+	const shownStepRef = useRef<DeployStep>(step);
+	useEffect(() => {
+		if (shownStepRef.current === step) {
+			return;
+		}
+		shownStepRef.current = step;
+		document.getElementById(STEP_HEADING_ID)?.focus({ preventScroll: true });
+		window.scrollTo({
+			behavior: prefersReducedMotion() ? "auto" : "smooth",
+			top: 0,
+		});
+	}, [step]);
 
 	const game = draft.gameId ? getGame(draft.gameId) : undefined;
 	const plan = draft.planId ? getPlan(draft.planId) : undefined;
 	const location = LOCATION_LIST.find((l) => l.id === draft.location);
 
+	// A successful create always navigates away; stay busy until it does so a
+	// second click during the (slow) redirect cannot create a duplicate server.
+	const [redirecting, setRedirecting] = useState(false);
+	// Synchronous latch: blocks a second submit before React re-renders.
+	const submittingRef = useRef<boolean>(false);
+
 	const create = useMutation({
 		mutationFn: api.createServer,
-		onError: (error) =>
-			toast.error(errorMessage(error, "Could not create the server")),
+		onError: (error) => {
+			submittingRef.current = false;
+			toast.error(errorMessage(error, "Could not create the server"));
+		},
 		onSuccess: async ({ checkoutUrl, server }) => {
+			setRedirecting(true);
 			await queryClient.invalidateQueries({ queryKey: queryKeys.servers });
 			if (checkoutUrl) {
 				toast.loading("Redirecting to checkout…");
@@ -142,7 +143,11 @@ export function DeployWizard() {
 				...d,
 				gameId: next.id,
 				name: nameTouched && d.name.trim() ? d.name : suggestName(next),
-				planId: d.planId && isPlanAllowed(d.planId, next.id) ? d.planId : null,
+				// Keep a compatible choice; otherwise preselect the game's recommended plan.
+				planId:
+					d.planId && isPlanAllowed(d.planId, next.id)
+						? d.planId
+						: defaultPlanFor(next, d.location),
 				variables: d.gameId === next.id ? d.variables : defaultVariables(next),
 			}));
 			setErrors({});
@@ -187,6 +192,9 @@ export function DeployWizard() {
 	}, []);
 
 	const submit = useCallback(() => {
+		if (submittingRef.current) {
+			return;
+		}
 		const result = buildCreateInput(draft);
 		if (!result.ok) {
 			setErrors(result.errors);
@@ -198,12 +206,14 @@ export function DeployWizard() {
 			return;
 		}
 		setErrors({});
+		submittingRef.current = true;
 		createServer(result.input);
 	}, [draft, createServer]);
 
 	const goBack = useCallback(() => {
 		setStep((s) => Math.max(0, s - 1) as DeployStep);
 	}, []);
+	const goToPlan = useCallback(() => setStep(1), []);
 
 	const onFormSubmit = useCallback(
 		(event: React.FormEvent<HTMLFormElement>) => {
@@ -214,7 +224,6 @@ export function DeployWizard() {
 			}
 			if (stepComplete(draft, step)) {
 				setStep((step + 1) as DeployStep);
-				window.scrollTo({ behavior: "smooth", top: 0 });
 			}
 		},
 		[step, draft, submit]
@@ -231,11 +240,12 @@ export function DeployWizard() {
 				...validateVariables(game, draft.variables),
 			}
 		: errors;
+	const busy = create.isPending || redirecting;
 	const submitLabel =
 		billingMode === "free" ? "Deploy server" : "Continue to checkout";
 
 	return (
-		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
+		<div className="mx-auto w-full max-w-6xl px-4 pt-10 pb-32 sm:px-6 sm:pt-14 lg:pb-14">
 			<div className="mb-10">
 				<h1 className="font-semibold text-3xl tracking-[-0.04em] sm:text-4xl">
 					Deploy a game server
@@ -255,6 +265,7 @@ export function DeployWizard() {
 				<form
 					aria-label={DEPLOY_STEPS[step]}
 					className="min-w-0"
+					id={FORM_ID}
 					noValidate
 					onSubmit={onFormSubmit}
 				>
@@ -263,6 +274,7 @@ export function DeployWizard() {
 					) : null}
 					{step === 1 && game ? (
 						<StepPlan
+							billingMode={billingMode}
 							game={game}
 							location={draft.location}
 							onSelect={selectPlan}
@@ -272,6 +284,7 @@ export function DeployWizard() {
 					{step === 2 ? (
 						<StepRegion
 							onSelect={selectLocation}
+							onSwitchPlan={goToPlan}
 							plan={plan}
 							selected={draft.location}
 						/>
@@ -296,25 +309,17 @@ export function DeployWizard() {
 						>
 							<ArrowLeft /> Back
 						</Button>
+						{/* Below lg the sticky bottom bar carries Continue / Deploy. */}
 						{step < 3 ? (
 							<Button
+								className="hidden lg:inline-flex"
 								disabled={!stepComplete(draft, step)}
 								size="lg"
 								type="submit"
 							>
 								Continue <ArrowRight />
 							</Button>
-						) : (
-							<Button
-								className="lg:hidden"
-								disabled={create.isPending}
-								size="lg"
-								type="submit"
-							>
-								{create.isPending ? <Loader2 className="animate-spin" /> : null}
-								{submitLabel}
-							</Button>
-						)}
+						) : null}
 					</div>
 				</form>
 
@@ -325,11 +330,21 @@ export function DeployWizard() {
 					location={location}
 					name={draft.name}
 					onSubmit={submit}
-					pending={create.isPending}
+					pending={busy}
 					plan={plan}
 					submitLabel={submitLabel}
 				/>
 			</div>
+			<MobileDeployBar
+				billingMode={billingMode}
+				canContinue={stepComplete(draft, step)}
+				formId={FORM_ID}
+				game={game}
+				isLastStep={step === 3}
+				pending={busy}
+				plan={plan}
+				submitLabel={submitLabel}
+			/>
 		</div>
 	);
 }

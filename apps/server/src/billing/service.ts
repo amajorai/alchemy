@@ -23,6 +23,9 @@ const LAPSED_STATUSES = new Set([
 	"incomplete_expired",
 ]);
 
+/** Lapsed statuses caused by a failed payment (notified as `billing.payment_failed`). */
+const PAYMENT_FAILED_STATUSES = new Set(["past_due", "unpaid"]);
+
 export interface BillingServiceOptions {
 	mode: BillingMode;
 	polar: PolarClient | null;
@@ -384,7 +387,9 @@ export class BillingService {
 	async suspend(
 		serverIdHint: string | null,
 		subscriptionId: string | null,
-		reason: string
+		reason: string,
+		/** The lapse is a failed payment (past due / unpaid), notified as such (v3 F1). */
+		paymentFailed = false
 	): Promise<void> {
 		const server = await this.findServer(serverIdHint, subscriptionId);
 		if (server && server.billing?.subscriptionId !== subscriptionId) {
@@ -424,7 +429,7 @@ export class BillingService {
 		}
 		await logActivity({
 			message: `Server suspended: ${reason}`,
-			metadata: { subscriptionId },
+			metadata: { paymentFailed, subscriptionId },
 			serverId,
 			type: "billing.suspended",
 		});
@@ -504,7 +509,8 @@ export class BillingService {
 					await this.suspend(
 						serverId,
 						sub.id,
-						`subscription ${sub.status.replace("_", " ")}`
+						`subscription ${sub.status.replace("_", " ")}`,
+						PAYMENT_FAILED_STATUSES.has(sub.status)
 					);
 					return;
 				}

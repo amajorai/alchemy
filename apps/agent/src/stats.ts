@@ -1,22 +1,18 @@
-import { lstat, readdir, statfs } from "node:fs/promises";
-import { join } from "node:path";
 import type {
 	AgentEvent,
 	GameRuntimeConfig,
 	Stats,
 } from "@alchemy/shared/protocol";
+import type { DiskMonitor } from "./disk";
 import type { GameManager } from "./game";
 import { createLogger } from "./log";
 import { queryA2s } from "./query/a2s";
 import { type PlayerCount, queryMinecraft } from "./query/minecraft";
 import { hostNetBytes } from "./runtime/procfs";
-import { exec } from "./util";
 
 const log = createLogger("stats");
 
-const DISK_USAGE_TTL_MS = 60_000;
 const IDLE_EMIT_INTERVAL_MS = 60_000;
-const WHITESPACE = /\s/;
 
 /** Port the query protocol should hit. */
 export function queryTarget(config: GameRuntimeConfig): number | null {
@@ -34,53 +30,12 @@ export function queryTarget(config: GameRuntimeConfig): number | null {
 	);
 }
 
-async function walkSize(
-	dir: string,
-	budget: { left: number }
-): Promise<number> {
-	let total = 0;
-	let names: string[];
-	try {
-		names = await readdir(dir);
-	} catch {
-		return 0;
-	}
-	for (const name of names) {
-		budget.left -= 1;
-		if (budget.left < 0) {
-			return total;
-		}
-		const path = join(dir, name);
-		try {
-			const st = await lstat(path);
-			total += st.blocks * 512;
-			if (st.isDirectory()) {
-				total += await walkSize(path, budget);
-			}
-		} catch {
-			// Vanished.
-		}
-	}
-	return total;
-}
-
-/** Bytes used by the data directory (du -sb, falling back to a bounded walk). */
-export async function directorySize(dir: string): Promise<number> {
-	const result = await exec(["du", "-s", "-B1", dir], { timeoutMs: 120_000 });
-	if (result.code === 0) {
-		const value = Number.parseInt(
-			result.stdout.trim().split(WHITESPACE)[0] ?? "",
-			10
-		);
-		if (Number.isFinite(value)) {
-			return value;
-		}
-	}
-	return walkSize(dir, { left: 500_000 });
-}
-
 export interface StatsCollectorOptions {
-	dataDir: string;
+	/**
+	 * Volume usage (statfs, v3 H9). Each sample also drives the `disk`
+	 * threshold events; no recursive `du` runs on the data directory.
+	 */
+	disk: Pick<DiskMonitor, "sample">;
 	emit: (event: AgentEvent) => void;
 	game: GameManager;
 	intervalMs: number;
@@ -98,8 +53,6 @@ export class StatsCollector {
 	private readonly options: StatsCollectorOptions;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private running = false;
-	private disk: { at: number; used: number } | null = null;
-	private diskPending: Promise<void> | null = null;
 	private idleSince: number | null = null;
 	private lastIdleEmit = 0;
 
@@ -132,20 +85,6 @@ export class StatsCollector {
 		}
 	}
 
-	private refreshDisk(): void {
-		if (this.diskPending) {
-			return;
-		}
-		this.diskPending = directorySize(this.options.dataDir)
-			.then((used) => {
-				this.disk = { at: Date.now(), used };
-			})
-			.catch(() => undefined)
-			.finally(() => {
-				this.diskPending = null;
-			});
-	}
-
 	private players(): Promise<PlayerCount | null> {
 		const { game } = this.options;
 		const { config } = game;
@@ -164,22 +103,16 @@ export class StatsCollector {
 
 	async collect(): Promise<Stats> {
 		const { game } = this.options;
-		if (!this.disk || Date.now() - this.disk.at > DISK_USAGE_TTL_MS) {
-			this.refreshDisk();
-			if (!this.disk) {
-				await this.diskPending;
-			}
-		}
-		const [usage, net, players, fsStats] = await Promise.all([
+		const [usage, net, players, disk] = await Promise.all([
 			game.usage(),
 			hostNetBytes(),
 			this.players(),
-			statfs(this.options.dataDir).catch(() => null),
+			this.options.disk.sample(),
 		]);
 		const stats: Stats = {
 			cpuPercent: usage.cpuPercent,
-			diskTotalBytes: fsStats ? fsStats.blocks * fsStats.bsize : 0,
-			diskUsedBytes: this.disk?.used ?? 0,
+			diskTotalBytes: disk?.totalBytes ?? 0,
+			diskUsedBytes: disk?.usedBytes ?? 0,
 			memoryBytes: usage.memoryBytes,
 			memoryLimitBytes: usage.memoryLimitBytes,
 			netRxBytes: net.rx,

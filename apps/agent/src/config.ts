@@ -21,6 +21,14 @@ const EnvSchema = z
 			.string()
 			.default("http://169.254.169.254/hetzner/v1/metadata"),
 		AGENT_PROCESS_COMMAND: z.string().optional(),
+		/**
+		 * v3 H5 production flag: only run images pinned by digest
+		 * (`repo@sha256:…`) and never fall back to a cached tag.
+		 */
+		AGENT_REQUIRE_IMAGE_DIGEST: z
+			.enum(["true", "false", "1", "0"])
+			.default("false")
+			.transform((value) => value === "true" || value === "1"),
 		AGENT_RUNTIME: z.enum(["docker", "process"]).default("docker"),
 		AGENT_SERVER_ID: z.string().min(1),
 		AGENT_STATE_DIR: z.string().min(1).default("/var/lib/alchemy-agent"),
@@ -55,6 +63,8 @@ export interface AgentConfigShape {
 	metadataUrl: string | null;
 	/** Shell command for the "process" runtime (null for docker). */
 	processCommand: string | null;
+	/** Refuse images that are not pinned by digest (v3 H5, production). */
+	requireImageDigest: boolean;
 	runtime: "docker" | "process";
 	serverId: string;
 	/** Absolute directory for persisted agent state (last config, desired power state). */
@@ -95,6 +105,7 @@ export function parseAgentConfig(
 				? null
 				: e.AGENT_METADATA_URL.replace(TRAILING_SLASHES, ""),
 		processCommand: e.AGENT_PROCESS_COMMAND?.trim() || null,
+		requireImageDigest: e.AGENT_REQUIRE_IMAGE_DIGEST,
 		runtime: e.AGENT_RUNTIME,
 		serverId: e.AGENT_SERVER_ID,
 		stateDir: resolve(e.AGENT_STATE_DIR),

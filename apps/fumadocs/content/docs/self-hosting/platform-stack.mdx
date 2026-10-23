@@ -10,10 +10,10 @@ runs the whole control plane on one Hetzner VM:
 | Resource | Details |
 | --- | --- |
 | `Firewall "ControlFirewall"` | 80/443 tcp, 443 udp (HTTP/3), ICMP, 22 tcp from `PLATFORM_SSH_ALLOWED_CIDRS` |
-| `Volume "State"` | ext4, mounted at `/mnt/platform`; holds the repo checkout and `.alchemy/` game-server state. **Kept on destroy** unless `PLATFORM_DESTROY_STATE=true` |
+| `Volume "State"` | ext4, mounted at `/mnt/platform`; holds the release checkouts (`releases/<sha>`, `current`) and `shared/.alchemy`, the game-server state. **Kept on destroy** unless `PLATFORM_DESTROY_STATE=true` |
 | `Server "control"` | `PLATFORM_SERVER_TYPE` (default `cpx31`), delete protection on; cloud-init installs git, build tools, Bun and Caddy |
 | `Website.Nextjs "Web"` | `apps/web`, built on the deploying machine, served on :3000 with `NEXT_PUBLIC_SERVER_URL=https://api.<domain>` |
-| `PlatformSupervisor` | Writes the Caddyfile (automatic HTTPS), checks out the repo, runs `bun install`, runs the API on :3001 and restarts it with backoff |
+| `PlatformSupervisor` | Writes the Caddyfile (automatic HTTPS), exports each release, runs `bun install`, runs the API on :3001, restarts it with backoff, drains it on stop, and installs the [backup timers](/docs/self-hosting/disaster-recovery#platform-backups) when `PLATFORM_BACKUP_S3_*` is set |
 | `RecordSet app` / `api` | `A` records, only when `PLATFORM_DNS_ZONE` is set |
 | `Firewall "WakerFirewall-<loc>"`, `Server "Waker-<loc>"`, `Waker-<loc>` service | One small waker VM per `PLATFORM_WAKER_LOCATIONS` entry, for [wake-on-connect](/docs/self-hosting/wakers) |
 
@@ -22,7 +22,12 @@ The API runs `PROVISIONER_DRIVER=alchemy` from the checkout on the state Volume.
 
 ## Prerequisites
 
-- A Hetzner token (see [Hetzner & Alchemy setup](/docs/self-hosting/hetzner-and-alchemy))
+- Two Hetzner tokens: the platform project's and a separate customer project's (see
+  [Hetzner & Alchemy setup](/docs/self-hosting/hetzner-and-alchemy))
+- For production, a Postgres database for the Alchemy state, and an S3-compatible
+  bucket for [platform backups](/docs/self-hosting/disaster-recovery)
+- An email sender ([Resend](https://resend.com)): production requires verified email
+  addresses
 - A domain. Use `app.<domain>` and `api.<domain>`, ideally in a Hetzner DNS zone
 - MongoDB reachable from the control VM, for example MongoDB Atlas
 - Polar products and a webhook secret, if billing is on (see [Billing](/docs/billing))
@@ -32,7 +37,8 @@ The API runs `PROVISIONER_DRIVER=alchemy` from the checkout on the state Volume.
 
 ```bash
 export CI=true
-export HCLOUD_TOKEN=…
+export HCLOUD_TOKEN=…                         # platform project
+export PROVISIONER_HCLOUD_TOKEN=…             # customer project (required in production)
 export PLATFORM_DOMAIN=example.com
 export PLATFORM_DNS_ZONE=example.com          # optional: creates app/api A records
 export PLATFORM_REPO_URL=https://github.com/you/alchemy.git
@@ -47,8 +53,13 @@ export GS_DNS_ZONE=play.example.com           # optional: <slug>.play.example.co
 export GOOGLE_GENERATIVE_AI_API_KEY=…         # optional: AI assistant
 export PLATFORM_WAKER_LOCATIONS=fsn1,nbg1     # optional: wake-on-connect wakers
 export WAKER_TOKEN=$(openssl rand -hex 32)    # required with wakers
-export PLATFORM_API_ENV_RESEND_API_KEY=re_…   # optional: invitation emails
+export PLATFORM_API_ENV_RESEND_API_KEY=re_…   # required in production: verification, invitation and notification emails
 export PLATFORM_API_ENV_EMAIL_FROM='Alchemy Game Cloud <noreply@example.com>'
+export ALCHEMY_STATE=postgres ALCHEMY_STATE_URL='postgres://…'   # production state store
+export PLATFORM_BACKUP_S3_ENDPOINT=https://fsn1.your-objectstorage.com   # optional: platform backups
+export PLATFORM_BACKUP_S3_BUCKET=alchemy-platform-backups
+export PLATFORM_BACKUP_S3_ACCESS_KEY_ID=… PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY=…
+export PLATFORM_BACKUP_PASSWORD=…             # restic password, keep a copy offline
 
 bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
 ```
@@ -71,7 +82,8 @@ After it finishes, `https://app.example.com` serves the web app and
 | `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |
 | `PLATFORM_RELEASE` | `GITHUB_SHA` or deploy time | Changing it makes the supervisor pull again |
 | `PLATFORM_API_ENV_<NAME>` | – | Sets `<NAME>` in the API environment explicitly |
-| `PROVISIONER_HCLOUD_TOKEN` | `HCLOUD_TOKEN` | A separate token for game servers, such as another project |
+| `PROVISIONER_HCLOUD_TOKEN` | `HCLOUD_TOKEN` | Token of the **customer project** that holds every game server. Required in production; the deploy warns when it is missing or equal to `HCLOUD_TOKEN` |
+| `PLATFORM_BACKUP_S3_*`, `PLATFORM_BACKUP_PASSWORD`, `MONGO_HAS_PITR` | – | [Platform backups](/docs/self-hosting/disaster-recovery#platform-backups) of the Alchemy state and Mongo |
 | `PLATFORM_WAKER_LOCATIONS` | – | Comma-separated locations that get a waker VM, e.g. `fsn1,nbg1,ash` |
 | `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in the EU, `cpx11` elsewhere | One type for all wakers, or per location (`fsn1=cx23,ash=cpx21`) |
 | `WAKER_TOKEN` | – | Required with wakers; 32+ characters. Written to every waker and passed through to the API |
@@ -110,7 +122,10 @@ variables for `PLATFORM_DOMAIN`, `PLATFORM_REPO_URL` and similar.
 ## Upgrades
 
 Push to the branch or SHA in `PLATFORM_REPO_REF` and run the deploy again. The new
-`PLATFORM_RELEASE` makes the supervisor fetch, `bun install` and restart the API. To
+`PLATFORM_RELEASE` makes the supervisor export the commit into
+`/mnt/platform/releases/<sha>`, run `bun install`, switch the `current` symlink and
+restart the API. The old API [drains](/docs/self-hosting/operations#releases-and-graceful-drain)
+first, so running deploys finish (up to `PROVISIONER_DRAIN_MS`). To
 roll new agent code out to game servers, call `POST /api/servers/:id/redeploy`, or
 wait for each server's next wake. The agent unit restarts only when its bundle hash
 changes.

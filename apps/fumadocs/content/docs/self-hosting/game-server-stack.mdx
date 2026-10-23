@@ -41,6 +41,8 @@ Optional platform-wide settings, forwarded from the API server's environment:
 | `GS_VOLUME_GB` | – | Volume size floor |
 | `GS_RETAIN_VOLUME` | `false` | `true` makes `destroy` keep the Volume (Alchemy forgets it) |
 | `GS_DNS_ZONE_ID` | – | Pin the zone id instead of looking it up |
+| `GS_ALLOW_SMTP` | `0` | `1` allows outbound SMTP from the game container (see [egress rules](/docs/security#outbound-traffic)) |
+| `GS_USERNS_REMAP` | `0` | `1` writes `userns-remap` into Docker's `daemon.json`. Reserved for a later agent release; leave it off |
 
 ## Resources
 
@@ -64,8 +66,11 @@ Optional platform-wide settings, forwarded from the API server's environment:
 
 - `Hetzner.Server "Vm"`: the plan's server type, `ubuntu-24.04`, the Firewall, keys
   and Volume, labels `alchemy-game-cloud/{server-id,game,plan,slug}`, and cloud-init
-  that hardens sshd, installs Docker (log rotation, `live-restore`) and Bun, tunes
-  UDP buffers, configures the Floating IP and pre-pulls the game image.
+  that hardens sshd, installs Docker from its apt repository (pinned signing key;
+  log rotation, `live-restore`, `no-new-privileges`, `icc: false`) and Bun from a
+  checksummed release archive, tunes UDP buffers, configures the Floating IP,
+  installs the `alchemy-egress` container egress rules and pre-pulls the game image
+  by digest.
 - The **agent** `Hetzner.Service` (`apps/agent/src/service.ts`): a systemd unit with
   `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
   `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,

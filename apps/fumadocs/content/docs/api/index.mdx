@@ -69,14 +69,14 @@ versions) are the caller's own servers.
 
 | Permission | Routes |
 | --- | --- |
-| (any access) | `GET /:id`, `/jobs`, `/activity`, `/ai` (tools filtered), `/ws` (frames filtered) |
+| (any access) | `GET /:id`, `GET /jobs`, `/activity`, `/ai` (tools filtered), `/ws` (frames filtered) |
 | `console.read` | `GET /console`, `GET /stats` |
 | `console.write` | `POST /command` |
 | `power` | `/power`, `/hibernate`, `/wake`, `/reinstall`, `/redeploy` |
 | `files.read` | `GET /files`, `GET /files/content`, `GET /files/download` |
 | `files.write` | every other `/files/*` route |
 | `backups` | `/backups/*` |
-| `settings` | `PATCH /:id` (members with `mods` may change Workshop and modpack variables only) |
+| `settings` | `PATCH /:id` (members with `mods` may change Workshop and modpack variables only), `GET /jobs/:jobId`, `/notifications/*` |
 | `schedules` | `/schedules/*` |
 | `players` | `/players/*` |
 | `mods` | `/mods/*` |
@@ -103,6 +103,7 @@ Non-2xx responses always have this body:
 | 410 | `invite_invalid` (revoked or expired invite) |
 | 413 | `too_large` |
 | 429 | `rate_limited` (see the `Retry-After` header), `upload_limit` |
+| 507 | `disk_full` (the server's disk is at 98% or more; free up space first) |
 | 502 | `internal` (agent error) |
 | 503 | `agent_offline`, `unavailable`, `billing_not_configured` |
 | 504 | `timeout` |
@@ -151,7 +152,10 @@ Token buckets per user:
   <Card title="Mods" href="/docs/api/mods">
     Modrinth search, install, remove
   </Card>
+  <Card title="Notifications" href="/docs/api/notifications">
+    Channels, test deliveries, webhook signatures
+  </Card>
   <Card title="WebSocket" href="/docs/api/websocket">
-    Live console, stats, power, players, schedules, access changes
+    Live console, stats, power, players, schedules, access changes, disk alerts
   </Card>
 </Cards>

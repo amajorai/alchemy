@@ -4,14 +4,15 @@ import { Button } from "@alchemy/ui/components/button";
 import { useForm } from "@tanstack/react-form";
 import type { Route } from "next";
 import { useRouter } from "next/navigation";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
+import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
 import { routes } from "@/lib/routes";
 
-import { AuthField } from "./auth-field";
+import { AuthField, FormError } from "./auth-field";
 import Loader from "./loader";
 import { LogoMark } from "./logo";
 
@@ -22,6 +23,8 @@ const submitSelector = (state: {
 	canSubmit: state.canSubmit,
 	isSubmitting: state.isSubmitting,
 });
+
+const FIELD_ORDER = ["email", "password"] as const;
 
 const schema = z.object({
 	email: z.email("Invalid email address"),
@@ -37,6 +40,8 @@ export default function SignInForm({
 }) {
 	const router = useRouter();
 	const { isPending } = authClient.useSession();
+	/** Server-side failure shown inline above the submit button (v3 U6). */
+	const [formError, setFormError] = useState<string | null>(null);
 
 	const form = useForm({
 		defaultValues: { email: "", password: "" },
@@ -45,7 +50,7 @@ export default function SignInForm({
 				{ email: value.email, password: value.password },
 				{
 					onError: (error) => {
-						toast.error(error.error.message || error.error.statusText);
+						setFormError(authErrorMessage(error.error));
 					},
 					onSuccess: () => {
 						router.push(redirectTo);
@@ -58,10 +63,16 @@ export default function SignInForm({
 	});
 
 	const onSubmit = useCallback(
-		(event: React.FormEvent<HTMLFormElement>) => {
+		async (event: React.FormEvent<HTMLFormElement>) => {
 			event.preventDefault();
 			event.stopPropagation();
-			form.handleSubmit();
+			setFormError(null);
+			await form.handleSubmit();
+			// Move focus to the first field that failed validation.
+			const invalid = firstInvalidField(FIELD_ORDER, form.state.fieldMeta);
+			if (invalid) {
+				document.getElementById(invalid)?.focus();
+			}
 		},
 		[form]
 	);
@@ -100,6 +111,7 @@ export default function SignInForm({
 						/>
 					)}
 				</form.Field>
+				<FormError message={formError} />
 				<form.Subscribe selector={submitSelector}>
 					{({ canSubmit, isSubmitting }) => (
 						<Button

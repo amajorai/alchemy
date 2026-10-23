@@ -17,6 +17,7 @@ import {
 	AlertTriangle,
 	CloudOff,
 	CreditCard,
+	HardDrive,
 	Loader2,
 	Lock,
 	Moon,
@@ -30,6 +31,7 @@ import type { Route } from "next";
 import Link from "next/link";
 import { type ReactNode, useCallback } from "react";
 import { formatRelativeTime } from "@/lib/format";
+import { diskBannerView } from "@/lib/panel/live-state";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { routes } from "@/lib/routes";
 import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
@@ -488,7 +490,7 @@ export function ConnectionBanner() {
 		: undefined;
 	if (pendingPlan && server.status !== "error") {
 		return (
-			<Alert>
+			<Alert role="status">
 				<Loader2 className="animate-spin" />
 				<AlertTitle>Changing plan…</AlertTitle>
 				<AlertDescription>
@@ -529,4 +531,48 @@ export function ConnectionBanner() {
 		);
 	}
 	return null;
+}
+
+/**
+ * Low-disk banner (v3 H9) driven by the `disk` WS frame: warning at 85%,
+ * urgent at 95%, and at 98% uploads, extraction and backups are refused.
+ */
+export function DiskBanner() {
+	const { basePath, can } = usePanel();
+	const { disk } = useServerSocket();
+	const view = diskBannerView(disk);
+	if (!view) {
+		return null;
+	}
+	const links: { href: string; label: string }[] = [];
+	if (can("backups")) {
+		links.push({ href: `${basePath}/backups`, label: "Manage backups" });
+	}
+	if (can("files.read")) {
+		links.push({ href: `${basePath}/files`, label: "Open files" });
+	}
+	if (can("billing")) {
+		links.push({ href: `${basePath}/settings`, label: "Change plan" });
+	}
+	return (
+		<Alert
+			role={view.tone === "danger" ? "alert" : "status"}
+			variant={view.tone === "danger" ? "destructive" : "default"}
+		>
+			<HardDrive />
+			<AlertTitle>{view.title}</AlertTitle>
+			<AlertDescription>
+				<p>{view.description}</p>
+				{links.length > 0 ? (
+					<p className="flex flex-wrap gap-x-3 gap-y-1">
+						{links.map((link) => (
+							<Link href={link.href as Route} key={link.href}>
+								{link.label}
+							</Link>
+						))}
+					</p>
+				) : null}
+			</AlertDescription>
+		</Alert>
+	);
 }

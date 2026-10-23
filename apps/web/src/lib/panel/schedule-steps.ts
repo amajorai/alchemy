@@ -1,9 +1,11 @@
-import type {
-	ScheduleDto,
-	ScheduleRunStatus,
-	ScheduleStep,
-	ScheduleStepType,
-	SchedulesResponse,
+import {
+	MAX_BACKUP_KEEP_LAST,
+	MIN_BACKUP_KEEP_LAST,
+	type ScheduleDto,
+	type ScheduleRunStatus,
+	type ScheduleStep,
+	type ScheduleStepType,
+	type SchedulesResponse,
 } from "@alchemy/shared/schedules";
 
 /** Step types in the order the "Add step" menu offers them. */
@@ -82,7 +84,9 @@ export function stepSummary(step: ScheduleStep): string {
 		case "command":
 			return `Run \`${step.command}\``;
 		case "backup":
-			return `Back up as "${step.nameTemplate}"`;
+			return step.keepLast === undefined
+				? `Back up as "${step.nameTemplate}"`
+				: `Back up as "${step.nameTemplate}", keep the last ${step.keepLast}`;
 		case "wait":
 			return `Wait ${formatSeconds(step.seconds)}`;
 		case "hibernate":
@@ -121,7 +125,10 @@ export function stepError(step: ScheduleStep): string | null {
 		case "command":
 			return step.command.trim() ? null : "Enter a command";
 		case "backup":
-			return step.nameTemplate.trim() ? null : "Enter a name template";
+			if (!step.nameTemplate.trim()) {
+				return "Enter a name template";
+			}
+			return keepLastError(step.keepLast);
 		case "wait":
 			return Number.isInteger(step.seconds) &&
 				step.seconds >= 1 &&
@@ -157,4 +164,46 @@ export function mergeSchedule(
 			? prev.schedules.map((s) => (s.id === schedule.id ? schedule : s))
 			: [...prev.schedules, schedule],
 	};
+}
+
+/** Validation of a backup step's optional `keepLast` rotation (v3 H9). */
+export function keepLastError(keepLast: number | undefined): string | null {
+	if (keepLast === undefined) {
+		return null;
+	}
+	return Number.isInteger(keepLast) &&
+		keepLast >= MIN_BACKUP_KEEP_LAST &&
+		keepLast <= MAX_BACKUP_KEEP_LAST
+		? null
+		: `Keep between ${MIN_BACKUP_KEEP_LAST} and ${MAX_BACKUP_KEEP_LAST} backups, or leave empty to keep all`;
+}
+
+/** Parse the keepLast input: empty keeps every backup (undefined). */
+export function parseKeepLast(value: string): number | undefined {
+	const trimmed = value.trim();
+	return trimmed === "" ? undefined : Number(trimmed);
+}
+
+/**
+ * Why a schedule is off, when the control plane switched it off (v3 H6):
+ * its creator no longer holds the permissions its steps need.
+ */
+export function scheduleDisabledReason(
+	schedule: Pick<ScheduleDto, "enabled" | "lastRun">
+): string | null {
+	if (
+		!schedule.enabled &&
+		schedule.lastRun?.reason === "creator_lost_permission"
+	) {
+		return "Disabled: creator lost permission";
+	}
+	return null;
+}
+
+/** "Created by Ana" / null when the API does not know the creator. */
+export function scheduleCreatorLabel(
+	schedule: Pick<ScheduleDto, "createdBy">
+): string | null {
+	const name = schedule.createdBy?.name?.trim();
+	return name ? `Created by ${name}` : null;
 }

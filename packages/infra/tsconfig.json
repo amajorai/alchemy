@@ -4,5 +4,10 @@
     "noEmit": true,
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "../../alchemy.run.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "../../alchemy.run.ts",
+    "../../scripts/**/*.ts"
+  ]
 }

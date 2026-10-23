@@ -1,4 +1,4 @@
-import { toProvisionJobDto } from "@alchemy/db/dto";
+import { toJobDetailDto, toJobSummaryDto } from "@alchemy/db/dto";
 import { toObjectId } from "@alchemy/db/ids";
 import {
 	GameServer,
@@ -6,10 +6,16 @@ import {
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
 import { InstalledModRecord } from "@alchemy/db/models/installed-mod.model";
+import { NotificationChannel } from "@alchemy/db/models/notification-channel.model";
+import { NotificationOutbox } from "@alchemy/db/models/notification-outbox.model";
 import { Schedule } from "@alchemy/db/models/schedule.model";
 import { ServerInvite } from "@alchemy/db/models/server-invite.model";
 import { ServerMember } from "@alchemy/db/models/server-member.model";
-import { mergeVariables, validateVariables } from "@alchemy/db/variables";
+import {
+	fillGeneratedSecrets,
+	mergeVariables,
+	validateVariables,
+} from "@alchemy/db/variables";
 import {
 	ChangePlanInputSchema,
 	CreateServerInputSchema,
@@ -31,6 +37,7 @@ import {
 	badRequest,
 	conflict,
 	forbidden,
+	notFound,
 	tooManyRequests,
 } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
@@ -126,7 +133,11 @@ export function createServerRoutes(deps: AppDeps) {
 				? "Waiting for payment"
 				: "Queued for provisioning",
 			userId: user.id,
-			variables: mergeVariables(game.id, {}, input.variables),
+			// v3 H1: RCON passwords are generated unless the user chose one.
+			variables: fillGeneratedSecrets(
+				game,
+				mergeVariables(game.id, {}, input.variables)
+			).variables,
 		});
 		const serverId = server._id.toString();
 		await logActivity({
@@ -375,10 +386,24 @@ export function createServerRoutes(deps: AppDeps) {
 		});
 	});
 
+	/** v3 H7/H8: summaries (no raw log) for every member; the tail for `settings`. */
 	app.get("/:id/jobs", async (c) => {
-		const { serverId } = await serverFor(c, null);
+		const { access, serverId } = await serverFor(c, null);
 		const jobs = await queue.list(serverId, 20);
-		return c.json({ jobs: jobs.map((j) => toProvisionJobDto(j)) });
+		const includeLogTail = hasPermission(access, "settings");
+		return c.json({
+			jobs: jobs.map((job) => toJobSummaryDto(job, { includeLogTail })),
+		});
+	});
+
+	/** v3 H7: one job with its full (redacted) provisioning log [settings]. */
+	app.get("/:id/jobs/:jobId", async (c) => {
+		const { serverId } = await serverFor(c, "settings");
+		const job = await queue.findForServer(serverId, c.req.param("jobId"));
+		if (!job) {
+			throw notFound("Job not found");
+		}
+		return c.json(toJobDetailDto(job));
 	});
 
 	/** Additive: activity feed (with the acting user resolved, F5). */
@@ -436,7 +461,7 @@ export function createServerRoutes(deps: AppDeps) {
 	return app;
 }
 
-/** Remove members, invites, schedules and mod records of a deleted server. */
+/** Remove members, invites, schedules, mod records and notification channels of a deleted server. */
 async function removeCollaboration(
 	deps: Pick<AppDeps, "bus">,
 	serverId: string
@@ -451,6 +476,11 @@ async function removeCollaboration(
 		ServerInvite.deleteMany({ serverId: id }).exec(),
 		Schedule.deleteMany({ serverId: id }).exec(),
 		InstalledModRecord.deleteMany({ serverId: id }).exec(),
+		NotificationChannel.deleteMany({ serverId: id }).exec(),
+		NotificationOutbox.updateMany(
+			{ serverId: id, status: "pending" },
+			{ $set: { lastError: "The server was deleted", status: "failed" } }
+		).exec(),
 	]);
 	for (const member of members) {
 		deps.bus.publishAccess(serverId, member.userId, null);
@@ -577,10 +607,10 @@ function planServerUpdate(
 		if (issues.length > 0) {
 			throw badRequest("Invalid variables", issues);
 		}
-		const merged = mergeVariables(
-			server.gameId,
-			server.variables,
-			input.variables
+		// A generated password reset to its (empty) default gets a fresh one (v3 H1).
+		const { variables: merged } = fillGeneratedSecrets(
+			game,
+			mergeVariables(server.gameId, server.variables, input.variables)
 		);
 		const previous = Object.fromEntries(server.variables.entries());
 		variablesChanged =
@@ -601,7 +631,9 @@ async function applyRuntimeConfig(
 	const serverId = server._id.toString();
 	try {
 		await deps.hub.call(serverId, "config.apply", {
-			config: buildRuntimeConfig(server),
+			config: buildRuntimeConfig(server, {
+				secret: deps.config.betterAuthSecret,
+			}),
 			restart:
 				server.powerState === "running" || server.powerState === "starting",
 		});

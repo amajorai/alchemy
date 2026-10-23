@@ -94,7 +94,10 @@ export function PanelNav() {
 	}, [activeHref]);
 
 	return (
-		<div className="relative -mx-4 border-b sm:mx-0">
+		<div
+			className="sticky top-14 z-30 -mx-4 border-b bg-background sm:mx-0"
+			data-panel-nav=""
+		>
 			<nav
 				aria-label="Server panel"
 				className="overflow-x-auto px-4 [scrollbar-width:none] sm:px-0 [&::-webkit-scrollbar]:hidden"
@@ -109,13 +112,13 @@ export function PanelNav() {
 								<GuardedLink
 									aria-current={active ? "page" : undefined}
 									className={cn(
-										"group relative flex h-11 items-center px-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground",
+										"group relative flex h-11 items-center px-0.5 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground",
 										active &&
 											"text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground"
 									)}
 									href={href}
 								>
-									<span className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 transition-colors group-hover:bg-foreground/[0.06]">
+									<span className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 transition-colors group-hover:bg-foreground/[0.06] group-focus-visible:ring-2 group-focus-visible:ring-ring">
 										<Icon className="size-3.5 opacity-70" />
 										{tab.label}
 									</span>

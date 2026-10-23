@@ -9,17 +9,22 @@ import {
 } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
-import { Check } from "lucide-react";
+import { Check, Star } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 
+import { PriceTag } from "@/components/price-tag";
 import { formatMemory, formatRate, HOURS_PER_MONTH } from "@/lib/format";
+import { isFreeBilling, POPULAR_PLAN_ID } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
+import { useCatalog } from "@/lib/use-billing";
 
 type Billing = "monthly" | "usage";
 
 export function PlanCards() {
 	const [billing, setBilling] = useState<Billing>("monthly");
+	const catalog = useCatalog();
+	const free = isFreeBilling(catalog.data?.billingMode);
 	const onBillingChange = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
 			setBilling(event.target.value as Billing),
@@ -63,18 +68,22 @@ export function PlanCards() {
 			<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-5">
 				{PLAN_LIST.map((plan) => {
 					const supported = GAME_LIST.filter((g) => planSupportsGame(plan, g));
+					const popular = plan.id === POPULAR_PLAN_ID;
+					const recommendedGames = GAME_LIST.filter(
+						(g) => g.recommendedPlan === plan.id
+					);
 					return (
 						<div
 							className={cn(
 								"relative flex flex-col bg-background p-5",
-								plan.highlight &&
+								popular &&
 									"bg-[color-mix(in_oklch,var(--foreground)_3%,var(--background))]"
 							)}
 							key={plan.id}
 						>
 							<div className="flex items-center justify-between gap-2">
 								<h3 className="font-medium text-[15px]">{plan.name}</h3>
-								{plan.highlight ? (
+								{popular ? (
 									<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider">
 										Popular
 									</span>
@@ -83,7 +92,7 @@ export function PlanCards() {
 							<p className="mt-1 font-mono text-muted-foreground text-xs">
 								Hetzner {plan.hetznerServerType}
 							</p>
-							<div className="mt-6 min-h-20">
+							<PriceTag className="mt-6 min-h-20" free={free} showNote>
 								{billing === "monthly" ? (
 									<>
 										<span className="font-semibold text-3xl tracking-[-0.04em]">
@@ -107,7 +116,7 @@ export function PlanCards() {
 										</p>
 									</>
 								)}
-							</div>
+							</PriceTag>
 							<ul className="mt-4 flex-1 space-y-2 border-t pt-4 text-[13px] text-muted-foreground">
 								{[
 									`${plan.vcpu} ${plan.dedicatedCpu ? "dedicated" : "shared"} vCPU`,
@@ -130,17 +139,23 @@ export function PlanCards() {
 									<span
 										className={cn(
 											"inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px]",
-											plan.recommendedFor.includes(game.id)
+											recommendedGames.includes(game)
 												? "border-foreground/30 text-foreground"
 												: "text-muted-foreground"
 										)}
 										key={game.id}
 										title={
-											plan.recommendedFor.includes(game.id)
+											recommendedGames.includes(game)
 												? `Recommended for ${game.name}`
 												: `Supports ${game.name}`
 										}
 									>
+										{recommendedGames.includes(game) ? (
+											<Star
+												aria-label="Recommended"
+												className="size-2.5 fill-current"
+											/>
+										) : null}
 										{game.shortName}
 									</span>
 								))}
@@ -148,7 +163,7 @@ export function PlanCards() {
 							<Link
 								className={cn(
 									buttonVariants({
-										variant: plan.highlight ? "default" : "outline",
+										variant: popular ? "default" : "outline",
 									}),
 									"mt-5 w-full"
 								)}

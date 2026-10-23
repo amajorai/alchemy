@@ -120,6 +120,7 @@ export class UploadManager {
 			if (this.uploads.size >= MAX_CONCURRENT_UPLOADS) {
 				throw new AgentError("busy", "Too many uploads in progress");
 			}
+			await this.files.assertDiskNotFull("upload files");
 			const target = await this.files.resolve(path);
 			assertNotRoot(target, "replace");
 			try {

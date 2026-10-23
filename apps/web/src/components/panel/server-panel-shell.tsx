@@ -31,7 +31,7 @@ import { GuardedLink, PanelNavigationProvider } from "./navigation-guard";
 import { buildPanelValue, PanelContext } from "./panel-context";
 import { PanelHeader } from "./panel-header";
 import { PanelNav } from "./panel-nav";
-import { ConnectionBanner } from "./state-screens";
+import { ConnectionBanner, DiskBanner } from "./state-screens";
 
 function pollInterval(
 	server: GameServerDto | undefined,
@@ -176,6 +176,7 @@ export function ServerPanelShell({
 				<div className="space-y-4 sm:space-y-6">
 					<PanelHeader />
 					<ConnectionBanner />
+					<DiskBanner />
 					<PanelNav />
 					<div className="min-w-0">{children}</div>
 				</div>

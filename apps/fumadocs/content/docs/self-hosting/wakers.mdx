@@ -56,6 +56,17 @@ The stack outputs `wakers: { <loc>: { serverId, ipv4 } }`.
   their IP unassigned, as before, and the panel hides the auto-wake switch.
 </Callout>
 
+<Callout type="warn" title="Projects">
+  Hetzner also only assigns a Floating IP to a server in the **same project**. The
+  customer Floating IPs live in the customer project (`PROVISIONER_HCLOUD_TOKEN`),
+  but the Platform stack creates the waker VMs with the platform's `HCLOUD_TOKEN`.
+  With the required [separate customer project](/docs/self-hosting/hetzner-and-alchemy#1-create-two-hetzner-cloud-projects-and-tokens),
+  the hibernate deploy can't route an IP to a waker in the platform project. Until
+  the Platform stack can create wakers in the customer project, leave
+  `PLATFORM_WAKER_LOCATIONS` empty in production; servers still hibernate, and wake
+  from the panel or a schedule.
+</Callout>
+
 ## How the provisioner finds a waker
 
 On every **hibernate** job the provisioner resolves `GS_WAKER_SERVER_ID` for the

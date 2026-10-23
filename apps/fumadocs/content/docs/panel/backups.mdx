@@ -17,8 +17,15 @@ _Creating_ and turns _Ready_ when it's done; the panel updates live.
   `save-off` and `save-all flush` first, so the world on disk is consistent, and
   then turns saving back on.
 - Temporary upload and extract files are excluded.
-- Each server keeps up to **20 backups**. Delete old ones to make room.
+- Each server keeps up to **20 backups**. Delete old ones to make room, or let a
+  [schedule](/docs/panel/schedules#steps) rotate its backups with **Keep last**.
 - Backups count towards your Volume size. Check the **Disk** stat.
+- A backup only starts when there is enough free space: at least 1.2 times the size
+  of the last backup, or 10% of the Volume, whichever is more. That way a backup
+  never fills the disk and crashes the game.
+- Backup archives don't keep extended attributes, ACLs, device files or FIFOs, and
+  restores don't bring back stored owners or setuid bits. See
+  [Security](/docs/security#file-manager-and-backups).
 
 ## Restoring
 
@@ -36,9 +43,19 @@ The backup itself is not used up. You can restore the same backup as many times 
   sure, create a fresh backup first.
 </Callout>
 
+## When the disk fills up
+
+The panel shows a banner when the disk reaches **85%**, **95%** and **98%**, and
+you can get a `disk.low` [notification](/docs/panel/notifications). At 98% uploads,
+extracts and new backups are refused until you free up space. Delete old backups
+first; they are usually the biggest files. Moving to a bigger plan grows the
+Volume.
+
 ## Hibernation and deletion
 
-- Backups live on the Volume, so they **survive hibernation**.
+- Backups live on the Volume, so they **survive hibernation**. They don't protect
+  against losing the Volume itself, and Hetzner has no Volume snapshots, so download
+  backups you can't afford to lose.
 - **Deleting a server deletes its Volume, including all backups.** To keep a copy,
   download what you need first. Use **Compress** in the file manager on the folders
   you care about, then download the archive.

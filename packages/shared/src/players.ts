@@ -17,20 +17,33 @@ import type { GameId } from "./games";
  * RPC with the command(s) built by {@link playerActionCommands}.
  */
 
+/** Max players in one {@link PlayersSnapshotSchema} (v3 H10 tunnel bound). */
+export const PLAYERS_MAX = 500;
+/** Player names longer than this are truncated (display only; actions validate names strictly). */
+export const PLAYER_NAME_MAX_CHARS = 64;
+
+const PlayerNameSchema = z
+	.string()
+	.transform((value) =>
+		value.length > PLAYER_NAME_MAX_CHARS
+			? value.slice(0, PLAYER_NAME_MAX_CHARS)
+			: value
+	);
+
 export const PlayerSchema = z.object({
 	/** Seconds connected (A2S only). */
 	durationSeconds: z.number().nullable(),
-	name: z.string(),
+	name: PlayerNameSchema,
 	/** Ping in ms when the source reports it (Source `status`). */
 	pingMs: z.number().nullable(),
 	/** Score (A2S only). */
 	score: z.number().nullable(),
 	/** Source: SteamID ("[U:1:123]" or "STEAM_1:0:…") from console `status`. */
-	steamId: z.string().nullable(),
+	steamId: z.string().max(64).nullable(),
 	/** Source: numeric userid from console `status` (for kickid/banid). */
 	userId: z.number().int().nullable(),
 	/** Minecraft Java: UUID when known (from `list uuids`). */
-	uuid: z.string().nullable(),
+	uuid: z.string().max(64).nullable(),
 });
 export type Player = z.infer<typeof PlayerSchema>;
 
@@ -41,7 +54,7 @@ export const PlayersSnapshotSchema = z.object({
 	fetchedAt: z.number(),
 	max: z.number().int(),
 	online: z.number().int(),
-	players: z.array(PlayerSchema),
+	players: z.array(PlayerSchema).max(PLAYERS_MAX),
 	source: PlayersSourceSchema,
 	/** False when the game is not running or the game has no player query. */
 	supported: z.boolean(),

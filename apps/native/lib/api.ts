@@ -146,9 +146,20 @@ export const api = {
 			`/api/servers/${encodeURIComponent(id)}/checkout`,
 			{ method: "POST" }
 		),
-	/** Public catalog; only `wakerLocations` is read by the app (F1). */
+	/** Public catalog; the app reads `wakerLocations` (F1) and `billingMode` (v3 U1). */
 	getCatalog: (signal?: AbortSignal) =>
-		apiFetch<{ wakerLocations?: string[] } | null>("/api/catalog", {
+		apiFetch<{
+			billingMode?: "subscription" | "usage" | "free";
+			wakerLocations?: string[];
+		} | null>("/api/catalog", {
+			signal,
+		}),
+	/**
+	 * Provisioning jobs (v3 H7/H8): `JobSummaryDto[]` on v3 APIs, the full
+	 * pre-v3 DTO on older ones. Parse with `parseJobRows`, which drops logs.
+	 */
+	getJobs: (id: string, signal?: AbortSignal) =>
+		apiFetch<unknown>(`/api/servers/${encodeURIComponent(id)}/jobs`, {
 			signal,
 		}),
 	getPlayers: (id: string, signal?: AbortSignal) =>

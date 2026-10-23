@@ -15,6 +15,7 @@ import {
 	Lock,
 	MemoryStick,
 	Network,
+	Star,
 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -24,6 +25,7 @@ import { GameIcon } from "@/components/game-icon";
 import { Section } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
 import { formatMemory, formatRate } from "@/lib/format";
+import { isRecommendedPlan } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
 
 export const dynamicParams = false;
@@ -75,10 +77,11 @@ export default async function GamePage({
 		notFound();
 	}
 	const plans = PLAN_LIST.filter((plan) => planSupportsGame(plan, game));
-	const recommended = plans.filter((plan) =>
-		plan.recommendedFor.includes(game.id)
-	);
-	const featured = recommended.length ? recommended : plans;
+	// The recommended plan first, then the other compatible plans by price.
+	const featured = [
+		...plans.filter((plan) => isRecommendedPlan(plan, game)),
+		...plans.filter((plan) => !isRecommendedPlan(plan, game)),
+	];
 	const from = plans.length
 		? Math.min(...plans.map((p) => p.priceMonthlyCents))
 		: null;
@@ -242,9 +245,7 @@ export default async function GamePage({
 					</div>
 
 					<div className="rounded-xl border p-5">
-						<h2 className="label-caps mb-5">
-							{recommended.length ? "Recommended plans" : "Compatible plans"}
-						</h2>
+						<h2 className="label-caps mb-5">Compatible plans</h2>
 						<ul className="space-y-2">
 							{featured.map((plan) => (
 								<li key={plan.id}>
@@ -253,7 +254,18 @@ export default async function GamePage({
 										href={routes.deploy({ game: game.id, plan: plan.id })}
 									>
 										<span>
-											<span className="font-medium">{plan.name}</span>
+											<span className="flex items-center gap-1.5 font-medium">
+												{plan.name}
+												{isRecommendedPlan(plan, game) ? (
+													<span className="inline-flex items-center gap-1 rounded-full border border-foreground/30 px-1.5 py-0.5 font-normal text-[10px] text-foreground">
+														<Star
+															aria-hidden
+															className="size-2.5 fill-current"
+														/>
+														Recommended
+													</span>
+												) : null}
+											</span>
 											<span className="block text-muted-foreground text-xs">
 												{plan.vcpu} vCPU · {formatMemory(gameMemoryMb(plan))}{" "}
 												for the game

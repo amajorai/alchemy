@@ -64,6 +64,7 @@ import {
 	rowActions,
 } from "@/lib/panel/players";
 import { panelKeys } from "@/lib/panel/queries";
+import { useServerSocket } from "@/lib/panel/use-server-socket";
 
 import { usePanel } from "../panel-context";
 import { AgentGate, PermissionGate } from "../state-screens";
@@ -270,10 +271,13 @@ function AddPlayerForm() {
 
 function OnlinePlayers() {
 	const { server } = usePanel();
+	const { connected } = useServerSocket();
 	const query = useQuery({
 		queryFn: () => api.players.list(server.id),
 		queryKey: panelKeys.players(server.id),
-		refetchInterval: REFETCH_MS,
+		// Live `players` frames keep the list current while the socket is up.
+		refetchInterval: connected ? false : REFETCH_MS,
+		refetchIntervalInBackground: false,
 	});
 	const mutation = usePlayerAction();
 	const [reasonFor, setReasonFor] = useState<

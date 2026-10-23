@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { PlanIdSchema } from "./plans";
+
 /**
  * Game catalog. Every game is run inside a Docker container on the game VM by
  * the agent (`apps/agent`). The persistent data directory on the Hetzner
@@ -29,6 +31,21 @@ export const GameVariableSchema = z.object({
 	default: z.string(),
 	description: z.string().optional(),
 	/**
+	 * Always pass the variable to the container, even when its value is
+	 * empty (v3 H1). Used where the image's own default for an unset
+	 * variable is guessable (TF2's join password `SRCDS_PW`): an empty value
+	 * means "no password", not "whatever the image ships with".
+	 */
+	forceEmpty: z.boolean().optional(),
+	/**
+	 * Server-generated secret (v3 H1). `"random32"`: when the server is
+	 * created without an override, the control plane stores
+	 * `randomBytes(GENERATED_SECRET_BYTES).toString("base64url")` (32 chars)
+	 * as a secret override; the runtime config falls back to an HMAC of the
+	 * server secret if the value still resolves empty.
+	 */
+	generate: z.enum(["random32"]).optional(),
+	/**
 	 * UI grouping. "workshop" (CS2/TF2 Steam Workshop) and "modpack"
 	 * (Minecraft Modrinth modpacks) are surfaced in the Mods tab instead of
 	 * Settings; undefined = general startup variable.
@@ -45,7 +62,86 @@ export const GameVariableSchema = z.object({
 });
 export type GameVariable = z.infer<typeof GameVariableSchema>;
 
+/** Matches a digest-pinned reference: `<repository>@sha256:<64 hex>`. */
+const IMAGE_DIGEST_SUFFIX = /@sha256:[a-f0-9]{64}$/;
+/**
+ * A Docker image reference: `[registry[:port]/]path[:tag][@sha256:<hex>]`.
+ * Lower-case repository components, tags of `[\w][\w.-]{0,127}`.
+ */
+const IMAGE_REFERENCE =
+	/^[a-z0-9][a-z0-9._-]*(:[0-9]{1,5})?(\/[a-z0-9][a-z0-9._-]*)*(:[\w][\w.-]{0,127})?(@sha256:[a-f0-9]{64})?$/;
+/** Trailing `:tag` of a reference (a `:port` is always followed by `/`). */
+const IMAGE_TAG_SUFFIX = /:[\w][\w.-]{0,127}$/;
+
+/** Any Docker image reference: a tag (`repo:tag`) or a digest (`repo@sha256:…`). */
+export const ImageReferenceSchema = z
+	.string()
+	.max(255)
+	.regex(IMAGE_REFERENCE, { message: "Must be a Docker image reference" });
+
+/** True when `image` is pinned by digest (`repo@sha256:<64 hex>`, v3 H5). */
+export function isDigestPinnedImage(image: string): boolean {
+	return IMAGE_DIGEST_SUFFIX.test(image);
+}
+
+/** Repository part of an image reference (tag and digest removed). */
+export function imageRepository(image: string): string {
+	return image.replace(IMAGE_DIGEST_SUFFIX, "").replace(IMAGE_TAG_SUFFIX, "");
+}
+
+/**
+ * Digest-pinned reference for an image: `pinImageDigest("itzg/x:latest",
+ * "sha256:ab…")` is `"itzg/x@sha256:ab…"`. Used by the digest resolver
+ * script (`imageTag` -> `image`). Throws on a malformed digest.
+ */
+export function pinImageDigest(image: string, digest: string): string {
+	const pinned = `${imageRepository(image)}@${digest}`;
+	if (!isDigestPinnedImage(pinned)) {
+		throw new Error(`Invalid image digest "${digest}"`);
+	}
+	return pinned;
+}
+
+/**
+ * Linux capabilities the game container gets back after `--cap-drop ALL`
+ * (v3 H2) unless the game sets `capAdd`. Enough for images whose entrypoint
+ * chowns the data dir and drops to the game user (itzg, SteamCMD images).
+ */
+export const DEFAULT_CONTAINER_CAP_ADD = [
+	"CHOWN",
+	"SETUID",
+	"SETGID",
+	"DAC_OVERRIDE",
+	"FOWNER",
+] as const;
+/** `--pids-limit` of the game container unless the game sets `pidsLimit`. */
+export const DEFAULT_CONTAINER_PIDS_LIMIT = 2048;
+
+/** A Linux capability name without the `CAP_` prefix, e.g. "NET_BIND_SERVICE". */
+export const CapabilitySchema = z
+	.string()
+	.regex(/^[A-Z][A-Z_]{1,31}$/, { message: "Must be a capability name" });
+
+/**
+ * Values that must never be the effective RCON password of a game whose
+ * RCON port is public (v3 H1). Compared case-insensitively after trimming
+ * (see {@link isWeakSecret}).
+ */
+export const WEAK_SECRETS = ["changeme", ""] as const;
+/** Random bytes behind a `generate: "random32"` value (base64url: 32 chars). */
+export const GENERATED_SECRET_BYTES = 24;
+
+export function isWeakSecret(value: string | undefined): boolean {
+	const normalized = (value ?? "").trim().toLowerCase();
+	return (WEAK_SECRETS as readonly string[]).includes(normalized);
+}
+
 export const GameDefinitionSchema = z.object({
+	/**
+	 * Capabilities added back after `--cap-drop ALL` (v3 H2); defaults to
+	 * {@link DEFAULT_CONTAINER_CAP_ADD}. Read through {@link gameContainerLimits}.
+	 */
+	capAdd: z.array(CapabilitySchema).max(32).optional(),
 	/** Files shown as "quick config" shortcuts in the panel, relative to the data dir. */
 	configFiles: z.array(z.object({ label: z.string(), path: z.string() })),
 	/** Absolute path inside the container where persistent data lives. */
@@ -57,16 +153,33 @@ export const GameDefinitionSchema = z.object({
 	/** UID:GID the container writes files as (used by the agent to chown uploads). */
 	fileOwner: z.string(),
 	id: GameIdSchema,
-	/** Docker image (pulled by the agent). */
-	image: z.string(),
+	/**
+	 * Docker image the agent pulls. v3 H5: a digest-pinned reference
+	 * (`repo@sha256:…`) written by `scripts/resolve-image-digests.ts`; a tag
+	 * reference is still accepted until the digests are filled in (the
+	 * agent refuses digest-less images only in production behind a flag).
+	 */
+	image: ImageReferenceSchema,
+	/**
+	 * Human-readable tag reference (`repo:tag`) shown in the UI and resolved
+	 * to `image`'s digest by the weekly digest-bump job. Never pulled.
+	 */
+	imageTag: ImageReferenceSchema,
 	/** Approximate first-install download size in GB (UI hint). */
 	installSizeGb: z.number(),
 	/** Minimum RAM in MB the plan must offer. */
 	minMemoryMb: z.number().int(),
 	name: z.string(),
+	/** `--pids-limit` of the container (v3 H2); defaults to {@link DEFAULT_CONTAINER_PIDS_LIMIT}. */
+	pidsLimit: z.number().int().min(64).max(65_536).optional(),
 	ports: z.array(PortSchema),
 	/** How the agent counts players for auto-hibernate. */
 	query: z.enum(["minecraft", "a2s", "none"]),
+	/**
+	 * The one plan highlighted (and preselected) for this game in the
+	 * pricing and deploy UI (v3 U1). Must support the game.
+	 */
+	recommendedPlan: PlanIdSchema,
 	shortName: z.string(),
 	/** Regex (string) that, when matched in console output, marks the server as fully started. */
 	startedPattern: z.string(),
@@ -93,7 +206,9 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		env: { CS2_PORT: "27015", TV_PORT: "27020" },
 		fileOwner: "1000:1000",
 		id: "cs2",
-		image: "joedwards32/cs2:latest",
+		image:
+			"joedwards32/cs2@sha256:eac0022da7c9adad3ae82c877b42bce16520a17a6f55f59e2d610e6c1b2b7a1c",
+		imageTag: "joedwards32/cs2:latest",
 		installSizeGb: 60,
 		minMemoryMb: 4096,
 		name: "Counter-Strike 2",
@@ -103,6 +218,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			{ name: "sourcetv", port: 27_020, protocol: "udp", public: true },
 		],
 		query: "a2s",
+		recommendedPlan: "blaze",
 		shortName: "CS2",
 		startedPattern: "GC Connection established|Host activate",
 		stopCommand: "quit",
@@ -142,6 +258,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			},
 			{
 				default: "",
+				generate: "random32",
 				key: "CS2_RCONPW",
 				label: "RCON password",
 				requiresRestart: true,
@@ -202,12 +319,15 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		env: { EULA: "TRUE", TZ: "UTC" },
 		fileOwner: "1000:1000",
 		id: "minecraft-bedrock",
-		image: "itzg/minecraft-bedrock-server:latest",
+		image:
+			"itzg/minecraft-bedrock-server@sha256:cffda8758bd546e623cedaae33e79af6be3e0b92ab00522d5cfd139f8029d073",
+		imageTag: "itzg/minecraft-bedrock-server:latest",
 		installSizeGb: 0.2,
 		minMemoryMb: 1024,
 		name: "Minecraft: Bedrock Edition",
 		ports: [{ name: "game", port: 19_132, protocol: "udp", public: true }],
 		query: "none",
+		recommendedPlan: "spark",
 		shortName: "Bedrock",
 		startedPattern: "Server started\\.",
 		stopCommand: "stop",
@@ -266,7 +386,9 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		},
 		fileOwner: "1000:1000",
 		id: "minecraft-java",
-		image: "itzg/minecraft-server:latest",
+		image:
+			"itzg/minecraft-server@sha256:3168dfa30c35fa1f99b8edde120f934a03ee780fcf905f450a1dbd9551d719f5",
+		imageTag: "itzg/minecraft-server:latest",
 		installSizeGb: 1,
 		minMemoryMb: 2048,
 		name: "Minecraft: Java Edition",
@@ -275,6 +397,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			{ name: "rcon", port: 25_575, protocol: "tcp", public: false },
 		],
 		query: "minecraft",
+		recommendedPlan: "ember",
 		shortName: "Minecraft",
 		startedPattern: String.raw`Done \([\d.]+s\)! For help, type "help"`,
 		stopCommand: "stop",
@@ -375,7 +498,9 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		env: { SRCDS_PORT: "27015", SRCDS_TV_PORT: "27020" },
 		fileOwner: "1000:1000",
 		id: "tf2",
-		image: "cm2network/tf2:latest",
+		image:
+			"cm2network/tf2@sha256:39c03ecbee022350a13aec49c7948263c00b5a0d5874b72faf0f4193de863e7b",
+		imageTag: "cm2network/tf2:latest",
 		installSizeGb: 12,
 		minMemoryMb: 2048,
 		name: "Team Fortress 2",
@@ -385,6 +510,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			{ name: "sourcetv", port: 27_020, protocol: "udp", public: true },
 		],
 		query: "a2s",
+		recommendedPlan: "ember",
 		shortName: "TF2",
 		startedPattern:
 			"VAC secure mode is activated|Connection to Steam servers successful",
@@ -425,6 +551,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			},
 			{
 				default: "",
+				generate: "random32",
 				key: "SRCDS_RCONPW",
 				label: "RCON password",
 				requiresRestart: true,
@@ -433,6 +560,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			},
 			{
 				default: "",
+				forceEmpty: true,
 				key: "SRCDS_PW",
 				label: "Join password",
 				requiresRestart: true,
@@ -470,9 +598,33 @@ export function getGame(id: string): GameDefinition | undefined {
 	return GameIdSchema.safeParse(id).success ? GAMES[id as GameId] : undefined;
 }
 
+/** Container hardening limits of a game with the defaults applied (v3 H2). */
+export function gameContainerLimits(game: GameDefinition): {
+	capAdd: string[];
+	pidsLimit: number;
+} {
+	return {
+		capAdd: [...(game.capAdd ?? DEFAULT_CONTAINER_CAP_ADD)],
+		pidsLimit: game.pidsLimit ?? DEFAULT_CONTAINER_PIDS_LIMIT,
+	};
+}
+
+/** Keys of the variables the control plane generates at create time (v3 H1). */
+export function generatedVariableKeys(game: GameDefinition): string[] {
+	return game.variables
+		.filter((variable) => variable.generate !== undefined)
+		.map((variable) => variable.key);
+}
+
+/** Whether the game exposes RCON on a public port (weak RCON secrets are then refused, v3 H1). */
+export function hasPublicRcon(game: GameDefinition): boolean {
+	return game.ports.some((port) => port.name === "rcon" && port.public);
+}
+
 /**
  * Resolve the container env for a game: static env + variable defaults +
- * user overrides, with `{{MEMORY_MB}}` and `{{PORT_<name>}}` templates expanded.
+ * user overrides (empty values are left out unless the variable is
+ * `forceEmpty`), with `{{MEMORY_MB}}` and `{{PORT_<name>}}` templates expanded.
  */
 export function resolveGameEnv(
 	game: GameDefinition,
@@ -482,7 +634,7 @@ export function resolveGameEnv(
 	const env: Record<string, string> = { ...game.env };
 	for (const variable of game.variables) {
 		const value = overrides[variable.key] ?? variable.default;
-		if (value !== "") {
+		if (value !== "" || variable.forceEmpty) {
 			env[variable.key] = value;
 		}
 	}

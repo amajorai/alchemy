@@ -24,7 +24,7 @@ import { Checkbox } from "@alchemy/ui/components/checkbox";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import { Switch } from "@alchemy/ui/components/switch";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CreditCard, Loader2, Puzzle, RefreshCcw, Trash2 } from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
@@ -35,14 +35,20 @@ import { api } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
 import { errorMessage } from "@/lib/errors";
 import { formatRate } from "@/lib/format";
+import {
+	type DeleteCounts,
+	deleteConsequences,
+} from "@/lib/panel/delete-consequences";
 import { formatDateTime } from "@/lib/panel/format";
 import { groupVariables } from "@/lib/panel/mods";
+import { panelKeys } from "@/lib/panel/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { useWakerAvailable } from "@/lib/use-billing";
 
-import { usePanel } from "../panel-context";
+import { agentAvailable, usePanel } from "../panel-context";
 import { MembersCard, MembershipCard } from "./members-card";
+import { NotificationsCard } from "./notifications-card";
 import { PlanCard } from "./plan-card";
 import { VariablesCard } from "./variables-card";
 
@@ -382,6 +388,37 @@ function ReinstallAction() {
 	);
 }
 
+/** Real counts for the delete confirmation, loaded only while it is open. */
+function useDeleteCounts(open: boolean): DeleteCounts {
+	const { server, can, isOwner } = usePanel();
+	const backups = useQuery({
+		enabled: open && can("backups") && agentAvailable(server),
+		queryFn: () => api.backups.list(server.id),
+		queryKey: panelKeys.backups(server.id),
+	});
+	const schedules = useQuery({
+		enabled: open && can("schedules"),
+		queryFn: () => api.schedules.list(server.id),
+		queryKey: panelKeys.schedules(server.id),
+	});
+	const members = useQuery({
+		enabled: open && isOwner,
+		queryFn: () => api.members.list(server.id),
+		queryKey: panelKeys.members(server.id),
+	});
+	return {
+		backups: backups.data?.backups.length ?? null,
+		invites: members.data
+			? members.data.invites.filter((invite) => invite.status === "pending")
+					.length
+			: null,
+		members: members.data
+			? members.data.members.filter((member) => member.role !== "owner").length
+			: null,
+		schedules: schedules.data?.schedules.length ?? null,
+	};
+}
+
 function DeleteAction() {
 	const { server } = usePanel();
 	const router = useRouter();
@@ -389,6 +426,11 @@ function DeleteAction() {
 	const inputId = useId();
 	const [open, setOpen] = useState(false);
 	const [typed, setTyped] = useState("");
+	const counts = useDeleteCounts(open);
+	const consequences = deleteConsequences(
+		counts,
+		server.billing.mode !== "free"
+	);
 	const mutation = useMutation({
 		mutationFn: () => api.deleteServer(server.id),
 		onError: (error) => toast.error(`Delete failed: ${errorMessage(error)}`),
@@ -419,11 +461,16 @@ function DeleteAction() {
 			setTyped(event.target.value),
 		[]
 	);
-	const confirm = useCallback(() => {
-		if (matches) {
-			mutation.mutate();
-		}
-	}, [matches, mutation]);
+	// A form, so Enter in the name field confirms (v3 U11).
+	const onSubmit = useCallback(
+		(event: React.FormEvent<HTMLFormElement>) => {
+			event.preventDefault();
+			if (matches && !mutation.isPending) {
+				mutation.mutate();
+			}
+		},
+		[matches, mutation]
+	);
 	const deleting = server.status === "deleting" || server.status === "deleted";
 	return (
 		<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -439,39 +486,50 @@ function DeleteAction() {
 			</Button>
 			<AlertDialog onOpenChange={onOpenChange} open={open}>
 				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>Delete {server.name} forever?</AlertDialogTitle>
-						<AlertDialogDescription>
-							All Hetzner resources for this server are destroyed, including the
-							volume with your world data and backups.
-						</AlertDialogDescription>
-					</AlertDialogHeader>
-					<div className="grid gap-1.5">
-						<Label htmlFor={inputId}>
-							Type{" "}
-							<span className="font-mono font-semibold">{server.name}</span> to
-							confirm
-						</Label>
-						<Input
-							autoComplete="off"
-							id={inputId}
-							onChange={onTyped}
-							value={typed}
-						/>
-					</div>
-					<AlertDialogFooter>
-						<AlertDialogCancel disabled={mutation.isPending}>
-							Cancel
-						</AlertDialogCancel>
-						<AlertDialogAction
-							disabled={!matches || mutation.isPending}
-							onClick={confirm}
-							variant="destructive"
-						>
-							{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
-							Delete server
-						</AlertDialogAction>
-					</AlertDialogFooter>
+					<form className="grid gap-4" onSubmit={onSubmit}>
+						<AlertDialogHeader>
+							<AlertDialogTitle>Delete {server.name} forever?</AlertDialogTitle>
+							<AlertDialogDescription render={<div />}>
+								<ul className="list-disc space-y-1 pl-4 text-left">
+									{consequences.map((item) => (
+										<li key={item}>{item}</li>
+									))}
+								</ul>
+							</AlertDialogDescription>
+						</AlertDialogHeader>
+						<div className="grid gap-1.5">
+							<Label htmlFor={inputId}>
+								Type{" "}
+								<span className="font-mono font-semibold">{server.name}</span>{" "}
+								to confirm
+							</Label>
+							<Input
+								autoCapitalize="off"
+								autoComplete="off"
+								autoCorrect="off"
+								autoFocus
+								id={inputId}
+								onChange={onTyped}
+								spellCheck={false}
+								value={typed}
+							/>
+						</div>
+						<AlertDialogFooter>
+							<AlertDialogCancel disabled={mutation.isPending} type="button">
+								Cancel
+							</AlertDialogCancel>
+							<AlertDialogAction
+								disabled={!matches || mutation.isPending}
+								type="submit"
+								variant="destructive"
+							>
+								{mutation.isPending ? (
+									<Loader2 className="animate-spin" />
+								) : null}
+								Delete server
+							</AlertDialogAction>
+						</AlertDialogFooter>
+					</form>
 				</AlertDialogContent>
 			</AlertDialog>
 		</div>
@@ -536,6 +594,7 @@ export function SettingsTab() {
 					<AutoHibernateCard
 						key={`hibernate-${server.autoHibernate.enabled}-${server.autoHibernate.idleMinutes}-${server.autoWake?.enabled ?? false}`}
 					/>
+					<NotificationsCard />
 				</>
 			) : null}
 			{can("billing") ? (

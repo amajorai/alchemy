@@ -9,9 +9,10 @@ import { toast } from "sonner";
 import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
+import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
 import { routes } from "@/lib/routes";
 
-import { AuthField } from "./auth-field";
+import { AuthField, FormError } from "./auth-field";
 import Loader from "./loader";
 import { LogoMark } from "./logo";
 
@@ -22,6 +23,8 @@ const submitSelector = (state: {
 	canSubmit: state.canSubmit,
 	isSubmitting: state.isSubmitting,
 });
+
+const FIELD_ORDER = ["name", "email", "password"] as const;
 
 const schema = z.object({
 	email: z.email("Invalid email address"),
@@ -38,6 +41,8 @@ export default function SignUpForm({
 }) {
 	const router = useRouter();
 	const { isPending } = authClient.useSession();
+	/** Server-side failure shown inline above the submit button (v3 U6). */
+	const [formError, setFormError] = useState<string | null>(null);
 	/** Set when the API requires email verification before the first sign-in. */
 	const [verifyEmail, setVerifyEmail] = useState<string | null>(null);
 
@@ -54,7 +59,7 @@ export default function SignUpForm({
 				},
 				{
 					onError: (error) => {
-						toast.error(error.error.message || error.error.statusText);
+						setFormError(authErrorMessage(error.error));
 					},
 					onSuccess: (context) => {
 						const data = context.data as { token?: string | null } | null;
@@ -73,10 +78,16 @@ export default function SignUpForm({
 	});
 
 	const onSubmit = useCallback(
-		(event: React.FormEvent<HTMLFormElement>) => {
+		async (event: React.FormEvent<HTMLFormElement>) => {
 			event.preventDefault();
 			event.stopPropagation();
-			form.handleSubmit();
+			setFormError(null);
+			await form.handleSubmit();
+			// Move focus to the first field that failed validation.
+			const invalid = firstInvalidField(FIELD_ORDER, form.state.fieldMeta);
+			if (invalid) {
+				document.getElementById(invalid)?.focus();
+			}
 		},
 		[form]
 	);
@@ -140,11 +151,13 @@ export default function SignUpForm({
 						<AuthField
 							autoComplete="new-password"
 							field={field}
+							hint="At least 8 characters."
 							label="Password"
 							type="password"
 						/>
 					)}
 				</form.Field>
+				<FormError message={formError} />
 				<form.Subscribe selector={submitSelector}>
 					{({ canSubmit, isSubmitting }) => (
 						<Button

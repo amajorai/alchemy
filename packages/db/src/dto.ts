@@ -1,4 +1,12 @@
-import type { GameServerDto, ProvisionJobDto } from "@alchemy/shared/api";
+import {
+	type GameServerDto,
+	JOB_LOG_TAIL_BYTES,
+	type JobDetailDto,
+	type JobSummaryDto,
+	type NotificationChannelDto,
+	NotificationChannelDtoSchema,
+	type ProvisionJobDto,
+} from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
 import {
 	type InviteDto,
@@ -10,12 +18,14 @@ import {
 } from "@alchemy/shared/permissions";
 import type { PlanId } from "@alchemy/shared/plans";
 import {
+	type ScheduleCreator,
 	type ScheduleDto,
 	type ScheduleStep,
 	ScheduleStepSchema,
 } from "@alchemy/shared/schedules";
 
 import type { GameServerFields } from "./models/game-server.model";
+import type { NotificationChannelFields } from "./models/notification-channel.model";
 import type { ProvisionJobFields } from "./models/provision-job.model";
 import type { ScheduleFields } from "./models/schedule.model";
 import type { ServerInviteFields } from "./models/server-invite.model";
@@ -116,6 +126,65 @@ export function toProvisionJobDto(
 	};
 }
 
+/** Last `JOB_LOG_TAIL_BYTES` characters of a log, starting at a line boundary. */
+export function jobLogTail(log: string): string {
+	if (log.length <= JOB_LOG_TAIL_BYTES) {
+		return log;
+	}
+	const tail = log.slice(log.length - JOB_LOG_TAIL_BYTES);
+	const newline = tail.indexOf("\n");
+	return newline >= 0 && newline < tail.length - 1
+		? tail.slice(newline + 1)
+		: tail;
+}
+
+export interface JobSummaryOptions {
+	/** Include the redacted log tail (callers with `settings` or the owner, v3 H7). */
+	includeLogTail?: boolean;
+}
+
+/**
+ * `GET /jobs` item (v3 H7/H8): no raw log. Works on documents loaded with
+ * `.select("-log")` (`logTail` is a separate field; older jobs without it
+ * fall back to the tail of `log` when that was loaded).
+ */
+export function toJobSummaryDto(
+	job: WithId<
+		Omit<ProvisionJobFields, "log" | "logTail"> & {
+			log?: string;
+			logTail?: string;
+		}
+	>,
+	options: JobSummaryOptions = {}
+): JobSummaryDto {
+	const dto: JobSummaryDto = {
+		action: job.action,
+		attempts: job.attempts,
+		createdAt: iso(job.createdAt) ?? new Date(0).toISOString(),
+		finishedAt: iso(job.finishedAt),
+		id: job._id.toString(),
+		serverId: job.serverId.toString(),
+		startedAt: iso(job.startedAt),
+		status: job.status,
+	};
+	if (job.errorClass) {
+		dto.errorClass = job.errorClass;
+	}
+	if (options.includeLogTail) {
+		dto.logTail = job.logTail || jobLogTail(job.log ?? "");
+	}
+	return dto;
+}
+
+/** `GET /jobs/:jobId` (v3 H7, `settings`): summary + error + full redacted log. */
+export function toJobDetailDto(job: WithId<ProvisionJobFields>): JobDetailDto {
+	return {
+		...toJobSummaryDto(job, { includeLogTail: true }),
+		error: job.error ?? null,
+		log: job.log ?? "",
+	};
+}
+
 /** User fields joined onto members / invites / activity. */
 export interface UserSummary {
 	email: string;
@@ -184,6 +253,10 @@ export function toInviteDto(
 	};
 }
 
+function creatorOf(user: UserSummary | null): ScheduleCreator | null {
+	return user ? { id: user.id, name: user.name } : null;
+}
+
 /** Stored steps that no longer parse (contract drift) are dropped, never thrown. */
 function parseSteps(steps: unknown): ScheduleStep[] {
 	if (!Array.isArray(steps)) {
@@ -199,10 +272,21 @@ function parseSteps(steps: unknown): ScheduleStep[] {
 	return out;
 }
 
-export function toScheduleDto(schedule: WithId<ScheduleFields>): ScheduleDto {
+/**
+ * Map a schedule. `creator` (v3 H6) is the resolved creator: null when the
+ * user no longer exists (or the schedule predates creator tracking). When
+ * omitted, `createdBy` is left out of the DTO.
+ */
+export function toScheduleDto(
+	schedule: WithId<ScheduleFields>,
+	creator?: UserSummary | null
+): ScheduleDto {
 	const run = schedule.lastRun;
+	const createdBy: ScheduleCreator | null | undefined =
+		creator === undefined ? undefined : creatorOf(creator);
 	return {
 		createdAt: iso(schedule.createdAt) ?? new Date(0).toISOString(),
+		...(createdBy === undefined ? {} : { createdBy }),
 		cron: schedule.cron,
 		enabled: Boolean(schedule.enabled),
 		id: schedule._id.toString(),
@@ -210,6 +294,7 @@ export function toScheduleDto(schedule: WithId<ScheduleFields>): ScheduleDto {
 			? {
 					finishedAt: iso(run.finishedAt),
 					log: run.log ?? "",
+					...(run.reason ? { reason: run.reason } : {}),
 					startedAt: iso(run.startedAt) ?? new Date(0).toISOString(),
 					status: run.status,
 					trigger: run.trigger,
@@ -222,5 +307,32 @@ export function toScheduleDto(schedule: WithId<ScheduleFields>): ScheduleDto {
 		steps: parseSteps(schedule.steps),
 		timezone: schedule.timezone ?? "UTC",
 		updatedAt: iso(schedule.updatedAt) ?? new Date(0).toISOString(),
+	};
+}
+
+/** Notification channel DTO (v3 F1); `targetPreview` is the masked target. */
+export function toNotificationChannelDto(
+	channel: WithId<NotificationChannelFields>,
+	targetPreview: string
+): NotificationChannelDto {
+	// Reasons the contract does not list yet (e.g. "creator_lost_permission"
+	// on an older shared package) read as a plain pause.
+	const reason = NotificationChannelDtoSchema.shape.disabledReason.safeParse(
+		channel.disabledReason ?? null
+	);
+	return {
+		createdAt: iso(channel.createdAt) ?? new Date(0).toISOString(),
+		disabledReason: reason.success ? reason.data : null,
+		enabled: Boolean(channel.enabled),
+		events: [...(channel.events ?? [])],
+		failCount: channel.failCount ?? 0,
+		id: channel._id.toString(),
+		kind: channel.kind,
+		lastDeliveredAt: iso(channel.lastDeliveredAt),
+		lastError: channel.lastError ?? null,
+		name: channel.name ?? null,
+		serverId: channel.serverId?.toString() ?? "",
+		targetPreview,
+		updatedAt: iso(channel.updatedAt) ?? new Date(0).toISOString(),
 	};
 }

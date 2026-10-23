@@ -1,12 +1,14 @@
 import { constants } from "node:fs";
 import { type FileHandle, open } from "node:fs/promises";
+import type { FileEntry } from "@alchemy/shared/protocol";
+import { RpcErrorCodeSchema } from "@alchemy/shared/protocol";
 import { AgentError } from "./errors";
 import type { Owner } from "./owner";
 
 /**
- * Mutating file operations on the game data directory run in a short-lived
- * helper process that drops to the game's file owner (uid/gid) before it
- * touches anything. The game process (and any plugin/mod code inside its
+ * File operations on the game data directory (mutations and, since v3 H3,
+ * reads) run in a short-lived helper process that drops to the game's file
+ * owner (uid/gid) before it touches anything. The game process (and any plugin/mod code inside its
  * container) runs as that same uid and can swap a directory for a symlink
  * between our realpath() check and the syscall; with the uid drop such a race
  * can only reach what the container's uid can already reach. Without the drop
@@ -34,14 +36,54 @@ export type FsOp =
 	/** Remove escaping symlinks / special files and setuid bits; returns the skip count. */
 	| { op: "sanitize"; dir: string; jail: string }
 	/** Move every entry of `from` into `to`, merging directories. */
-	| { op: "merge"; from: string; to: string };
+	| { op: "merge"; from: string; to: string }
+	/** Read a whole regular file as UTF-8 (refused above `maxBytes`). */
+	| { op: "readText"; path: string; maxBytes: number }
+	/** Read up to `length` bytes of a regular file at `offset` (base64). */
+	| { op: "readChunk"; path: string; offset: number; length: number }
+	/** Describe one entry (lstat: a symlink is reported as such). */
+	| { op: "stat"; path: string; rel: string; text: TextSniff }
+	/** Describe the entries of a directory, skipping names containing `hide`. */
+	| {
+			op: "list";
+			path: string;
+			rel: string;
+			hide: string[];
+			max: number;
+			text: TextSniff;
+	  };
+
+/** How {@link FileEntry.editable} is decided: size cap and NUL sniff length. */
+export interface TextSniff {
+	maxBytes: number;
+	sniffBytes: number;
+}
 
 export interface FileIdentity {
 	dev: string;
 	ino: string;
 }
 
-export type FsOpResult = null | number | FileIdentity;
+export interface OwnedText {
+	content: string;
+	size: number;
+}
+
+export interface OwnedChunk {
+	bytesRead: number;
+	/** base64 */
+	data: string;
+	size: number;
+}
+
+export type FsOpResult =
+	| null
+	| number
+	| FileIdentity
+	| OwnedText
+	| OwnedChunk
+	| FileEntry
+	| FileEntry[];
 
 /** Something that runs file operations as the data owner (the FileManager). */
 export interface OwnerScope {
@@ -62,6 +104,128 @@ function fsWorker(
 	path: typeof import("node:path"),
 	ops: FsOp[]
 ): FsOpResult[] {
+	/** An error the parent turns into `AgentError(code, message)`. */
+	const agentFail = (code: string, message: string): never => {
+		throw Object.assign(new Error(message), { code: `agent:${code}` });
+	};
+	// Distinct flag bits, so the sum is the bitwise or. O_NONBLOCK keeps a
+	// FIFO swapped in for a file from blocking the open.
+	const readFlags = fs.constants.O_RDONLY + fs.constants.O_NONBLOCK;
+	const openRegular = (file: string): { fd: number; size: number } => {
+		const fd = fs.openSync(file, readFlags);
+		const st = fs.fstatSync(fd);
+		if (!st.isFile()) {
+			fs.closeSync(fd);
+			agentFail("invalid_path", "Path is not a regular file");
+		}
+		return { fd, size: st.size };
+	};
+	const readFully = (fd: number, length: number, position: number) => {
+		const buffer = Buffer.alloc(length);
+		let done = 0;
+		while (done < length) {
+			const n = fs.readSync(fd, buffer, done, length - done, position + done);
+			if (n === 0) {
+				break;
+			}
+			done += n;
+		}
+		return buffer.subarray(0, done);
+	};
+	const looksTextual = (file: string, sniffBytes: number): boolean => {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(file, readFlags + fs.constants.O_NOFOLLOW);
+			return !readFully(fd, sniffBytes, 0).includes(0);
+		} catch {
+			return false;
+		} finally {
+			if (fd !== null) {
+				fs.closeSync(fd);
+			}
+		}
+	};
+	const describe = (abs: string, rel: string, text: TextSniff): FileEntry => {
+		const st = fs.lstatSync(abs);
+		let type: FileEntry["type"] = "file";
+		if (st.isSymbolicLink()) {
+			type = "symlink";
+		} else if (st.isDirectory()) {
+			type = "directory";
+		}
+		const editable =
+			type === "file" &&
+			st.isFile() &&
+			st.size <= text.maxBytes &&
+			looksTextual(abs, text.sniffBytes);
+		return {
+			editable,
+			// biome-ignore lint/suspicious/noBitwiseOperators: file mode bits
+			mode: (st.mode & 0o777).toString(8).padStart(3, "0"),
+			modifiedAt: Math.round(st.mtimeMs),
+			name: rel === "" ? "" : path.basename(rel),
+			path: rel,
+			size: type === "directory" ? 0 : st.size,
+			type,
+		};
+	};
+	const list = (op: Extract<FsOp, { op: "list" }>): FileEntry[] => {
+		if (!fs.statSync(op.path).isDirectory()) {
+			agentFail("invalid_path", "Path is not a directory");
+		}
+		const names = fs
+			.readdirSync(op.path)
+			.filter((name) => !op.hide.some((marker) => name.includes(marker)))
+			.slice(0, op.max);
+		const entries: FileEntry[] = [];
+		for (const name of names) {
+			try {
+				entries.push(
+					describe(
+						path.join(op.path, name),
+						op.rel === "" ? name : `${op.rel}/${name}`,
+						op.text
+					)
+				);
+			} catch {
+				// Vanished between readdir and lstat.
+			}
+		}
+		return entries;
+	};
+	const readText = (op: Extract<FsOp, { op: "readText" }>): OwnedText => {
+		const file = openRegular(op.path);
+		try {
+			if (file.size > op.maxBytes) {
+				agentFail(
+					"too_large",
+					`File is larger than ${Math.floor(op.maxBytes / 1024 / 1024)} MiB; download it instead`
+				);
+			}
+			// Read one byte past the cap: a file growing after fstat is refused.
+			const bytes = readFully(file.fd, op.maxBytes + 1, 0);
+			if (bytes.length > op.maxBytes) {
+				agentFail("too_large", "File grew past the text size limit");
+			}
+			return { content: bytes.toString("utf8"), size: bytes.length };
+		} finally {
+			fs.closeSync(file.fd);
+		}
+	};
+	const readChunk = (op: Extract<FsOp, { op: "readChunk" }>): OwnedChunk => {
+		const file = openRegular(op.path);
+		try {
+			const want = Math.max(0, Math.min(op.length, file.size - op.offset));
+			const bytes = readFully(file.fd, want, op.offset);
+			return {
+				bytesRead: bytes.length,
+				data: bytes.toString("base64"),
+				size: file.size,
+			};
+		} finally {
+			fs.closeSync(file.fd);
+		}
+	};
 	const within = (child: string, parent: string): boolean => {
 		const rel = path.relative(parent, child);
 		return !(
@@ -186,6 +350,18 @@ function fsWorker(
 			case "merge":
 				merge(op.from, op.to);
 				break;
+			case "readText":
+				result = readText(op);
+				break;
+			case "readChunk":
+				result = readChunk(op);
+				break;
+			case "stat":
+				result = describe(op.path, op.rel, op.text);
+				break;
+			case "list":
+				result = list(op);
+				break;
 			default:
 				throw new Error("unknown fs op");
 		}
@@ -250,6 +426,19 @@ class FsOpError extends Error {
 	}
 }
 
+const AGENT_CODE_PREFIX = "agent:";
+
+/** An `agent:<code>` helper error becomes that AgentError; errno codes stay FsOpErrors. */
+function helperError(error: { code: string | null; message: string }): Error {
+	if (error.code?.startsWith(AGENT_CODE_PREFIX)) {
+		const code = RpcErrorCodeSchema.safeParse(
+			error.code.slice(AGENT_CODE_PREFIX.length)
+		);
+		return new AgentError(code.success ? code.data : "internal", error.message);
+	}
+	return new FsOpError(error.message, error.code);
+}
+
 /** Run `ops` in order in the helper (as `owner` when the agent is root). Stops at the first error. */
 export async function runFsOps(
 	owner: Owner | null,
@@ -291,7 +480,7 @@ export async function runFsOps(
 			);
 		}
 		if (parsed.error) {
-			throw new FsOpError(parsed.error.message, parsed.error.code);
+			throw helperError(parsed.error);
 		}
 		return parsed.results ?? [];
 	} finally {
@@ -334,4 +523,13 @@ export async function createOwnedFile(
 		await handle.close();
 		throw error;
 	}
+}
+
+/** Run one read op in the helper (as `owner` when the agent is root). */
+export async function runFsRead<T extends FsOpResult>(
+	owner: Owner | null,
+	op: Extract<FsOp, { op: "readText" | "readChunk" | "stat" | "list" }>
+): Promise<T> {
+	const [result] = await runFsOps(owner, [op]);
+	return result as T;
 }

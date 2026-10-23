@@ -2,11 +2,15 @@ import { closeDb } from "@alchemy/db";
 import { initLogger } from "evlog";
 import { websocket } from "hono/bun";
 
+import mongoose from "mongoose";
+
 import { createApp } from "./app";
 import { UsageMeter } from "./billing/usage";
 import { loadConfig } from "./config";
 import { ENV } from "./env.server";
 import { createLogger, errorMessage } from "./lib/logger";
+import { migrateRconPasswords } from "./migrations/rcon-passwords";
+import { migrateJobLogs } from "./migrations/redact-job-logs";
 import { AlchemyDriver } from "./provisioner/drivers/alchemy";
 import { LocalDriver } from "./provisioner/drivers/local";
 import type { ProvisionDriver } from "./provisioner/drivers/types";
@@ -14,6 +18,7 @@ import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
 import { createServices } from "./services";
 import { resolveWakerServerId } from "./services/wakers";
+import type { RuntimeState } from "./types";
 
 initLogger({ env: { service: "alchemy-server" } });
 const log = createLogger("boot");
@@ -29,7 +34,17 @@ await globalRef[RUNTIME_KEY]?.stop().catch(() => undefined);
 
 const config = loadConfig(ENV);
 const deps = await createServices(config);
+const runtimeState: RuntimeState = {
+	draining: false,
+	loops: {},
+	startedAt: new Date(),
+};
+deps.runtime = runtimeState;
 const app = createApp(deps);
+
+/** Bun's per-message cap; agent frames are bounded further by the hub (v3 H10). */
+const WEBSOCKET_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const DAY_MS = 24 * 60 * 60_000;
 
 const driver: ProvisionDriver =
 	config.provisionerDriver === "alchemy"
@@ -50,11 +65,27 @@ const driver: ProvisionDriver =
 					resolveWakerServerId(config, location),
 			});
 
+/** v3 H7: never stream or store these in job logs. */
+const platformSecrets = [
+	config.hcloudToken,
+	process.env.PROVISIONER_HCLOUD_TOKEN,
+	process.env.PLATFORM_HCLOUD_TOKEN,
+	config.databaseUrl,
+	config.wakerToken,
+	config.alchemyState.url,
+	config.betterAuthSecret,
+	config.polarAccessToken,
+	config.polarWebhookSecret,
+	config.resendApiKey,
+	config.googleApiKey,
+];
+
 const worker = new ProvisionerWorker({
 	bus: deps.bus,
 	driver,
 	hub: deps.hub,
 	queue: deps.queue,
+	secrets: platformSecrets,
 	store: deps.store,
 });
 const usage =
@@ -62,9 +93,37 @@ const usage =
 		? new UsageMeter(deps.billing.polar)
 		: null;
 
+runtimeState.loops = {
+	provisioner: worker,
+	scheduler: deps.scheduler,
+	...(usage ? { usage } : {}),
+};
+
 deps.hub.start();
+// v3 H11: bill the restart gap at the persisted state before agents or
+// HTTP can change any status, then meter on the interval.
+await usage
+	?.settle()
+	.catch((error) =>
+		log.error("usage settle failed", { error: errorMessage(error) })
+	);
 usage?.start();
 deps.scheduler.start();
+deps.notifier?.start();
+// v3 H1: before the HTTP server listens (no agent can say hello with a
+// weak RCON password); connected agents get the config on their next ready.
+await migrateRconPasswords({
+	hub: deps.hub,
+	secret: config.betterAuthSecret,
+	store: deps.store,
+}).catch((error) =>
+	log.error("rcon password migration failed", { error: errorMessage(error) })
+);
+// v3 H7/H8: pre-v3 job logs are redacted before any route serves them.
+await migrateJobLogs({ secrets: platformSecrets }).catch((error) =>
+	log.error("job log migration failed", { error: errorMessage(error) })
+);
+warnAboutStateBackups().catch(() => undefined);
 // The worker starts after the HTTP server is listening (local agents dial back immediately).
 setTimeout(() => {
 	worker
@@ -81,11 +140,37 @@ log.info("control plane ready", {
 	publicApiUrl: config.publicApiUrl,
 });
 
+/**
+ * H13: warn when the provisioner keeps its Alchemy state locally and no
+ * state backup newer than a day was recorded (`platform_meta`).
+ */
+async function warnAboutStateBackups(): Promise<void> {
+	if (
+		config.provisionerDriver !== "alchemy" ||
+		config.alchemyState.kind !== "local"
+	) {
+		return;
+	}
+	const meta = await mongoose.connection
+		.collection<{ _id: string; lastBackupAt?: { state?: Date } }>(
+			"platform_meta"
+		)
+		.findOne({ _id: "backups" });
+	const last = meta?.lastBackupAt?.state;
+	if (!last || Date.now() - new Date(last).getTime() > DAY_MS) {
+		log.warn(
+			"Alchemy state is local (ALCHEMY_STATE=local) and has no backup from the last 24 h: losing the state Volume orphans every customer server",
+			{ lastBackupAt: last ? new Date(last).toISOString() : null }
+		);
+	}
+}
+
 const runtime: Runtime = {
 	async stop() {
 		usage?.stop();
 		await deps.scheduler.stop();
 		await worker.stop();
+		await deps.notifier?.stop();
 		deps.hub.stop();
 		await driver.shutdown?.();
 		await closeDb().catch(() => undefined);
@@ -94,14 +179,30 @@ const runtime: Runtime = {
 globalRef[RUNTIME_KEY] = runtime;
 
 let shuttingDown = false;
-const shutdown = (signal: string) => {
+/**
+ * SIGTERM (systemd stop during a release, v3 H12): readiness fails at once,
+ * the provisioner stops claiming and waits up to PROVISIONER_DRAIN_MS for
+ * running `alchemy deploy`s, then everything stops. SIGINT (local Ctrl-C)
+ * stops immediately; interrupted jobs are requeued either way.
+ */
+const shutdown = (signal: "SIGINT" | "SIGTERM") => {
 	if (shuttingDown) {
 		return;
 	}
 	shuttingDown = true;
-	log.info("shutting down", { signal });
-	runtime
-		.stop()
+	runtimeState.draining = true;
+	log.info("shutting down", {
+		drainMs: signal === "SIGTERM" ? config.provisionerDrainMs : 0,
+		runningJobs: worker.runningJobs,
+		signal,
+	});
+	const drain =
+		signal === "SIGTERM"
+			? worker.drain(config.provisionerDrainMs)
+			: Promise.resolve({ aborted: 0 });
+	drain
+		.catch(() => undefined)
+		.then(() => runtime.stop())
 		.catch(() => undefined)
 		.finally(() => process.exit(0));
 };
@@ -117,5 +218,5 @@ export default {
 	// Uploads up to 2 GiB per request (+ multipart framing).
 	maxRequestBodySize: MAX_UPLOAD_BYTES + 8 * 1024 * 1024,
 	port: config.port,
-	websocket,
+	websocket: { ...websocket, maxPayloadLength: WEBSOCKET_MAX_PAYLOAD_BYTES },
 };

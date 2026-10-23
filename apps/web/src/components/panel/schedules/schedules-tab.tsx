@@ -48,6 +48,7 @@ import {
 	Pencil,
 	Play,
 	Plus,
+	ShieldOff,
 	Trash2,
 	Users,
 } from "lucide-react";
@@ -62,6 +63,8 @@ import { panelKeys } from "@/lib/panel/queries";
 import {
 	mergeSchedule,
 	RUN_STATUS_VARIANT,
+	scheduleCreatorLabel,
+	scheduleDisabledReason,
 	stepSummary,
 } from "@/lib/panel/schedule-steps";
 
@@ -92,6 +95,11 @@ function LastRun({ schedule }: { schedule: ScheduleDto }) {
 					{run.trigger === "manual" ? "Run manually" : "Ran"}{" "}
 					{formatAgo(run.startedAt)}
 				</span>
+				{run.reason === "creator_lost_permission" ? (
+					<span className="text-muted-foreground">
+						· skipped: creator lost permission
+					</span>
+				) : null}
 				{run.log ? (
 					<CollapsibleTrigger
 						render={
@@ -160,6 +168,8 @@ function ScheduleItem({
 	const remove = useCallback(() => onDelete(schedule), [onDelete, schedule]);
 	const running = schedule.lastRun?.status === "running";
 	const summary = describeCron(schedule.cron);
+	const disabledReason = scheduleDisabledReason(schedule);
+	const creator = scheduleCreatorLabel(schedule);
 	const enabled = toggle.isPending
 		? Boolean(toggle.variables)
 		: schedule.enabled;
@@ -175,7 +185,19 @@ function ScheduleItem({
 								<Users /> empty only
 							</Badge>
 						) : null}
+						{disabledReason ? (
+							<Badge variant="destructive">
+								<ShieldOff /> {disabledReason}
+							</Badge>
+						) : null}
 					</p>
+					{disabledReason ? (
+						<p className="text-muted-foreground text-xs">
+							Whoever created this schedule no longer has every permission its
+							steps need, so it was switched off. Review the steps and turn it
+							back on to resume.
+						</p>
+					) : null}
 					<p className="text-muted-foreground text-xs">
 						{summary ?? <code className="font-mono">{schedule.cron}</code>}
 						{summary ? (
@@ -184,6 +206,7 @@ function ScheduleItem({
 							</code>
 						) : null}{" "}
 						· {schedule.timezone.replaceAll("_", " ")}
+						{creator ? ` · ${creator}` : null}
 					</p>
 					<p className="text-muted-foreground text-xs">
 						Next run:{" "}

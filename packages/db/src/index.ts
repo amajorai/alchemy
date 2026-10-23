@@ -1,6 +1,22 @@
-import mongoose from "mongoose";
+import mongoose, { type Model } from "mongoose";
 
 import type { DatabaseConfig } from "./config";
+import {
+	ActivityLog,
+	OBSOLETE_ACTIVITY_LOG_INDEXES,
+} from "./models/activity-log.model";
+import {
+	GameServer,
+	OBSOLETE_GAME_SERVER_INDEXES,
+} from "./models/game-server.model";
+import {
+	InstalledModRecord,
+	OBSOLETE_INSTALLED_MOD_INDEXES,
+} from "./models/installed-mod.model";
+import {
+	OBSOLETE_PROVISION_JOB_INDEXES,
+	ProvisionJob,
+} from "./models/provision-job.model";
 import {
 	OBSOLETE_USAGE_RECORD_INDEXES,
 	UsageRecord,
@@ -14,6 +30,34 @@ export async function createDb(env: DatabaseConfig) {
 	return mongoose.connection.getClient().db();
 }
 
+/**
+ * Indexes a schema replaced, per model (v3 H8: compound keys that were
+ * alphabetised by the formatter, plus the pre-plan usage bucket index).
+ * `syncIndexes` drops them after the replacements are built.
+ */
+export const OBSOLETE_INDEXES: readonly {
+	indexes: readonly string[];
+	// biome-ignore lint/suspicious/noExplicitAny: models of different schemas
+	model: Model<any>;
+}[] = [
+	{ indexes: OBSOLETE_ACTIVITY_LOG_INDEXES, model: ActivityLog },
+	{ indexes: OBSOLETE_GAME_SERVER_INDEXES, model: GameServer },
+	{ indexes: OBSOLETE_INSTALLED_MOD_INDEXES, model: InstalledModRecord },
+	{ indexes: OBSOLETE_PROVISION_JOB_INDEXES, model: ProvisionJob },
+	{ indexes: OBSOLETE_USAGE_RECORD_INDEXES, model: UsageRecord },
+];
+
+/**
+ * TTL indexes on Better Auth collections (v3 H14). The adapter writes these
+ * collections directly, so the indexes are created on the raw collections.
+ */
+const AUTH_TTL_INDEXES = [
+	{ collection: "session", name: "expiresAt_ttl" },
+	{ collection: "verification", name: "expiresAt_ttl" },
+] as const;
+
+const IGNORED_DROP_ERRORS = new Set(["IndexNotFound", "NamespaceNotFound"]);
+
 /** Drop a replaced index; missing collections / indexes are fine. */
 async function dropObsoleteIndex(
 	collection: { dropIndex: (name: string) => Promise<unknown> },
@@ -23,24 +67,37 @@ async function dropObsoleteIndex(
 		await collection.dropIndex(name);
 	} catch (error) {
 		const code = (error as { codeName?: unknown } | null)?.codeName;
-		if (code !== "IndexNotFound" && code !== "NamespaceNotFound") {
+		if (!(typeof code === "string" && IGNORED_DROP_ERRORS.has(code))) {
 			throw error;
 		}
 	}
 }
 
+/** `expireAfterSeconds: 0` on `expiresAt` of a Better Auth collection. */
+async function ensureAuthTtlIndex(collection: string, name: string) {
+	await mongoose.connection
+		.collection(collection)
+		.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, name });
+}
+
 /**
- * Ensure indexes for the game-cloud models exist (idempotent). Indexes a
- * schema replaced are dropped first.
+ * Ensure indexes for the game-cloud models exist (idempotent). New indexes
+ * are built first, then the indexes they replace are dropped, so queries
+ * always have an index to use during a rolling upgrade.
  */
 export async function syncIndexes(): Promise<void> {
-	await Promise.all(
-		OBSOLETE_USAGE_RECORD_INDEXES.map((name) =>
-			dropObsoleteIndex(UsageRecord.collection, name)
-		)
-	);
 	const models = Object.values(mongoose.models);
 	await Promise.all(models.map((m) => m.createIndexes()));
+	await Promise.all(
+		AUTH_TTL_INDEXES.map(({ collection, name }) =>
+			ensureAuthTtlIndex(collection, name)
+		)
+	);
+	await Promise.all(
+		OBSOLETE_INDEXES.flatMap(({ indexes, model }) =>
+			indexes.map((name) => dropObsoleteIndex(model.collection, name))
+		)
+	);
 }
 
 export async function closeDb(): Promise<void> {

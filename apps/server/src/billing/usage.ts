@@ -1,10 +1,20 @@
+import { hostname } from "node:os";
+
 import type { PolarClient } from "@alchemy/auth/lib/payments";
-import { GameServer } from "@alchemy/db/models/game-server.model";
+import {
+	GameServer,
+	type PendingUsageMeter,
+} from "@alchemy/db/models/game-server.model";
+import {
+	acquirePlatformLock,
+	releasePlatformLock,
+} from "@alchemy/db/models/platform-lock.model";
 import {
 	UsageRecord,
 	type UsageRecordFields,
 } from "@alchemy/db/models/usage-record.model";
 import type { ServerStatus } from "@alchemy/shared/api";
+import type { Types } from "mongoose";
 
 import { createLogger, errorMessage } from "../lib/logger";
 
@@ -14,6 +24,15 @@ export const USAGE_TICK_MS = 5 * 60_000;
 export const USAGE_EVENT_NAME = "gameserver.runtime";
 /** Unreported buckets older than this are no longer retried. */
 const REPORT_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+/** Longest gap billed at once (an outage longer than this is capped). */
+export const MAX_METERED_MINUTES = REPORT_WINDOW_MS / MINUTE_MS;
+/** `platform_locks` lease guarding Polar reporting (v3 H11). */
+export const USAGE_LOCK = "usage";
+const USAGE_LOCK_LEASE_MS = 10 * 60_000;
+/** Parallel compare-and-set claims per batch. */
+const CLAIM_CONCURRENCY = 50;
 /** Up to two events per record, so at most 500 events per ingest call. */
 const RECORDS_PER_BATCH = 250;
 /** Outbox retry backoff: 5 min · 2^attempts, capped at 6 h. */
@@ -78,16 +97,51 @@ export class UsageMeter {
 	private readonly polar: PolarClient;
 	private running = false;
 	private migrated = false;
+	readonly instanceId: string;
 
-	/** `since`: when minutes start accruing (tests pin it; `start()` resets it). */
-	constructor(polar: PolarClient, since: number = Date.now()) {
+	/**
+	 * `since`: when minutes of servers seen for the first time start
+	 * accruing (tests pin it; `start()` resets it). Servers already metered
+	 * continue from their persisted `billing.meteredThrough`.
+	 */
+	constructor(
+		polar: PolarClient,
+		since: number = Date.now(),
+		instanceId = `${hostname()}:${process.pid}:${Math.random().toString(36).slice(2, 8)}`
+	) {
 		this.polar = polar;
 		this.lastTick = since;
+		this.instanceId = instanceId;
+	}
+
+	/**
+	 * Settle the restart gap at boot, before any status can change: servers
+	 * already metered are billed up to now at the state they held during
+	 * the outage (persisted), instead of at whatever state the first
+	 * interval tick happens to see. Meters only; reporting to Polar happens
+	 * on the first tick `start()` runs, so a slow Polar never delays boot.
+	 */
+	async settle(now = new Date()): Promise<void> {
+		if (this.running) {
+			return;
+		}
+		this.running = true;
+		try {
+			await this.migrateLegacyRecords();
+			this.lastTick = now.getTime();
+			await this.meter(now, this.lastTick);
+		} finally {
+			this.running = false;
+		}
 	}
 
 	start(): void {
-		this.lastTick = Date.now();
-		this.timer ??= setInterval(() => {
+		if (this.timer) {
+			return;
+		}
+		// Servers seen for the first time accrue from here (or from `settle()`).
+		this.lastTick = Math.max(this.lastTick, Date.now());
+		this.timer = setInterval(() => {
 			this.tick().catch((error) =>
 				log.error("usage tick failed", { error: errorMessage(error) })
 			);
@@ -101,66 +155,124 @@ export class UsageMeter {
 		}
 	}
 
+	/** Last completed tick (v3 H12 readiness); null before the first. */
+	lastTickAt: Date | null = null;
+
+	/** Tick interval (readiness: stale after 3x). */
+	get intervalMs(): number {
+		return USAGE_TICK_MS;
+	}
+
+	/**
+	 * Meter every billed server, then report pending buckets. Minutes are
+	 * derived from each server's persisted `billing.meteredThrough` (v3 H11),
+	 * so a restart gap is billed and two meters never bill a minute twice:
+	 * each advance is a compare-and-set on the previous value, and only a
+	 * meter whose advance succeeded adds the minutes to the buckets.
+	 * Reporting runs under the `platform_locks` "usage" lease.
+	 */
 	async tick(now = new Date()): Promise<number> {
 		if (this.running) {
 			return 0;
 		}
 		this.running = true;
 		try {
-			if (!this.migrated) {
-				await markLegacyRecordsReported();
-				this.migrated = true;
-			}
-			const minutes = Math.max(
-				1,
-				Math.round((now.getTime() - this.lastTick) / 60_000)
-			);
+			await this.migrateLegacyRecords();
+			const since = this.lastTick;
 			this.lastTick = now.getTime();
-			const servers = await GameServer.find({
-				"billing.mode": "usage",
-				status: { $in: [...RUNNING_STATUSES, ...HIBERNATED_STATUSES] },
-			})
-				.select({ _id: 1, planId: 1, status: 1, userId: 1 })
-				.lean()
-				.exec();
-			const periodStart = hourBucket(now);
-			const billed = servers.filter((server) => usageStateFor(server.status));
-			if (billed.length > 0) {
-				await UsageRecord.bulkWrite(
-					billed.map((server) => {
-						const state = usageStateFor(server.status);
-						return {
-							updateOne: {
-								// Keyed by plan too: after a mid-hour plan change the
-								// next tick opens a bucket billed at the new plan.
-								filter: {
-									periodStart,
-									planId: server.planId ?? null,
-									serverId: server._id,
-								},
-								update: {
-									$inc: {
-										minutesHibernated: state === "hibernated" ? minutes : 0,
-										minutesRunning: state === "running" ? minutes : 0,
-									},
-									// Outbox: new minutes are pending until ingested.
-									$set: { status: "pending" },
-									$setOnInsert: {
-										planScopedIds: true,
-										reportedMinutesHibernated: 0,
-										reportedMinutesRunning: 0,
-										userId: server.userId,
-									},
-								},
-								upsert: true,
-							},
-						};
-					})
-				);
-			}
-			return await this.report(now);
+			await this.meter(now, since);
+			const sent = await this.reportUnderLease(now);
+			this.lastTickAt = new Date();
+			return sent;
 		} finally {
 			this.running = false;
+		}
+	}
+
+	private async migrateLegacyRecords(): Promise<void> {
+		if (!this.migrated) {
+			await markLegacyRecordsReported();
+			this.migrated = true;
+		}
+	}
+
+	private async meter(now: Date, lastTick: number): Promise<void> {
+		// Advances an earlier tick claimed but did not finish adding.
+		await replayPendingMeters();
+		// Servers that left a billed state start fresh when they come back.
+		await GameServer.updateMany(
+			{
+				"billing.meteredThrough": { $ne: null },
+				"billing.mode": "usage",
+				"billing.pendingMeter": null,
+				status: { $nin: [...RUNNING_STATUSES, ...HIBERNATED_STATUSES] },
+			},
+			{ $set: { "billing.meteredThrough": null } }
+		).exec();
+		const servers = await GameServer.find({
+			"billing.mode": "usage",
+			status: { $in: [...RUNNING_STATUSES, ...HIBERNATED_STATUSES] },
+		})
+			.select({
+				_id: 1,
+				"billing.meteredThrough": 1,
+				planId: 1,
+				status: 1,
+				userId: 1,
+			})
+			.lean()
+			.exec();
+		const claims: MeterClaim[] = [];
+		for (const server of servers) {
+			const state = usageStateFor(server.status);
+			const stored = server.billing?.meteredThrough ?? null;
+			// First sight: the server became billed after the previous tick (at
+			// least one minute, as before v3).
+			const from = stored
+				? new Date(stored)
+				: new Date(Math.min(lastTick, now.getTime() - MINUTE_MS));
+			const advance = meterAdvance(from, now);
+			if (!(state && advance)) {
+				continue;
+			}
+			claims.push({
+				advance,
+				pending: {
+					from: advance.from,
+					id: `${server._id.toString()}:${advance.to.getTime()}`,
+					minutes: advance.minutes,
+					planId: server.planId ?? null,
+					state,
+					userId: server.userId,
+				},
+				serverId: server._id,
+				stored,
+			});
+		}
+		const won = await claimAdvances(claims);
+		await applyMeters(
+			won.map((claim) => ({ pending: claim.pending, serverId: claim.serverId }))
+		);
+	}
+
+	/** `report()` under the platform-wide usage lease; 0 while another instance holds it. */
+	private async reportUnderLease(now: Date): Promise<number> {
+		if (
+			!(await acquirePlatformLock(
+				USAGE_LOCK,
+				this.instanceId,
+				USAGE_LOCK_LEASE_MS,
+				now
+			))
+		) {
+			return 0;
+		}
+		try {
+			return await this.report(now);
+		} finally {
+			await releasePlatformLock(USAGE_LOCK, this.instanceId).catch(
+				() => undefined
+			);
 		}
 	}
 
@@ -244,6 +356,213 @@ export class UsageMeter {
 }
 
 type UsageRecordLean = UsageRecordFields & { _id: unknown };
+
+export interface MeterAdvance {
+	from: Date;
+	minutes: number;
+	/** New `meteredThrough` (the sub-minute remainder carries over). */
+	to: Date;
+}
+
+/**
+ * Whole minutes between `from` and `now` (capped at MAX_METERED_MINUTES;
+ * a longer gap skips ahead to `now`). Null when less than a minute passed.
+ */
+export function meterAdvance(from: Date, now: Date): MeterAdvance | null {
+	const elapsed = Math.floor((now.getTime() - from.getTime()) / MINUTE_MS);
+	if (elapsed < 1) {
+		return null;
+	}
+	if (elapsed > MAX_METERED_MINUTES) {
+		return {
+			from: new Date(now.getTime() - MAX_METERED_MINUTES * MINUTE_MS),
+			minutes: MAX_METERED_MINUTES,
+			to: now,
+		};
+	}
+	return {
+		from,
+		minutes: elapsed,
+		to: new Date(from.getTime() + elapsed * MINUTE_MS),
+	};
+}
+
+/** Split `minutes` starting at `from` across UTC hour buckets. */
+export function hourSlices(
+	from: Date,
+	minutes: number
+): { minutes: number; periodStart: Date }[] {
+	const slices: { minutes: number; periodStart: Date }[] = [];
+	let cursor = from.getTime();
+	let left = minutes;
+	while (left > 0) {
+		const periodStart = hourBucket(new Date(cursor));
+		const untilNextHour = Math.ceil(
+			(periodStart.getTime() + HOUR_MS - cursor) / MINUTE_MS
+		);
+		const take = Math.min(left, Math.max(1, untilNextHour));
+		slices.push({ minutes: take, periodStart });
+		cursor += take * MINUTE_MS;
+		left -= take;
+	}
+	return slices;
+}
+
+interface MeterClaim {
+	advance: MeterAdvance;
+	/** Journal entry written with the advance. */
+	pending: PendingUsageMeter;
+	serverId: Types.ObjectId;
+	/** `meteredThrough` as read (null: never metered). */
+	stored: Date | null;
+}
+
+interface PendingApply {
+	pending: PendingUsageMeter;
+	serverId: Types.ObjectId;
+}
+
+/**
+ * Phase one of metering: advance each server's `meteredThrough` with a
+ * compare-and-set on the value that was read, journaling the advance's
+ * minutes as `billing.pendingMeter` in the same write. Only claims whose
+ * advance matched are billed, so a concurrent meter that read the same
+ * value bills nothing for that server; a server with an unfinished journal
+ * entry is not advanced until it is replayed.
+ */
+async function claimAdvances(claims: MeterClaim[]): Promise<MeterClaim[]> {
+	const won: MeterClaim[] = [];
+	for (let i = 0; i < claims.length; i += CLAIM_CONCURRENCY) {
+		const batch = claims.slice(i, i + CLAIM_CONCURRENCY);
+		const results = await Promise.all(
+			batch.map((claim) =>
+				GameServer.updateOne(
+					{
+						_id: claim.serverId,
+						"billing.meteredThrough": claim.stored,
+						"billing.pendingMeter": null,
+					},
+					{
+						$set: {
+							"billing.meteredThrough": claim.advance.to,
+							"billing.pendingMeter": claim.pending,
+						},
+					}
+				).exec()
+			)
+		);
+		for (const [index, result] of results.entries()) {
+			const claim = batch[index];
+			if (claim && result.modifiedCount === 1) {
+				won.push(claim);
+			}
+		}
+	}
+	return won;
+}
+
+const DUPLICATE_KEY = 11_000;
+/** Applied meter ids kept per bucket (a bucket sees ~12 advances an hour). */
+const APPLIED_METERS_KEPT = 50;
+
+/** Bucket increments of one journaled advance, skipped where already applied. */
+function bucketOps({ pending, serverId }: PendingApply) {
+	return hourSlices(new Date(pending.from), pending.minutes).map((slice) => ({
+		updateOne: {
+			// Keyed by plan too: after a mid-hour plan change the next tick
+			// opens a bucket billed at the new plan.
+			filter: {
+				appliedMeters: { $ne: pending.id },
+				periodStart: slice.periodStart,
+				planId: pending.planId,
+				serverId,
+			},
+			update: {
+				$inc: {
+					minutesHibernated: pending.state === "hibernated" ? slice.minutes : 0,
+					minutesRunning: pending.state === "running" ? slice.minutes : 0,
+				},
+				$push: {
+					appliedMeters: { $each: [pending.id], $slice: -APPLIED_METERS_KEPT },
+				},
+				// Outbox: new minutes are pending until ingested.
+				$set: { status: "pending" },
+				$setOnInsert: {
+					planScopedIds: true,
+					reportedMinutesHibernated: 0,
+					reportedMinutesRunning: 0,
+					userId: pending.userId,
+				},
+			},
+			upsert: true,
+		},
+	}));
+}
+
+/**
+ * Only duplicate-key errors: the bucket exists and its filter missed because
+ * the advance was already applied there (its upsert then collides).
+ */
+function onlyAlreadyApplied(error: unknown): boolean {
+	const writeErrors = (error as { writeErrors?: unknown } | null)?.writeErrors;
+	const list = Array.isArray(writeErrors) ? writeErrors : [writeErrors];
+	return (
+		writeErrors !== undefined &&
+		list.length > 0 &&
+		list.every(
+			(entry) => (entry as { code?: unknown } | null)?.code === DUPLICATE_KEY
+		)
+	);
+}
+
+/**
+ * Phase two: add the journaled minutes to the buckets (idempotent per
+ * advance id), then clear each server's journal entry. A failure leaves
+ * the entries for `replayPendingMeters` on the next tick.
+ */
+async function applyMeters(applies: PendingApply[]): Promise<void> {
+	if (applies.length === 0) {
+		return;
+	}
+	const ops = applies.flatMap(bucketOps);
+	try {
+		await UsageRecord.bulkWrite(ops, { ordered: false });
+	} catch (error) {
+		if (!onlyAlreadyApplied(error)) {
+			throw error;
+		}
+	}
+	await GameServer.bulkWrite(
+		applies.map(({ pending, serverId }) => ({
+			updateOne: {
+				filter: { _id: serverId, "billing.pendingMeter.id": pending.id },
+				update: { $set: { "billing.pendingMeter": null } },
+			},
+		})),
+		{ ordered: false }
+	);
+}
+
+/** Finish advances whose bucket write never completed (crash, Mongo error). */
+async function replayPendingMeters(): Promise<void> {
+	const servers = await GameServer.find({
+		"billing.pendingMeter": { $ne: null },
+	})
+		.select({ _id: 1, "billing.pendingMeter": 1 })
+		.lean()
+		.exec();
+	const applies = servers.flatMap((server) =>
+		server.billing?.pendingMeter
+			? [{ pending: server.billing.pendingMeter, serverId: server._id }]
+			: []
+	);
+	if (applies.length > 0) {
+		log.warn("replaying unfinished usage meter advances", {
+			count: applies.length,
+		});
+		await applyMeters(applies);
+	}
+}
 
 /** Totals of the segment being ingested (frozen, or the current ones). */
 function sentTotals(record: UsageRecordLean): {

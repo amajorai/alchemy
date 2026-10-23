@@ -293,15 +293,18 @@ const gameServerProgram = Effect.gen(function* () {
 	let server: Server | undefined;
 	let agent: Service | undefined;
 	if (running) {
+		// Host hardening knobs (v3 H2/H4) from the stack env contract.
+		const hostOptions = {
+			allowSmtp: env.GS_ALLOW_SMTP === "1",
+			authorizedKeys,
+			image: game.image,
+			usernsRemap: env.GS_USERNS_REMAP === "1",
+		};
 		const userData = floatingIp
 			? mapOutput(floatingIp.ip as unknown as Output<string>, (ip) =>
-					gameServerUserData({
-						authorizedKeys,
-						floatingIpv4: ip,
-						image: game.image,
-					})
+					gameServerUserData({ ...hostOptions, floatingIpv4: ip })
 				)
-			: gameServerUserData({ authorizedKeys, image: game.image });
+			: gameServerUserData(hostOptions);
 
 		// No `volumes` here: a userData/serverType change replaces the Server
 		// create-first, and Hetzner refuses to attach a Volume that is still
@@ -352,6 +355,8 @@ const gameServerProgram = Effect.gen(function* () {
 		});
 	}
 
+	// The agent bundle is only built (or taken from the bundle cache) while
+	// running: a hibernate deploy (GS_RUNNING=false) has no agent unit.
 	if (server) {
 		const bundleDir = yield* buildAgentBundle;
 		agent = yield* AgentService.pipe(
@@ -362,6 +367,9 @@ const gameServerProgram = Effect.gen(function* () {
 					AGENT_CONTROL_PLANE_URL: env.GS_CONTROL_PLANE_URL,
 					AGENT_DATA_DIR: `${AGENT_VOLUME_MOUNT_PATH}/data`,
 					AGENT_LOG_LEVEL: "info",
+					// v3 H5: refuse digest-less images and never fall back to a
+					// cached mutable tag. Every catalog image is digest-pinned.
+					AGENT_REQUIRE_IMAGE_DIGEST: "true",
 					AGENT_RUNTIME: "docker",
 					AGENT_SERVER_ID: env.GS_SERVER_ID,
 					AGENT_STATE_DIR: "/var/lib/alchemy-agent",

@@ -6,6 +6,8 @@ import {
 } from "@alchemy/shared/protocol";
 import type { ArchiveKind } from "./archive";
 import { AgentError } from "./errors";
+import { dropsTo, spawnIdentity } from "./owned";
+import type { Owner } from "./owner";
 import { readLines } from "./util";
 
 /**
@@ -218,14 +220,62 @@ function entryUncompressedSize(
 	return size;
 }
 
-/** Sum the central directory of a zip file (pure TS, streaming reads). */
-export async function scanZip(
+const OWNER_READ = 0o400;
+const GROUP_READ = 0o040;
+const OTHER_READ = 0o004;
+
+/**
+ * Whether `owner` may read a file with these attributes (mode bits only).
+ * Checked on the opened descriptor, so a path swapped after the open cannot
+ * change the answer (v3 H3).
+ */
+export function ownerMayRead(
+	st: { gid: number; mode: number; uid: number },
+	owner: Owner
+): boolean {
+	let bit = OTHER_READ;
+	if (st.uid === owner.uid) {
+		bit = OWNER_READ;
+	} else if (st.gid === owner.gid) {
+		bit = GROUP_READ;
+	}
+	// biome-ignore lint/suspicious/noBitwiseOperators: file mode bits
+	return (st.mode & bit) !== 0;
+}
+
+/** Open a zip for scanning; refuses files `owner` could not read itself. */
+async function openZip(
 	path: string,
-	limits: ArchiveLimits
-): Promise<ArchiveTotals> {
+	owner: Owner | null
+): Promise<{ fileSize: number; handle: FileHandle }> {
 	const handle = await open(path, "r");
 	try {
-		const { size: fileSize } = await handle.stat();
+		const st = await handle.stat();
+		if (!st.isFile()) {
+			throw notZip("not a regular file");
+		}
+		if (dropsTo(owner) && !ownerMayRead(st, owner)) {
+			throw new AgentError("invalid_path", "Permission denied");
+		}
+		return { fileSize: st.size, handle };
+	} catch (error) {
+		await handle.close();
+		throw error;
+	}
+}
+
+/**
+ * Sum the central directory of a zip file (pure TS, streaming reads). The
+ * agent opens the file itself; when it would read on behalf of `owner`
+ * (agent is root), the opened file must be one the owner can read.
+ */
+export async function scanZip(
+	path: string,
+	limits: ArchiveLimits,
+	owner: Owner | null = null
+): Promise<ArchiveTotals> {
+	const { fileSize, handle } = await openZip(path, owner);
+	try {
 		const directory = await findCentralDirectory(handle, fileSize);
 		// The claimed count alone can reject a bomb before reading anything.
 		checkLimits({ entries: directory.entries, uncompressedBytes: 0 }, limits);
@@ -302,12 +352,17 @@ export function parseTarListingSize(line: string): number {
 	return DIGITS.test(size) ? Number(size) : 0;
 }
 
-/** Stream `tar -tvf` and sum the sizes, stopping at the first exceeded limit. */
+/**
+ * Stream `tar -tvf` (as `owner` when the agent is root) and sum the sizes,
+ * stopping at the first exceeded limit.
+ */
 export async function scanTar(
 	path: string,
-	limits: ArchiveLimits
+	limits: ArchiveLimits,
+	owner: Owner | null = null
 ): Promise<ArchiveTotals> {
 	const proc = Bun.spawn(["tar", "-tvf", path], {
+		...spawnIdentity(owner),
 		env: { LC_ALL: "C", PATH: process.env.PATH ?? "/usr/bin:/bin" },
 		stderr: "pipe",
 		stdin: "ignore",
@@ -374,9 +429,10 @@ export async function extractLimits(
 export async function assertArchiveFits(
 	path: string,
 	kind: ArchiveKind,
-	limits: ArchiveLimits
+	limits: ArchiveLimits,
+	owner: Owner | null = null
 ): Promise<ArchiveTotals> {
 	return kind === "zip"
-		? await scanZip(path, limits)
-		: await scanTar(path, limits);
+		? await scanZip(path, limits, owner)
+		: await scanTar(path, limits, owner);
 }

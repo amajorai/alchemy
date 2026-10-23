@@ -21,10 +21,10 @@ import {
 	type WakerAssignment,
 } from "@alchemy/shared/waker";
 import { wakerNodeToken } from "@alchemy/shared/waker-token";
-import { type Context, Hono } from "hono";
-import { getConnInfo } from "hono/bun";
+import { Hono } from "hono";
 import { z } from "zod";
 import type { BillingService } from "../billing/service";
+import { clientIp } from "../lib/client-ip";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import { logActivity } from "../services/activity";
@@ -73,18 +73,6 @@ export function wakerTokenMatches(
 	// Compare equal-length buffers even on a length mismatch (no early exit).
 	const same = a.length === b.length;
 	return timingSafeEqual(same ? a : b, b) && same;
-}
-
-function remoteIp(c: Context): string {
-	const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-	if (forwarded) {
-		return forwarded.slice(0, 64);
-	}
-	try {
-		return getConnInfo(c).remote.address ?? "";
-	} catch {
-		return "";
-	}
 }
 
 /** Max players shown by the waker: the server's variables, else the catalog default. */
@@ -316,9 +304,25 @@ export function createWakerRoutes(deps: AppDeps) {
 				400
 			);
 		}
+		const ip = clientIp(c);
+		const blocked = ip ? deps.limits.authFailures.peek(ip) : 0;
+		if (blocked > 0) {
+			c.header("Retry-After", String(blocked));
+			return c.json(
+				errorBody(
+					"rate_limited",
+					`Too many failed attempts, retry in ${blocked}s`
+				),
+				429
+			);
+		}
 		const { location, serverId } = identity.data;
 		const expected = wakerNodeToken(config.wakerToken, location, serverId);
 		if (!wakerTokenMatches(token, expected)) {
+			// v3 H10: failed authentications are limited per client IP.
+			if (ip) {
+				deps.limits.authFailures.take(ip);
+			}
 			return c.json(errorBody("unauthorized", "Invalid waker token"), 401);
 		}
 		c.set("waker", identity.data);
@@ -328,7 +332,7 @@ export function createWakerRoutes(deps: AppDeps) {
 				$set: {
 					hetznerServerId: serverId,
 					lastSeenAt: new Date(),
-					remoteIp: remoteIp(c),
+					remoteIp: ip.slice(0, 64),
 					version: identity.data.version,
 				},
 			},

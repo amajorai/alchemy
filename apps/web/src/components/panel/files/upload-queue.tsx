@@ -99,6 +99,22 @@ export function UploadQueue({
 }) {
 	const [collapsed, setCollapsed] = useState(false);
 	const toggle = useCallback(() => setCollapsed((c) => !c), []);
+	// Publish the queue's height so toasts can sit above it on narrow screens
+	// (see --toast-offset-bottom in index.css).
+	const measureRef = useCallback((node: HTMLElement | null) => {
+		if (!node) {
+			return;
+		}
+		const root = document.documentElement;
+		const observer = new ResizeObserver(() => {
+			root.style.setProperty("--upload-queue-height", `${node.offsetHeight}px`);
+		});
+		observer.observe(node);
+		return () => {
+			observer.disconnect();
+			root.style.removeProperty("--upload-queue-height");
+		};
+	}, []);
 	if (items.length === 0) {
 		return null;
 	}
@@ -121,7 +137,9 @@ export function UploadQueue({
 	return (
 		<section
 			aria-label="Uploads"
-			className="fixed right-4 bottom-4 left-4 z-40 overflow-hidden rounded-xl border bg-popover shadow-2xl shadow-black/50 sm:left-auto sm:w-96"
+			className="fixed right-4 bottom-4 left-4 z-40 overflow-hidden rounded-xl border bg-popover shadow-2xl shadow-black/50 sm:right-auto sm:w-96"
+			data-upload-queue=""
+			ref={measureRef}
 		>
 			<header className="flex items-center gap-2 border-b px-3 py-2">
 				<span className="flex-1 font-medium text-xs">{title}</span>

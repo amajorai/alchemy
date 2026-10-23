@@ -37,10 +37,34 @@ const POWER_STATES: readonly PowerState[] = [
 	"crashed",
 ];
 
+/** A metered interval not yet confirmed in the usage buckets (v3 H11). */
+export interface PendingUsageMeter {
+	from: Date;
+	/** `${serverId}:${to}`; recorded on each bucket it was applied to. */
+	id: string;
+	minutes: number;
+	planId: string | null;
+	state: "running" | "hibernated";
+	userId: string;
+}
+
 export interface GameServerBilling {
 	checkoutId: string | null;
 	currentPeriodEnd: Date | null;
+	/**
+	 * Usage billing (v3 H11): minutes up to here have been metered into
+	 * usage buckets. Advanced atomically (compare-and-set) by the meter, so
+	 * concurrent meters never bill a minute twice; null while not billed.
+	 */
+	meteredThrough: Date | null;
 	mode: ServerBillingMode;
+	/**
+	 * Usage billing (v3 H11): the minutes of the latest `meteredThrough`
+	 * advance, written in the same compare-and-set and cleared once they are
+	 * in the usage buckets. A meter that dies in between leaves it set; the
+	 * next tick replays it (idempotently), so minutes are never lost.
+	 */
+	pendingMeter?: PendingUsageMeter | null;
 	polarCustomerId: string | null;
 	subscriptionId: string | null;
 }
@@ -57,6 +81,13 @@ export interface GameServerHetzner {
 
 export interface GameServerFields {
 	agentConnected: boolean;
+	/**
+	 * VM primary IPv4 reported by the agent's hello (Hetzner metadata). Used
+	 * with `agentRemoteIp` for AGENT_IP_BINDING (v3 H10).
+	 */
+	agentPublicIpv4: string | null;
+	/** Remote address of the last accepted agent tunnel (v3 H10). */
+	agentRemoteIp: string | null;
 	/** sha256 (hex) of the agent token currently accepted by the tunnel. */
 	agentTokenHash: string | null;
 	/**
@@ -72,6 +103,12 @@ export interface GameServerFields {
 	 */
 	autoWake: { enabled: boolean };
 	billing: GameServerBilling;
+	/**
+	 * The stored config changed while the game was running (e.g. the v3 H1
+	 * RCON password migration); the next tunnel `ready` pushes `config.apply`
+	 * with a restart, then clears the flag.
+	 */
+	configApplyPending: boolean;
 	createdAt: Date;
 	deletedAt: Date | null;
 	desiredState: DesiredState;
@@ -107,6 +144,8 @@ export interface GameServerFields {
 const gameServerSchema = new Schema<GameServerFields>(
 	{
 		agentConnected: { default: false, type: Boolean },
+		agentPublicIpv4: { default: null, type: String },
+		agentRemoteIp: { default: null, type: String },
 		agentTokenHash: { default: null, type: String },
 		agentTokenHashNext: { default: null, type: String },
 		autoHibernate: {
@@ -119,10 +158,13 @@ const gameServerSchema = new Schema<GameServerFields>(
 		billing: {
 			checkoutId: { default: null, type: String },
 			currentPeriodEnd: { default: null, type: Date },
+			meteredThrough: { default: null, type: Date },
 			mode: { default: "free", enum: BILLING_MODES, type: String },
+			pendingMeter: { default: null, type: Schema.Types.Mixed },
 			polarCustomerId: { default: null, type: String },
 			subscriptionId: { default: null, type: String },
 		},
+		configApplyPending: { default: false, type: Boolean },
 		deletedAt: { default: null, type: Date },
 		desiredState: { default: "running", enum: DESIRED_STATES, type: String },
 		gameId: { required: true, type: String },
@@ -165,10 +207,18 @@ const gameServerSchema = new Schema<GameServerFields>(
 	{ collection: "game_server", timestamps: true }
 );
 
-gameServerSchema.index({ createdAt: -1, userId: 1 });
+// Key order matters (equality first, then sort): biome's useSortedKeys is
+// off for this directory (v3 H8).
+/** Owned servers, newest first (dashboard). */
+gameServerSchema.index({ userId: 1, createdAt: -1 });
+/** Waker assignments: a location's hibernated servers routed to a waker. */
+gameServerSchema.index({ location: 1, status: 1, wakerServerId: 1 });
 gameServerSchema.index({ status: 1 });
 gameServerSchema.index({ ipv4: 1, location: 1 });
 gameServerSchema.index({ "billing.subscriptionId": 1 }, { sparse: true });
+
+/** Pre-v3 index with alphabetised keys; dropped by `syncIndexes`. */
+export const OBSOLETE_GAME_SERVER_INDEXES = ["createdAt_-1_userId_1"];
 
 export type GameServerDoc = HydratedDocument<GameServerFields>;
 

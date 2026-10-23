@@ -94,6 +94,12 @@ const PASSTHROUGH_ENV = [
 	"GS_DNS_ZONE_ID",
 	"GS_RETAIN_VOLUME",
 	"GS_VOLUME_GB",
+	// Platform-wide defaults of contract knobs (v3 H2/H4); a value in the
+	// stack env passed by the provisioner wins.
+	"GS_ALLOW_SMTP",
+	"GS_USERNS_REMAP",
+	// Shared agent bundle cache (v3 F4, see bun-bundle.ts).
+	"ALCHEMY_BUNDLE_CACHE",
 ] as const;
 
 /**

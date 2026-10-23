@@ -6,6 +6,8 @@ import type {
 } from "@alchemy/shared/api";
 import type { Permission } from "@alchemy/shared/permissions";
 
+import type { CatalogBody } from "./catalog";
+import { type JobRow, latestJob } from "./jobs";
 import { getSettings } from "./settings";
 
 export class ApiRequestError extends Error {
@@ -100,14 +102,24 @@ export async function listServers(): Promise<GameServerDto[]> {
 }
 
 /**
- * Locations with a live waker VM, from the public `GET /api/catalog`
- * (`CatalogResponse.wakerLocations`). Empty when the platform has no wakers.
+ * The public `GET /api/catalog`: billing mode, games (with their
+ * `recommendedPlan`), plans and the locations with a live waker VM
+ * (`wakerLocations`, empty when the platform has no wakers).
  */
-export async function fetchWakerLocations(): Promise<string[]> {
-	const catalog = await apiFetch<{ wakerLocations?: string[] } | null>(
-		"/api/catalog"
+export async function fetchCatalog(): Promise<CatalogBody> {
+	const catalog = await apiFetch<CatalogBody | null>("/api/catalog");
+	return { ...catalog, wakerLocations: catalog?.wakerLocations ?? [] };
+}
+
+/**
+ * Newest provisioning job of a server (v3 H7/H8): a member-safe summary,
+ * never the raw log. Null when the server has no jobs.
+ */
+export async function fetchLatestJob(id: string): Promise<JobRow | null> {
+	const body = await apiFetch<unknown>(
+		`/api/servers/${encodeURIComponent(id)}/jobs`
 	);
-	return catalog?.wakerLocations ?? [];
+	return latestJob(body);
 }
 
 export function powerServer(id: string, action: PowerAction) {

@@ -28,8 +28,12 @@ dependency and `bun x` would download whatever version npm serves.
 | `src/platform-supervisor.ts` | `Hetzner.Service` on the control VM: git checkout, `bun install`, Caddy, runs + restarts the API. |
 | `src/agent-bundle.ts`, `src/agent-entry.ts` | Builds the agent (`runAgent(loadAgentConfigFromEnv())`) into one Bun file at plan time. |
 | `src/waker-bundle.ts`, `src/waker-entry.ts` | Same for the waker daemon (`runWaker(loadWakerConfigFromEnv())`, `apps/waker`). |
-| `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles. |
-| `src/cloud-init.ts` | First-boot scripts (Docker, Bun, Floating IP, Caddy, …). |
+| `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles (defines, `ALCHEMY_BUNDLE_CACHE`). |
+| `src/bundle-hash.ts` | Content hash of a bundle's sources; `agentBuildId()` (side-effect free). |
+| `src/cloud-init.ts` | First-boot scripts (Docker, Bun, egress policy, Floating IP, Caddy, …). |
+| `src/platform-paths.ts` | Layout of the control VM's state Volume (releases, `current`, shared state). |
+| `src/platform-backup.ts` | Control-plane backup config, systemd timers, `platform_meta` record. |
+| `src/migrate-state.ts` | Local → Postgres state copy (run by `scripts/migrate-state.ts`). |
 | `src/dns.ts` | Looks up an existing Hetzner DNS zone (apex) for a (sub)domain. |
 | `src/state.ts` | State store selection (local or Postgres). |
 | `../../apps/agent/src/service.ts` | The agent's `Hetzner.Service` class (launcher). |
@@ -90,10 +94,10 @@ Only when `GS_RUNNING=true`:
 - `Server "Vm"` — `plan.hetznerServerType`, `ubuntu-24.04`, `GS_LOCATION`,
   labels `alchemy-game-cloud/{server-id,game,plan,slug}`, the Firewall, the SSH
   keys, the Volume, and cloud-init (`src/cloud-init.ts`): sshd hardening,
-  `curl tar zip unzip jq`, Docker (get.docker.com, falls back to `docker.io`;
-  json-file log rotation, `live-restore`), Bun, UDP buffer sysctls, the
-  Floating IP on the primary interface (netplan), and a detached
-  `systemd-run` pre-pull of the game image. Changing user data replaces the VM
+  `curl tar zip unzip jq`, Docker (see "Host hardening"), the container
+  egress policy, Bun (pinned zip), UDP buffer sysctls, the Floating IP on the
+  primary interface (netplan), and a detached `systemd-run` pre-pull of the
+  game image (pinned by digest). Changing user data replaces the VM
   (harmless — data lives on the Volume).
 - `Agent` Service (`apps/agent/src/service.ts`) — systemd unit `agent-…` with
   env `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
@@ -239,6 +243,51 @@ unit env file as a plain string (Alchemy's Service env file does not unwrap
 
 Logs: `ssh root@<ip> journalctl -u <unitName> -f`.
 
+### Host hardening (v3 H2 / H4 / H5)
+
+Nothing on a VM is installed by piping the network into a shell:
+
+- **Docker** comes from `download.docker.com`'s apt repository; its signing
+  key is installed only when it is exactly the pinned primary key
+  (`APT_KEY_FINGERPRINTS.docker`), otherwise Ubuntu's `docker.io` is used.
+  `/etc/docker/daemon.json` is written before the engine starts:
+  `no-new-privileges`, `icc: false`, json-file rotation, `live-restore`, and
+  `userns-remap: default` only with `GS_USERNS_REMAP=1` (phase 2, off).
+- **Bun** (`BUN_VERSION`) comes from the release zip, checked against the
+  pinned `BUN_SHA256`, by `/usr/local/sbin/alchemy-install-bun` (also the
+  launchers' fallback when Bun is missing). Caddy (control VM) uses its apt
+  repository with a pinned key.
+- **Images** are pinned by digest in the catalog (`image: repo@sha256:…`);
+  `scripts/resolve-image-digests.ts` and the weekly
+  `.github/workflows/image-digests.yml` job bump them through a PR.
+- **Egress** (`alchemy-egress.service`, re-applied every 5 min by its
+  timer): for traffic entering from `docker0` and the `alchemy` network's
+  bridge (`alchemy0`, created with inter-container traffic off if the agent
+  has not created it yet) the DOCKER-USER chain drops 169.254.0.0/16 (the
+  metadata service), SMTP (25/465/587) unless `GS_ALLOW_SMTP=1`, and new
+  connections above 200/s (burst 1000) per container; INPUT only accepts
+  replies to connections the host opened, so containers cannot reach the
+  host's addresses (bridge gateway, public IPv4/IPv6, Floating IP, sshd).
+  Drops are logged with the prefix `alchemy-egress drop:`.
+
+`GS_ALLOW_SMTP` and `GS_USERNS_REMAP` come from the stack env contract; the
+provisioner also forwards platform-wide defaults of both from its own env
+(a value in the server's stack env wins).
+
+### Agent bundle cache and build id (v3 F4)
+
+`buildAgentBundle` defines `process.env.AGENT_BUILD_ID` in the bundle as
+`agentBuildId()`: a 16-hex content hash of the agent's sources
+(`AGENT_BUNDLE_SOURCES`: the agent, the shared contract, the entry, the
+lockfile) and the Bun version — not the git SHA, so an unrelated commit does
+not restart every agent or mark it outdated. The API can compute the current
+id without building (`@alchemy/infra/bundle-hash`). With
+`ALCHEMY_BUNDLE_CACHE` set (the Platform sets
+`/mnt/platform/shared/bundle-cache`), identical inputs are bundled once and
+shared by every provisioner job: a miss builds into a temp directory inside
+the cache and renames it into place atomically. Hibernate deploys
+(`GS_RUNNING=false`) never bundle.
+
 ### State
 
 `src/state.ts`: `Alchemy.localState()` by default — files under
@@ -290,15 +339,58 @@ cloud-init installs git, build tools, Bun and Caddy), `Website.Nextjs "Web"`
 `NEXT_PUBLIC_SERVER_URL=https://api.<domain>`), `PlatformSupervisor` Service,
 and `A` records `app`/`api` when `PLATFORM_DNS_ZONE` is set.
 
-The supervisor (Node unit) on every (re)start: writes `/etc/caddy/Caddyfile`
-(`app.<domain>` → :3000, `api.<domain>` → :3001, automatic HTTPS) and reloads
-Caddy; clones/fetches `PLATFORM_REPO_URL@PLATFORM_REPO_REF` into
-`/mnt/platform/repo` (on the Volume — so `.alchemy/` game-server state and
-`.alchemy-local/` survive VM replacement; untracked files are never cleaned);
-`bun install`; then runs the API (`bun run src/index.ts` in `apps/server`,
-override with `PLATFORM_API_COMMAND`/`PLATFORM_API_DIR`) and restarts it with
-backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
-(default `GITHUB_SHA`, else the deploy time) makes every deploy pull.
+The supervisor (Node unit) on every (re)start:
+
+1. writes a runtime drop-in with `TimeoutStopSec = PROVISIONER_DRAIN_MS/1000 + 60`
+   (default 1260 s) and `KillMode=mixed`: a stop SIGTERMs only the
+   supervisor, which forwards it to the API and waits while the API drains
+   its provisioner jobs (`alchemy deploy` is never killed mid-apply); the
+   API is SIGKILLed 15 s before the timeout;
+2. writes `/etc/caddy/Caddyfile` (`app.<domain>` → :3000, `api.<domain>` →
+   :3001, automatic HTTPS) and reloads Caddy;
+3. fetches `PLATFORM_REPO_URL@PLATFORM_REPO_REF` into `/mnt/platform/repo`,
+   exports that commit to `/mnt/platform/releases/<sha>` (`git archive`),
+   links `.alchemy` and `.alchemy-local` to `/mnt/platform/shared/`, runs
+   `bun install`, then atomically points `/mnt/platform/current` at it and
+   keeps the newest 3 releases. State a pre-v3 supervisor kept in
+   `/mnt/platform/repo/.alchemy*` is moved to `shared/` once;
+4. installs (or removes) the backup timers (below);
+5. runs the API (`bun run src/index.ts` in `apps/server`, override with
+   `PLATFORM_API_COMMAND`/`PLATFORM_API_DIR`) from the release directory
+   (`ALCHEMY_REPO_ROOT=<release>`, so a draining API keeps its own code) and
+   restarts it with backoff.
+
+The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
+(default `GITHUB_SHA`, else the deploy time) makes every deploy pull. A
+redeploy's `systemctl restart` waits for the drain, so a deploy can take up
+to the drain window. Plan time warns when `PROVISIONER_HCLOUD_TOKEN` is
+missing or equal to `HCLOUD_TOKEN` (customer VMs must live in their own
+Hetzner project), and when state is local without backups.
+
+#### Control-plane backups (v3 H13)
+
+With `PLATFORM_BACKUP_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`,
+`_SECRET_ACCESS_KEY` (optional `_REGION`, `_PREFIX`) and
+`PLATFORM_BACKUP_PASSWORD` (restic password, ≥ 16 chars — keep a copy
+offline) the supervisor installs restic (and mongodb-database-tools from
+MongoDB's apt repo, key pinned), writes `/etc/alchemy/platform-backup.env`
+(0600) and enables:
+
+| Timer | When | What |
+| --- | --- | --- |
+| `alchemy-backup-state.timer` | hourly | `restic backup shared/.alchemy shared/.alchemy-local` |
+| `alchemy-backup-mongo.timer` | 03:17 daily | `mongodump --archive --gzip \| restic backup --stdin` (not with `MONGO_HAS_PITR=1`) |
+
+Both keep 7 daily + 4 weekly snapshots and, on success, set
+`platform_meta {_id: "backups"}.lastBackupAt.{state,mongo}` in Mongo (read by
+`/health/ready`). Run one by hand with `systemctl start
+alchemy-backup-state.service`; verify restores quarterly with
+`bun scripts/platform-restore-drill.ts` (restores the newest state snapshot
+into a temp dir, `mongorestore --dryRun` or `--mongo-target-uri <scratch>`,
+checks RPO 2 h / 26 h). `scripts/migrate-state.ts` copies local state into
+Postgres (`ALCHEMY_STATE_URL=… bun scripts/migrate-state.ts --dir
+/mnt/platform/shared --dry-run`, then without `--dry-run`; stop the
+provisioner first).
 
 | Var | Default | |
 | --- | --- | --- |
@@ -312,6 +404,8 @@ backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
 | `HCLOUD_TOKEN` | required | deploys the platform; also the provisioner's token unless `PROVISIONER_HCLOUD_TOKEN` is set |
 | `PLATFORM_WAKER_LOCATIONS` | – (none) | comma list of locations that get a waker VM (wake-on-connect), e.g. `fsn1,nbg1,ash` |
 | `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | one type for all wakers (`cpx22`) or per location (`fsn1=cx23,ash=cpx21`) |
+| `PROVISIONER_DRAIN_MS` | `1200000` | API drain window on stop; the supervisor's `TimeoutStopSec` is this + 60 s |
+| `PLATFORM_BACKUP_S3_*`, `PLATFORM_BACKUP_PASSWORD`, `MONGO_HAS_PITR` | – (off) | control-plane backups, see below |
 | `WAKER_TOKEN` | required with wakers | ≥ 32 chars master secret; passed through to the API. Each waker only gets its derived token (`wakerNodeToken(master, location, serverId)`) |
 
 API process env: computed defaults (`BETTER_AUTH_URL`, `CONTROL_PLANE_URL`,
@@ -322,7 +416,10 @@ env (`DATABASE_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY`,
 `ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`, `BETTER_AUTH_*`, `BILLING_*`,
 `PROVISIONER_*`, `GS_*`, `AI_*`, `EVLOG_*` var), then explicit
 `PLATFORM_API_ENV_<NAME>=…` overrides, then fixed values: `PORT=3001`,
-`NODE_ENV=production`, `HCLOUD_TOKEN`, `ALCHEMY_REPO_ROOT=/mnt/platform/repo`.
+`NODE_ENV=production`, `HCLOUD_TOKEN`, `ALCHEMY_REPO_ROOT` (the release
+directory), plus `ALCHEMY_BUNDLE_CACHE` (default
+`/mnt/platform/shared/bundle-cache`). Log shipping uses the passed-through
+`EVLOG_*` variables.
 The API env is shipped base64-encoded in the supervisor's unit env file
 (chmod 600 on start).
 
@@ -350,3 +447,21 @@ on TCP `0.0.0.0:<port>` (destination address → assignment) and binds one UDP
 socket per Floating IP and port (Bun cannot read a datagram's destination
 address). Cost: one small VM per location (cx23 ≈ €3–4/month).
 Logs: `ssh root@<waker ipv4> journalctl -u <unit> -f`.
+Health: `GET http://127.0.0.1:9180/healthz` on the waker VM (200 while it
+polls the control plane, 503 once the last successful poll is older than
+3 poll intervals; JSON with the assignment count and poll ages).
+`WAKER_HEALTH_HOST` / `WAKER_HEALTH_PORT` (0 = off) move it; the waker
+firewall only opens game ports, so open the port yourself for a remote
+monitor.
+
+## Operator scripts (`scripts/`)
+
+| Script | |
+| --- | --- |
+| `scripts/resolve-image-digests.ts` | `--write` pins every catalog image to its tag's current digest, `--check` exits 1 when one is stale, `--list` prints the pinned images |
+| `scripts/migrate-state.ts` | copies `.alchemy/state` into Postgres (`ALCHEMY_STATE_URL`); copy-only, reports conflicts, `--dry-run`, `--overwrite` |
+| `scripts/platform-backup.ts` | one backup run (`state` or `mongo`), started by the backup timers |
+| `scripts/platform-restore-drill.ts` | quarterly restore drill against the newest snapshots |
+
+They are type-checked and tested with this package (`tsconfig.json`
+includes `../../scripts`).

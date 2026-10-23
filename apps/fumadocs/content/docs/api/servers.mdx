@@ -24,7 +24,8 @@ icon: Server
 | POST | `/api/servers/:id/command` | `{ command: string }` | `{ ok: true }` | `console.write` |
 | GET | `/api/servers/:id/console?lines=500` | | `{ lines: string[] }` | `console.read` |
 | GET | `/api/servers/:id/stats` | | `{ state: PowerState \| null, stats: Stats \| null }` | `console.read` |
-| GET | `/api/servers/:id/jobs` | | `{ jobs: ProvisionJobDto[] }` | any |
+| GET | `/api/servers/:id/jobs` | | `{ jobs: JobSummaryDto[] }` (no log) | any |
+| GET | `/api/servers/:id/jobs/:jobId` | | `JobDetailDto` (full, redacted log) | `settings` |
 | GET | `/api/servers/:id/activity?limit=100` | | `{ activity: ActivityEntryDto[] }` | any |
 
 `wakerLocations` lists the locations where the platform runs a
@@ -180,22 +181,38 @@ interface ActivityEntryDto {
 }
 ```
 
-## ProvisionJobDto
+## Jobs
 
 ```ts
-interface ProvisionJobDto {
+interface JobSummaryDto {
   id: string;
   serverId: string;
   action: "deploy" | "hibernate" | "wake" | "destroy" | "redeploy";
   status: "queued" | "running" | "succeeded" | "failed" | "canceled";
   attempts: number;
-  log: string;          // output of `alchemy deploy | destroy`
-  error: string | null;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  // Member-safe cause of a failure:
+  errorClass?: "provider_capacity" | "provider_rate_limited" | "provider_error"
+             | "timeout" | "canceled" | "internal";
+  logTail?: string;     // last ~4 KB of the log; only for the owner and `settings` holders
+}
+
+// GET /jobs/:jobId (owner or `settings`): the summary plus
+interface JobDetailDto extends JobSummaryDto {
+  error: string | null;
+  log: string;          // output of `alchemy deploy | destroy`, secrets replaced by [redacted]
 }
 ```
+
+- Every member can list jobs, but only the owner and members with `settings` get
+  `logTail` and the detail route. Others get `403`; show "Log available to admins".
+- Logs keep the last 256 KB. Jobs are deleted 30 days after they succeed or are
+  canceled, and 90 days after they fail.
+- APIs before v3 returned `{ jobs: ProvisionJobDto[] }`, with `log` and `error` on
+  every item and no detail route. Clients that support both read the summary
+  fields and treat `log` as optional.
 
 Jobs for one server run strictly one after another. A newer hibernate or wake
 request cancels any queued (not yet running) job that it replaces.

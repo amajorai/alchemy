@@ -337,6 +337,7 @@ describe("config", () => {
 	test("defaults and overrides", () => {
 		expect(loadWakerConfigFromEnv(env)).toEqual({
 			controlPlaneUrl: "https://api.example.com",
+			health: { hostname: "127.0.0.1", port: 9180 },
 			hetznerServerId: null,
 			iface: "eth0",
 			location: "nbg1",
@@ -346,9 +347,25 @@ describe("config", () => {
 		expect(
 			loadWakerConfigFromEnv({ ...env, WAKER_SERVER_ID: "123" }).hetznerServerId
 		).toBe(123);
+		expect(
+			loadWakerConfigFromEnv({
+				...env,
+				WAKER_HEALTH_HOST: "0.0.0.0",
+				WAKER_HEALTH_PORT: "8080",
+			}).health
+		).toEqual({ hostname: "0.0.0.0", port: 8080 });
+		expect(
+			loadWakerConfigFromEnv({ ...env, WAKER_HEALTH_PORT: "0" }).health
+		).toBeNull();
 	});
 
 	test("rejects bad env", () => {
+		expect(() =>
+			loadWakerConfigFromEnv({ ...env, WAKER_HEALTH_PORT: "70000" })
+		).toThrow("WAKER_HEALTH_PORT");
+		expect(() =>
+			loadWakerConfigFromEnv({ ...env, WAKER_HEALTH_PORT: "http" })
+		).toThrow("WAKER_HEALTH_PORT");
 		expect(() =>
 			loadWakerConfigFromEnv({ ...env, WAKER_TOKEN: "short" })
 		).toThrow("WAKER_TOKEN");

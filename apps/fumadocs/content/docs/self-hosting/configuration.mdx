@@ -20,13 +20,19 @@ Environment variables are declared with [varlock](https://varlock.dev) in each a
 | `DATABASE_URL` | required | MongoDB connection string |
 | `PUBLIC_API_URL` | `$BETTER_AUTH_URL` | URL agents dial; must be reachable from Hetzner |
 | `PROVISIONER_DRIVER` | `local` | `local` (child processes) or `alchemy` (Hetzner) |
+| `PROVISIONER_DRAIN_MS` | `1200000` (20 min) | On SIGTERM, how long running provision jobs may finish before they are aborted and requeued. See [graceful drain](/docs/self-hosting/operations#releases-and-graceful-drain) |
+| `AGENT_IP_BINDING` | `false` | `true` binds each agent token to its VM: tunnels must come from the server's recorded IPv4, IPv6 /64 or Floating IP. A freshly provisioned VM is always accepted, and a healthy tunnel is never replaced from another address |
 | `MAX_SERVERS_PER_USER` | `5` | |
 | `REPO_ROOT` | `../..` of `apps/server` | Monorepo root (cwd for the Alchemy CLI and local agents) |
 | `HCLOUD_TOKEN` | – | Required with `PROVISIONER_DRIVER=alchemy` |
 | `GS_DNS_ZONE` | – | Hetzner DNS zone for `<slug>.<zone>` game addresses |
+| `GS_ALLOW_SMTP` | `0` | `1` lets game containers open outbound SMTP (tcp/25, 465, 587). Off by default so a compromised server can't send spam |
+| `GS_USERNS_REMAP` | `0` | `1` turns on Docker user-namespace remapping on new VMs. Not supported by the agent yet; leave it off |
 | `GS_SSH_KEYS` | – | Operator public keys for break-glass SSH |
 | `GS_SSH_ALLOWED_CIDRS`, `GS_STABLE_IP`, `GS_RETAIN_VOLUME`, … | | Forwarded to the game-server stack (see [Game server stack](/docs/self-hosting/game-server-stack)) |
-| `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | Alchemy state store |
+| `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | Alchemy state store; use `postgres` in production. Reported by `/health/ready` |
+| `NATIVE_APP_ORIGINS` | `alchemy://` | Comma-separated app schemes Better Auth trusts. The Expo dev origins (`exp://`, `http://localhost:8081`) are trusted only outside production |
+| `AUTH_COOKIE_SAME_SITE` | `lax` | `SameSite` of the session cookies. Keep `lax` while the web app and API share a site (`app.<d>`, `api.<d>`); `none` only for a web app on another site |
 | `BILLING_MODE` | `disabled` | `subscription`, `usage` or `disabled` |
 | `POLAR_ACCESS_TOKEN` | – | |
 | `POLAR_SERVER` | `sandbox` | `sandbox` or `production` |
@@ -36,10 +42,17 @@ Environment variables are declared with [varlock](https://varlock.dev) in each a
 | `GOOGLE_GENERATIVE_AI_API_KEY` | – | Enables the AI assistant |
 | `AI_MODEL` | `gemini-2.5-flash` | |
 | `PUBLIC_WEB_URL` | `$CORS_ORIGIN` | Web app base URL used in invite links (`<url>/invite/<token>`) |
-| `RESEND_API_KEY` | – | Sensitive. Emails invitations through [Resend](https://resend.com). Without it the owner copies the link |
-| `EMAIL_FROM` | – | Sender for invitation emails, e.g. `Alchemy Game Cloud <noreply@example.com>`. Needed together with `RESEND_API_KEY` |
+| `RESEND_API_KEY` | – | Sensitive. Sends verification, invitation and [notification](/docs/panel/notifications) emails through [Resend](https://resend.com). **Required in production**, where email addresses must be verified. Elsewhere, without it the owner copies invite links and email channels only log |
+| `EMAIL_FROM` | – | Sender address, e.g. `Alchemy Game Cloud <noreply@example.com>`. Needed together with `RESEND_API_KEY` |
 | `WAKER_TOKEN` | – | Sensitive, 32+ characters. Shared secret of the [waker](/docs/self-hosting/wakers) VMs; without it the `/internal/waker/v1/*` routes answer `503` |
 | `WAKER_SERVER_IDS` | – | Optional JSON override of the waker's Hetzner server id per location, e.g. `{"fsn1":"12345678"}`. Normally the wakers register themselves |
+
+On the [Platform stack](/docs/self-hosting/platform-stack#how-the-api-environment-is-built),
+`PROVISIONER_*` and `GS_*` variables are passed to the API automatically. Set the
+others with `PLATFORM_API_ENV_<NAME>`, e.g. `PLATFORM_API_ENV_AGENT_IP_BINDING=true`.
+
+`BETTER_AUTH_SECRET` also encrypts notification destinations and webhook signing
+secrets. Changing it invalidates them, and their channels must be entered again.
 
 ## Web app (`apps/web`)
 
@@ -55,9 +68,11 @@ Environment variables are declared with [varlock](https://varlock.dev) in each a
 
 The app signs in with Better Auth, stores the session cookie in SecureStore, and
 sends it as a `Cookie` header on REST calls and on the console WebSocket. Its
-scheme `alchemy://` is already a trusted origin. It reads each server's `access`
-to hide controls a member can't use, and opens Polar checkouts with the system
-browser.
+scheme `alchemy://` is already a trusted origin (`NATIVE_APP_ORIGINS`). It reads
+each server's `access` to hide controls a member can't use, and opens Polar
+checkouts with the system browser. The server screen shows recent provisioning jobs
+(summaries only), a low-disk banner from the `disk` WebSocket frame, and, for
+owners, the game's plans in price order with the recommended plan marked.
 
 ## Browser extension (`apps/extension`)
 
@@ -68,8 +83,12 @@ browser.
 
 Users can change both on the extension's options page, which asks for the matching
 host permission. The extension reads the session with `credentials: "include"`, so
-add its origin to `CORS_EXTRA_ORIGINS`. A background alarm polls `/api/servers`
-every minute and shows the number of running servers on the toolbar badge.
+add its origin to `CORS_EXTRA_ORIGINS`. Browsers send the `SameSite=Lax` session
+cookie to hosts the extension has permission for. A background alarm polls
+`/api/servers` every minute and shows the number of running servers on the toolbar
+badge. The popup shows the latest provisioning job of servers that are changing or
+failed (a summary, never the log), and, with no servers yet, the recommended plan
+of each game with a link into the deploy wizard.
 
 ## Docs (`apps/fumadocs`)
 
@@ -93,12 +112,24 @@ Set by the game-server stack (or the local driver). You don't normally change th
 | `AGENT_RUNTIME` | `docker` | `docker` or `process` |
 | `AGENT_PROCESS_COMMAND` | – | Shell command for the `process` runtime |
 | `AGENT_LOG_LEVEL` | `info` | |
+| `AGENT_REQUIRE_IMAGE_DIGEST` | `false` | `true` refuses game images that aren't pinned by digest (`repo@sha256:…`) and never falls back to a cached image. See [Image digests](/docs/self-hosting/operations#image-digests) |
 
-The agent advertises the features it supports in its `hello` frame (players,
-streaming uploads, the archive extract guard, …). Routes that need a feature an
-older agent lacks answer `409 agent_outdated` until the server is redeployed or
-woken. On start and every hour it also removes stale `*.alchemy-upload-*`
-temporary files older than an hour.
+The agent advertises the features it supports in its `hello` frame:
+
+| Feature | Meaning |
+| --- | --- |
+| `players` | Player lists and actions |
+| `extract-guard` | Archives are scanned before extraction |
+| `streaming-upload` | Large uploads stream to disk |
+| `disk-events` | Low-disk events, `disk_full` refusals, backup free-space checks and schedule backup rotation |
+| `owned-reads` | File reads run as the game's user |
+| `hardened-runtime` | The [container sandbox](/docs/security#the-game-container) and loopback-only private ports |
+
+The control plane only uses a feature an agent advertises, so older agents keep
+working. Routes that need a feature an older agent lacks answer `409
+agent_outdated` until the server is redeployed or woken. On start and every hour
+the agent also removes stale `*.alchemy-upload-*` temporary files older than an
+hour.
 
 ## Waker (`apps/waker`)
 

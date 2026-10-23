@@ -5,6 +5,8 @@ import { CONSOLE_SCROLLBACK_LINES, type Stats } from "@alchemy/shared/protocol";
 
 import { RingBuffer } from "./ring-buffer";
 
+export type DiskFrame = Extract<ServerSocketMessage, { type: "disk" }>;
+
 export type ServerListener = (message: ServerSocketMessage) => void;
 
 interface Subscriber {
@@ -23,6 +25,7 @@ export class ServerBus {
 	private readonly consoles = new Map<string, RingBuffer>();
 	private readonly stats = new Map<string, Stats>();
 	private readonly players = new Map<string, PlayersSnapshot>();
+	private readonly disks = new Map<string, DiskFrame>();
 
 	/**
 	 * Receive every frame of a server. Pass `userId` for a browser socket so
@@ -97,6 +100,38 @@ export class ServerBus {
 		return this.players.get(serverId) ?? null;
 	}
 
+	/** Latest disk threshold state (v3 H9); replayed to sockets after `init`. */
+	setDisk(serverId: string, frame: DiskFrame): void {
+		this.disks.set(serverId, frame);
+		this.publish(serverId, frame);
+	}
+
+	getDisk(serverId: string): DiskFrame | null {
+		return this.disks.get(serverId) ?? null;
+	}
+
+	/**
+	 * Forget the disk state when a new agent session starts (hello): the agent
+	 * re-announces a still-raised level after `welcome`. Open sockets showing a
+	 * raised level get a `level: null` frame so no stale banner survives a wake
+	 * or a Volume grow.
+	 */
+	clearDisk(serverId: string): void {
+		const previous = this.disks.get(serverId);
+		if (!previous) {
+			return;
+		}
+		this.disks.delete(serverId);
+		if (previous.level !== null) {
+			this.publish(serverId, {
+				at: new Date().toISOString(),
+				level: null,
+				type: "disk",
+				usedPct: previous.usedPct,
+			});
+		}
+	}
+
 	private deliver(
 		serverId: string,
 		message: ServerSocketMessage,
@@ -153,6 +188,7 @@ export class ServerBus {
 		this.consoles.delete(serverId);
 		this.stats.delete(serverId);
 		this.players.delete(serverId);
+		this.disks.delete(serverId);
 	}
 
 	private consoleBuffer(serverId: string): RingBuffer {

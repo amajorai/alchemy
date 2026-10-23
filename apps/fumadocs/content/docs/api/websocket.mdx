@@ -26,12 +26,13 @@ type ServerSocketMessage =
   | { type: "power"; state: PowerState }
   | { type: "server"; server: GameServerDto }        // status / address / settings changed
   | { type: "install"; message: string; progress: number }
-  | { type: "job"; jobId: string; status: string; logAppend: string } // alchemy deploy output
+  | { type: "job"; jobId: string; status: string; logAppend: string } // job progress; log lines only with `settings`
   | { type: "backup"; backup: Backup }
   | { type: "error"; message: string }
   | { type: "players"; players: PlayersSnapshot }        // player list changed
   | { type: "schedule"; schedule: ScheduleDto }          // a schedule changed or its run progressed
-  | { type: "access"; access: ServerAccess | null };     // your permissions changed; null = removed
+  | { type: "access"; access: ServerAccess | null }      // your permissions changed; null = removed
+  | { type: "disk"; level: 85 | 95 | 98 | null; usedPct: number; at: string }; // disk threshold crossed
 ```
 
 ### Permissions
@@ -44,13 +45,27 @@ the caller's [permissions](/docs/api#permissions):
 | `console`, `init.consoleLines` | `console.read` (otherwise `consoleLines` is `[]` and `console` frames aren't sent) |
 | `players` | `players` |
 | `schedule` | `schedules` |
-| `stats`, `power`, `server`, `install`, `job`, `backup`, `error`, `access` | any access |
+| `job` log lines (`logAppend`) | `settings` or owner (others get the status change with `logAppend: ""`) |
+| `stats`, `power`, `server`, `install`, `job`, `backup`, `error`, `access`, `disk` | any access |
 
 The `server` frame carries the DTO with that connection's own `access`. When the
 owner changes a member's permissions, the member's sockets get an `access` frame
 with the new access. When the membership is removed, the frame has
 `access: null` and the server closes the socket with code **4403**; don't
 reconnect.
+
+### Disk frames
+
+Servers whose agent advertises `disk-events` send a `disk` frame when usage crosses
+85%, 95% or 98% upwards, and when it falls back below a threshold minus 2 points.
+`level` is the highest threshold still reached, or `null` once usage is below all
+of them, so a client can show a banner until it gets `level: null`. At 98% the
+agent refuses uploads, extracts and backups with `507 disk_full`.
+
+The frame is sent only when a threshold is crossed, not on connect. To show the
+state right after connecting, derive it from the latest `stats` frame
+(`diskUsedBytes / diskTotalBytes`) until the first `disk` frame arrives. Older
+agents never send it.
 
 ## Client → server
 

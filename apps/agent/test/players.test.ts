@@ -263,6 +263,7 @@ describe("console captures", () => {
 function config(gameId: string, query: GameRuntimeConfig["query"]) {
 	return {
 		autoStart: true,
+		container: { capAdd: ["CHOWN"], pidsLimit: 2048 },
 		cpuLimit: 1,
 		dataMountPath: "/data",
 		env: {},
@@ -270,7 +271,7 @@ function config(gameId: string, query: GameRuntimeConfig["query"]) {
 		gameId,
 		image: "x",
 		memoryLimitMb: 1024,
-		ports: [{ port: 1, protocol: "tcp" as const }],
+		ports: [{ port: 1, protocol: "tcp" as const, public: true }],
 		query,
 		startedPattern: "",
 		stopCommand: "stop",
@@ -383,7 +384,9 @@ describe("PlayerTracker", () => {
 			players: [{ name: "Notch", uuid: UUID_A }],
 			source: "rcon",
 		});
-		expect(calls).toEqual([["rcon-cli", "list", "uuids"]]);
+		expect(calls).toEqual([
+			["rcon-cli", "--host", "127.0.0.1", "list", "uuids"],
+		]);
 		expect(sent).toEqual([]);
 		rconWorks = false;
 		expect((await tracker.list()).source).toBe("console");

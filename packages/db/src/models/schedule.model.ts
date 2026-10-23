@@ -1,4 +1,5 @@
 import type {
+	ScheduleRunReason,
 	ScheduleRunStatus,
 	ScheduleStep,
 } from "@alchemy/shared/schedules";
@@ -13,6 +14,8 @@ const { Schema } = mongoose;
 export interface ScheduleLastRun {
 	finishedAt: Date | null;
 	log: string;
+	/** Why the control plane skipped the run (v3 H6); null for normal runs. */
+	reason?: ScheduleRunReason | null;
 	startedAt: Date;
 	status: ScheduleRunStatus;
 	trigger: "schedule" | "manual";
@@ -46,6 +49,11 @@ const lastRunSchema = new Schema<ScheduleLastRun>(
 	{
 		finishedAt: { default: null, type: Date },
 		log: { default: "", type: String },
+		reason: {
+			default: null,
+			enum: ["creator_lost_permission", null],
+			type: String,
+		},
 		startedAt: { required: true, type: Date },
 		status: {
 			enum: ["running", "succeeded", "failed", "skipped"],

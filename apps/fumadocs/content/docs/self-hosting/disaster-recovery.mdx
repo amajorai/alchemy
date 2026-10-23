@@ -1,0 +1,203 @@
+---
+title: Disaster recovery
+description: Back up the control plane's MongoDB and Alchemy state, restore them in the right order, and rehearse it with the restore drill.
+icon: LifeBuoy
+---
+
+The control plane holds two things you can't recreate:
+
+| Data | Where | Losing it means |
+| --- | --- | --- |
+| **MongoDB** | `DATABASE_URL` | Every account, server, member, schedule and agent token is gone. Running VMs keep playing but can't reconnect |
+| **Alchemy state** | `.alchemy/` on the control VM (`ALCHEMY_STATE=local`), or Postgres (`ALCHEMY_STATE=postgres`) | Alchemy no longer knows which Hetzner resources belong to which server. The next deploy tries to create them again, and the old ones are orphaned |
+
+Customer game data lives on each server's own Hetzner Volume and is not part of
+the control plane. See [Game data](#game-data) for what that means.
+
+## Recommended setup
+
+1. **Use Postgres for the Alchemy state in production** (`ALCHEMY_STATE=postgres`,
+   `ALCHEMY_STATE_URL`), on a managed database with its own backups. Then the
+   control VM holds nothing you can't redeploy. Move existing local state with
+   [`scripts/migrate-state.ts`](#moving-local-state-to-postgres).
+2. **Use a MongoDB with point-in-time recovery** (for example Atlas with continuous
+   backups) and set `MONGO_HAS_PITR=1`.
+3. **Turn on platform backups** with `PLATFORM_BACKUP_S3_*` as a second copy, or as
+   the only copy if you keep local state or a Mongo without backups.
+
+The API warns at boot when the state is local and no state backup is younger
+than 24 hours. The Platform stack warns at deploy time when the state is local and
+`PLATFORM_BACKUP_S3_*` is not set.
+
+## Platform backups
+
+When any `PLATFORM_BACKUP_S3_*` variable is set on the platform deploy, the
+supervisor installs two systemd timers on the control VM. They back up with
+[restic](https://restic.net) to any S3-compatible bucket, such as Hetzner Object
+Storage:
+
+| Timer | Schedule | What |
+| --- | --- | --- |
+| `alchemy-backup-state.timer` | hourly | `/mnt/platform/shared/.alchemy` and `.alchemy-local` |
+| `alchemy-backup-mongo.timer` | nightly, 03:17 | `mongodump --archive --gzip`, streamed into restic. Not installed with `MONGO_HAS_PITR=1` |
+
+Both keep **7 daily and 4 weekly** snapshots. After each successful run the timer
+writes the time to `platform_meta.lastBackupAt.{state,mongo}` in Mongo, and
+`GET /health/ready` reports it as `state.lastBackupAt`.
+
+| Variable | Description |
+| --- | --- |
+| `PLATFORM_BACKUP_S3_ENDPOINT` | Required. `https://` endpoint, e.g. `https://fsn1.your-objectstorage.com` |
+| `PLATFORM_BACKUP_S3_BUCKET` | Required. The bucket; it must exist |
+| `PLATFORM_BACKUP_S3_ACCESS_KEY_ID`, `PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY` | Required. Credentials with read and write access to the bucket |
+| `PLATFORM_BACKUP_S3_REGION` | Default `us-east-1` |
+| `PLATFORM_BACKUP_S3_PREFIX` | Path inside the bucket, default `alchemy-platform` |
+| `PLATFORM_BACKUP_PASSWORD` | Required, 16 or more characters. The restic repository password |
+| `MONGO_HAS_PITR` | `1` when Mongo has its own point-in-time backups; skips the Mongo timer |
+
+<Callout type="warn" title="Keep the restic password offline">
+  The backups are encrypted with `PLATFORM_BACKUP_PASSWORD`. Without it they
+  can't be restored. Keep a copy in your password manager, outside the platform.
+</Callout>
+
+Check the timers on the control VM:
+
+```bash
+systemctl list-timers 'alchemy-backup-*'
+journalctl -u alchemy-backup-state -u alchemy-backup-mongo --since today
+```
+
+## Recovery objectives
+
+| | Recovery point (data you can lose) | Recovery time |
+| --- | --- | --- |
+| Alchemy state, Postgres | Your Postgres provider's | Minutes (no restore needed) |
+| Alchemy state, platform backups | Up to 1 hour | About 15 minutes |
+| MongoDB with PITR | Seconds to minutes | Your provider's restore time |
+| MongoDB, platform backups | Up to 24 hours | 15–30 minutes, depending on size |
+| Control VM | Nothing (it is redeployed) | 15–30 minutes for a platform deploy |
+
+## Runbook
+
+Restore in this order. Each step depends on the one before.
+
+<Steps>
+<Step>
+### Stop the old control plane
+
+If the old control VM still runs, stop the API so it can't write to a database or
+state you are about to restore: on the VM, `systemctl stop <supervisorUnit>` (the
+unit name is the `supervisorUnit` output of the Platform stack), or power the VM
+off in the Hetzner console. Running game servers keep playing.
+</Step>
+<Step>
+### Restore MongoDB
+
+With point-in-time recovery, restore to a time just before the incident using your
+provider's tools. Otherwise restore the newest `mongo` snapshot:
+
+```bash
+export RESTIC_REPOSITORY=s3:https://fsn1.your-objectstorage.com/<bucket>/alchemy-platform
+export RESTIC_PASSWORD=… AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…
+restic snapshots --tag mongo --latest 1
+restic dump latest /mongo.archive.gz --tag mongo \
+  | mongorestore --uri "$DATABASE_URL" --archive --gzip --drop
+```
+
+Restore into a new, empty database if you can, and point `DATABASE_URL` at it.
+</Step>
+<Step>
+### Restore the Alchemy state
+
+With Postgres state there is nothing to do; check that `ALCHEMY_STATE_URL` still
+points at the right database. With local state, restore the newest `state`
+snapshot into the platform's shared directory:
+
+```bash
+restic snapshots --tag state --latest 1
+restic restore latest --tag state --target /
+ls /mnt/platform/shared/.alchemy/state
+```
+
+If the control VM itself is gone, run the platform deploy first (next step); it
+creates the shared directory on a new State Volume. Then stop the API, restore the
+state as above, and start it again with `systemctl start <supervisorUnit>`.
+</Step>
+<Step>
+### Deploy the platform
+
+Run the [platform deploy](/docs/self-hosting/platform-stack#deploy) with the same
+`PLATFORM_DOMAIN`, `DATABASE_URL`, `BETTER_AUTH_SECRET`, `WAKER_TOKEN`,
+`ALCHEMY_STATE*` and `PLATFORM_BACKUP_*` values as before. `BETTER_AUTH_SECRET`
+must not change: it also encrypts notification destinations, and the restored
+sessions are signed with it.
+
+Make sure `api.<domain>` points at the new control VM. With `PLATFORM_DNS_ZONE`
+the deploy updates the record itself.
+</Step>
+<Step>
+### Let the agents reconnect
+
+Agents on running game VMs retry the tunnel with backoff. Once the API answers on
+`PUBLIC_API_URL` and Mongo holds their token hashes, they reconnect on their own,
+and `GET /health/ready` shows them under `agents.connected`. Wakers resume polling
+the same way. Hibernated servers need nothing.
+
+Servers that were deployed **after** the restored backup was taken are not in the
+restored database. Find their VMs by the `alchemy-game-cloud/server-id` label in
+the Hetzner console and remove them by hand (see
+[Finding orphaned resources](/docs/self-hosting/operations#finding-orphaned-resources)).
+</Step>
+</Steps>
+
+## Restore drill
+
+Rehearse the restore every quarter. The drill never touches the live data:
+
+```bash
+bun scripts/platform-restore-drill.ts                       # on the control VM
+bun scripts/platform-restore-drill.ts --mongo-target-uri mongodb://scratch.example.com/drill
+```
+
+1. It restores the newest `state` snapshot into a temporary directory and parses
+   every Alchemy state file in it.
+2. It streams the newest `mongo` archive into `mongorestore --dryRun` against
+   `DATABASE_URL`, or does a real restore into `--mongo-target-uri`, which must be
+   a different database. Skipped with `MONGO_HAS_PITR=1`.
+3. It checks the recovery point: the newest state snapshot must be younger than
+   2 hours, the newest Mongo snapshot younger than 26 hours.
+
+It exits with `0` only when every check passed. Paste the printed report into your
+DR log.
+
+## Moving local state to Postgres
+
+```bash
+# on the control VM; stop the API first so nothing deploys during the copy
+systemctl stop <supervisorUnit>
+ALCHEMY_STATE_URL=postgres://… bun scripts/migrate-state.ts --dir /mnt/platform/shared --dry-run
+ALCHEMY_STATE_URL=postgres://… bun scripts/migrate-state.ts --dir /mnt/platform/shared
+```
+
+`--stack <name>` limits the copy to one stack. Records that already exist in
+Postgres with different content are reported and left alone; inspect them, then
+re-run with `--overwrite` to replace them. Afterwards redeploy the platform with
+`ALCHEMY_STATE=postgres` and `ALCHEMY_STATE_URL` set, so the provisioner uses the
+new store.
+
+## Game data
+
+Customer data and its backups are on each server's Hetzner Volume, not on the
+control plane. **Hetzner Cloud Volumes have no snapshot feature**, and Hetzner's
+server backups and snapshots don't include attached Volumes. So a lost Volume
+can't be restored by the platform today.
+
+- Customer backups are stored on the same Volume as the data. They protect
+  against mistakes and bad updates, not against losing the Volume.
+- Customers who need an offsite copy should download their backups, or compress
+  and download the folders they care about from the file manager.
+- Offsite backups to S3-compatible object storage are planned.
+
+Volumes are kept while a server hibernates and are deleted only when the server is
+deleted (or by hand). Turn on Hetzner's delete protection for the control VM's
+State Volume; the platform already sets it on the control VM.

@@ -44,6 +44,23 @@ const POLL_AFTER_WAKE_MS = 2000;
 const CHALLENGE_PRUNE_MS = 30_000;
 const GLOBAL_BUCKET = "*";
 
+/** A waker is unhealthy once its last successful poll is older than this many intervals. */
+export const HEALTHY_POLL_INTERVALS = 3;
+
+export interface WakerHealth {
+	/** Floating IPs currently answered for. */
+	assignments: number;
+	/** ISO time of the last poll attempt; null before the first. */
+	lastPollAt: string | null;
+	/** Whether the last poll reached the control plane. */
+	lastPollOk: boolean;
+	/** Seconds since the last successful poll; null before the first. */
+	lastSuccessfulPollAgeSec: number | null;
+	ok: boolean;
+	pollIntervalSec: number;
+	running: boolean;
+}
+
 export interface WakeEvent {
 	error?: string;
 	ip: string;
@@ -138,6 +155,8 @@ export class Waker {
 	private reconciling: Promise<void> = Promise.resolve();
 	private running = false;
 	private lastPollOk = false;
+	private lastPollAt: number | null = null;
+	private lastPollOkAt: number | null = null;
 
 	constructor(options: WakerOptions) {
 		this.options = options;
@@ -158,6 +177,33 @@ export class Waker {
 	/** Whether the last poll reached the control plane. */
 	get healthy(): boolean {
 		return this.lastPollOk;
+	}
+
+	/**
+	 * Health snapshot (`GET /healthz`, v3 H12). Healthy while running and
+	 * the last successful poll is younger than {@link HEALTHY_POLL_INTERVALS}
+	 * poll intervals (it keeps serving the last list across short outages).
+	 */
+	health(now: number = Date.now()): WakerHealth {
+		const okAgeMs =
+			this.lastPollOkAt === null ? null : Math.max(now - this.lastPollOkAt, 0);
+		const ok =
+			this.running &&
+			okAgeMs !== null &&
+			okAgeMs <= this.pollIntervalMs * HEALTHY_POLL_INTERVALS;
+		return {
+			assignments: this.registry.size,
+			lastPollAt:
+				this.lastPollAt === null
+					? null
+					: new Date(this.lastPollAt).toISOString(),
+			lastPollOk: this.lastPollOk,
+			lastSuccessfulPollAgeSec:
+				okAgeMs === null ? null : Math.round(okAgeMs / 1000),
+			ok,
+			pollIntervalSec: Math.round(this.pollIntervalMs / 1000),
+			running: this.running,
+		};
 	}
 
 	/** Bound local port for a catalog TCP port (tests). */
@@ -216,9 +262,11 @@ export class Waker {
 	}
 
 	private async pollOnce(): Promise<void> {
+		this.lastPollAt = Date.now();
 		try {
 			const response = await this.options.control.assignments();
 			this.lastPollOk = true;
+			this.lastPollOkAt = Date.now();
 			if (this.options.pollIntervalSeconds === undefined) {
 				const seconds = Math.min(
 					Math.max(response.pollIntervalSeconds, MIN_POLL_SECONDS),

@@ -6,7 +6,8 @@ icon: Crosshair
 
 | | |
 | --- | --- |
-| Image | `cm2network/tf2:latest` |
+| Image | `cm2network/tf2:latest`, [pinned by digest](/docs/self-hosting/operations#image-digests) |
+| Recommended plan | **Ember** |
 | Data path in container | `/home/steam/tf-dedicated` |
 | Minimum RAM | 2 GB (any plan) |
 | Install size | about 12 GB |
@@ -32,8 +33,8 @@ address to their favourites in the server browser.
 | `SRCDS_STARTMAP` | Start map | `ctf_2fort` | |
 | `SRCDS_MAXPLAYERS` | Max players | `24` | |
 | `SRCDS_REGION` | Region | `3` | Steam master server region code (`255` = world) |
-| `SRCDS_RCONPW` | RCON password | _(empty)_ | Secret. Always set one, because the RCON port is public |
-| `SRCDS_PW` | Join password | _(empty)_ | Secret. Leave empty for a public server |
+| `SRCDS_RCONPW` | RCON password | _generated_ | Secret. A random password is generated when the server is created, because the RCON port is public. `changeme` and empty values are refused. See [RCON passwords](/docs/security#rcon-passwords) |
+| `SRCDS_PW` | Join password | _(empty)_ | Secret. Leave empty for a public server. Always passed to the image, so its default password never applies |
 | `SRCDS_TOKEN` | Steam GSLT | _(empty)_ | Secret. See below |
 
 The platform always sets `SRCDS_PORT=27015` and `SRCDS_TV_PORT=27020`.

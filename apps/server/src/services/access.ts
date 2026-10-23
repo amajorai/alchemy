@@ -153,6 +153,13 @@ export function serverFor(
 	return requireServerPermission(c.req.param("id"), c.var.user.id, requirement);
 }
 
+/** Servers a user owns, newest first (uses the {userId, createdAt} index). */
+export function ownedServersQuery(userId: string) {
+	return GameServer.find({ status: { $ne: "deleted" }, userId }).sort({
+		createdAt: -1,
+	});
+}
+
 /** Servers the user owns or is a member of (newest first), each with its access. */
 export async function listAccessibleServers(
 	userId: string
@@ -166,15 +173,22 @@ export async function listAccessibleServers(
 			membership,
 		])
 	);
-	const servers = await GameServer.find({
-		$or: [
-			{ userId },
-			{ _id: { $in: memberships.map((membership) => membership.serverId) } },
-		],
-		status: { $ne: "deleted" },
-	})
-		.sort({ createdAt: -1 })
-		.exec();
+	// Two index-backed queries (v3 H8): owned servers via {userId, createdAt},
+	// shared ones by _id; an $or with a sort would need an in-memory SORT.
+	const [owned, shared] = await Promise.all([
+		ownedServersQuery(userId).exec(),
+		memberships.length > 0
+			? GameServer.find({
+					_id: { $in: memberships.map((membership) => membership.serverId) },
+					status: { $ne: "deleted" },
+				}).exec()
+			: Promise.resolve([] as GameServerDoc[]),
+	]);
+	const seen = new Set(owned.map((server) => server._id.toString()));
+	const servers = [
+		...owned,
+		...shared.filter((server) => !seen.has(server._id.toString())),
+	].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 	const out: { access: ServerAccess; server: GameServerDoc }[] = [];
 	for (const server of servers) {
 		const access = accessForUser(

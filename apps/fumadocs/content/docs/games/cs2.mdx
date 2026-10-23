@@ -6,7 +6,8 @@ icon: Target
 
 | | |
 | --- | --- |
-| Image | `joedwards32/cs2:latest` |
+| Image | `joedwards32/cs2:latest`, [pinned by digest](/docs/self-hosting/operations#image-digests) |
+| Recommended plan | **Blaze** |
 | Data path in container | `/home/steam/cs2-dedicated` |
 | Minimum RAM | 4 GB of game memory |
 | Install size | about 60 GB, so **Blaze**, **Inferno** or **Titan** |
@@ -32,7 +33,7 @@ Players join from the console (enable it under Settings → Game) with
 | `CS2_STARTMAP` | Start map | `de_dust2` | |
 | `CS2_GAMEALIAS` | Game mode | `competitive` | `competitive`, `casual`, `deathmatch`, `wingman`, `custom` |
 | `CS2_MAXPLAYERS` | Max players | `10` | |
-| `CS2_RCONPW` | RCON password | _(empty)_ | Secret. Always set one, because the RCON port is public |
+| `CS2_RCONPW` | RCON password | _generated_ | Secret. A random password is generated when the server is created, because the RCON port is public. `changeme` and empty values are refused. See [RCON passwords](/docs/security#rcon-passwords) |
 | `CS2_PW` | Join password | _(empty)_ | Secret |
 | `SRCDS_TOKEN` | Steam GSLT | _(empty)_ | Secret. Required for public listing, see below |
 

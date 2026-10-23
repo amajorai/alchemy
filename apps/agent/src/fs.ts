@@ -1,14 +1,26 @@
-import { lchown, lstat, open, readdir, stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { lchown, lstat, stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { FileEntry } from "@alchemy/shared/protocol";
-import { FILE_CHUNK_BYTES } from "@alchemy/shared/protocol";
+import {
+	FILE_CHUNK_BYTES,
+	TEXT_FILE_MAX_BYTES,
+} from "@alchemy/shared/protocol";
 import { compressPaths, extractArchive } from "./archive";
 import { AgentError, isErrno, toAgentError } from "./errors";
-import { dropsTo, type FsOp, type FsOpResult, runFsOps } from "./owned";
+import {
+	dropsTo,
+	type FsOp,
+	type FsOpResult,
+	type OwnedChunk,
+	type OwnedText,
+	runFsOps,
+	runFsRead,
+	type TextSniff,
+} from "./owned";
 import type { Owner } from "./owner";
 import {
 	assertNotRoot,
-	isInternalName,
+	INTERNAL_MARKERS,
 	isWithin,
 	resolveSafePath,
 	type SafePath,
@@ -16,81 +28,51 @@ import {
 import { pullUrl } from "./pull";
 import { randomId } from "./util";
 
-export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
-const SNIFF_BYTES = 8192;
+export const MAX_TEXT_BYTES = TEXT_FILE_MAX_BYTES;
 const MAX_LIST_ENTRIES = 10_000;
-const LIST_CONCURRENCY = 32;
-
-async function mapLimit<T, R>(
-	items: T[],
-	limit: number,
-	fn: (item: T) => Promise<R>
-): Promise<R[]> {
-	const results: R[] = new Array(items.length);
-	let next = 0;
-	const worker = async () => {
-		while (next < items.length) {
-			const index = next;
-			next += 1;
-			results[index] = await fn(items[index] as T);
-		}
-	};
-	await Promise.all(
-		Array.from({ length: Math.min(limit, items.length) }, worker)
-	);
-	return results;
-}
-
-/** True when the first bytes of the file contain no NUL byte. */
-async function looksTextual(abs: string): Promise<boolean> {
-	try {
-		const bytes = await Bun.file(abs).slice(0, SNIFF_BYTES).bytes();
-		return !bytes.includes(0);
-	} catch {
-		return false;
-	}
-}
+/** `editable` = a regular file up to MAX_TEXT_BYTES with no NUL in its first 8 KiB. */
+const TEXT_SNIFF: TextSniff = { maxBytes: MAX_TEXT_BYTES, sniffBytes: 8192 };
 
 function joinRel(parent: string, name: string): string {
 	return parent === "" ? name : `${parent}/${name}`;
 }
 
-/** Build a FileEntry for an absolute path (lstat based: symlinks are reported as such). */
-export async function describeEntry(
-	abs: string,
-	rel: string
-): Promise<FileEntry> {
-	const st = await lstat(abs);
-	let type: FileEntry["type"] = "file";
-	if (st.isSymbolicLink()) {
-		type = "symlink";
-	} else if (st.isDirectory()) {
-		type = "directory";
-	}
-	const editable =
-		type === "file" &&
-		st.isFile() &&
-		st.size <= MAX_TEXT_BYTES &&
-		(await looksTextual(abs));
-	return {
-		editable,
-		mode: (st.mode & 0o777).toString(8).padStart(3, "0"),
-		modifiedAt: Math.round(st.mtimeMs),
-		name: rel === "" ? "" : basename(rel),
-		path: rel,
-		size: type === "directory" ? 0 : st.size,
-		type,
-	};
+/** Refuses disk-heavy work (uploads, extracts, archives) on a full Volume (v3 H9). */
+export interface DiskGuard {
+	/** Throws `AgentError("disk_full")` when the Volume is at or above the limit. */
+	assertNotFull: (action: string) => Promise<void>;
 }
 
-/** File manager scoped to the game data directory. All paths are untrusted. */
+export interface FileManagerOptions {
+	disk?: DiskGuard;
+}
+
+/**
+ * File manager scoped to the game data directory. All paths are untrusted.
+ *
+ * Every read (list, stat, readText, readChunk) and every mutation runs in
+ * the owned helper as the game's file owner (v3 H3, see owned.ts), so a
+ * symlink swapped in after the realpath check can only reach what that uid
+ * can already read, never the agent's env file or other root-only files.
+ */
 export class FileManager {
 	readonly root: string;
 	private readonly getOwner: () => Owner | null;
+	private readonly disk: DiskGuard | undefined;
 
-	constructor(root: string, getOwner: () => Owner | null) {
+	constructor(
+		root: string,
+		getOwner: () => Owner | null,
+		options: FileManagerOptions = {}
+	) {
 		this.root = root;
 		this.getOwner = getOwner;
+		this.disk = options.disk;
+	}
+
+	/** Throws `disk_full` when the Volume is (nearly) full; no-op without a guard. */
+	async assertDiskNotFull(action: string): Promise<void> {
+		await this.disk?.assertNotFull(action);
 	}
 
 	resolve(rel: string, followFinal = true): Promise<SafePath> {
@@ -129,25 +111,15 @@ export class FileManager {
 	list(rel: string): Promise<{ entries: FileEntry[] }> {
 		return this.wrap(async () => {
 			const dir = await this.resolve(rel);
-			const st = await stat(dir.abs);
-			if (!st.isDirectory()) {
-				throw new AgentError("invalid_path", "Path is not a directory");
-			}
-			const names = (await readdir(dir.abs))
-				.filter((name) => !isInternalName(name))
-				.slice(0, MAX_LIST_ENTRIES);
-			const entries = await mapLimit(names, LIST_CONCURRENCY, async (name) => {
-				try {
-					return await describeEntry(
-						`${dir.abs}/${name}`,
-						joinRel(dir.rel, name)
-					);
-				} catch {
-					return null; // Vanished between readdir and lstat.
-				}
+			const entries = await runFsRead<FileEntry[]>(this.owner(), {
+				hide: [...INTERNAL_MARKERS],
+				max: MAX_LIST_ENTRIES,
+				op: "list",
+				path: dir.abs,
+				rel: dir.rel,
+				text: TEXT_SNIFF,
 			});
-			const present = entries.filter((e): e is FileEntry => e !== null);
-			present.sort((a, b) => {
+			entries.sort((a, b) => {
 				const ad = a.type === "directory" ? 0 : 1;
 				const bd = b.type === "directory" ? 0 : 1;
 				if (ad !== bd) {
@@ -155,32 +127,30 @@ export class FileManager {
 				}
 				return a.name.localeCompare(b.name, "en", { numeric: true });
 			});
-			return { entries: present };
+			return { entries };
 		});
 	}
 
 	stat(rel: string): Promise<FileEntry> {
 		return this.wrap(async () => {
 			const target = await this.resolve(rel, false);
-			return await describeEntry(target.abs, target.rel);
+			return await runFsRead<FileEntry>(this.owner(), {
+				op: "stat",
+				path: target.abs,
+				rel: target.rel,
+				text: TEXT_SNIFF,
+			});
 		});
 	}
 
-	readText(rel: string): Promise<{ content: string; size: number }> {
+	readText(rel: string): Promise<OwnedText> {
 		return this.wrap(async () => {
 			const target = await this.resolve(rel);
-			const st = await stat(target.abs);
-			if (!st.isFile()) {
-				throw new AgentError("invalid_path", "Path is not a regular file");
-			}
-			if (st.size > MAX_TEXT_BYTES) {
-				throw new AgentError(
-					"too_large",
-					"File is larger than 5 MiB; download it instead"
-				);
-			}
-			const content = await Bun.file(target.abs).text();
-			return { content, size: st.size };
+			return await runFsRead<OwnedText>(this.owner(), {
+				maxBytes: MAX_TEXT_BYTES,
+				op: "readText",
+				path: target.abs,
+			});
 		});
 	}
 
@@ -225,39 +195,16 @@ export class FileManager {
 	): Promise<{ bytesRead: number; data: string; eof: boolean; size: number }> {
 		return this.wrap(async () => {
 			const target = await this.resolve(rel);
-			const handle = await open(target.abs, "r");
-			try {
-				const st = await handle.stat();
-				if (!st.isFile()) {
-					throw new AgentError("invalid_path", "Path is not a regular file");
-				}
-				const want = Math.max(
-					0,
-					Math.min(length, FILE_CHUNK_BYTES, st.size - offset)
-				);
-				const buffer = Buffer.alloc(want);
-				let bytesRead = 0;
-				while (bytesRead < want) {
-					const { bytesRead: n } = await handle.read(
-						buffer,
-						bytesRead,
-						want - bytesRead,
-						offset + bytesRead
-					);
-					if (n === 0) {
-						break;
-					}
-					bytesRead += n;
-				}
-				return {
-					bytesRead,
-					data: buffer.subarray(0, bytesRead).toString("base64"),
-					eof: offset + bytesRead >= st.size,
-					size: st.size,
-				};
-			} finally {
-				await handle.close();
-			}
+			const chunk = await runFsRead<OwnedChunk>(this.owner(), {
+				length: Math.min(length, FILE_CHUNK_BYTES),
+				offset,
+				op: "readChunk",
+				path: target.abs,
+			});
+			return {
+				...chunk,
+				eof: offset + chunk.bytesRead >= chunk.size,
+			};
 		});
 	}
 
@@ -363,6 +310,7 @@ export class FileManager {
 
 	compress(paths: string[], destination: string): Promise<{ ok: true }> {
 		return this.wrap(async () => {
+			await this.assertDiskNotFull("create archives");
 			const sources: SafePath[] = [];
 			for (const rel of paths) {
 				const source = await this.resolve(rel, false);
@@ -383,6 +331,7 @@ export class FileManager {
 
 	extract(rel: string, destination: string): Promise<{ ok: true }> {
 		return this.wrap(async () => {
+			await this.assertDiskNotFull("extract archives");
 			const archive = await this.resolve(rel);
 			const st = await stat(archive.abs);
 			if (!st.isFile()) {
@@ -415,6 +364,7 @@ export class FileManager {
 
 	pull(rel: string, url: string): Promise<{ ok: true }> {
 		return this.wrap(async () => {
+			await this.assertDiskNotFull("download files");
 			let target = await this.resolve(rel);
 			// Pulling into an existing directory saves the file inside it.
 			try {

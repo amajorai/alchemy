@@ -298,3 +298,51 @@ button:disabled {
 p {
 	margin: 0;
 }
+
+.offers {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 100%;
+	padding: 0;
+	margin: 0;
+	list-style: none;
+}
+
+.offer {
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: 8px 10px;
+	text-align: left;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+}
+
+.offer:hover {
+	border-color: var(--primary);
+}
+
+.offer:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: 2px;
+}
+
+.offer-main {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.offer-game {
+	font-weight: 600;
+}
+
+.offer-price {
+	flex-shrink: 0;
+	font-weight: 500;
+}

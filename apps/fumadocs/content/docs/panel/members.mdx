@@ -52,14 +52,24 @@ assistant only gets the tools the member's permissions allow, so it can't do
 anything on their behalf that they couldn't do themselves.
 
 The panel hides tabs and buttons a member can't use, and the API enforces the same
-permissions on every request and every WebSocket frame.
+permissions on every request and every WebSocket frame. Provisioning job logs need
+**Settings**; other members see each job's status and a short reason.
+
+<Callout type="warn" title="Some permissions are admin-level">
+  **Edit files**, **Mods** and **Run commands** let a member run code or any
+  command inside the game, so they're as powerful as being an admin of the game
+  server. **View files** can expose secrets stored in config files. See
+  [what each permission really allows](/docs/security#member-permissions-what-they-really-allow).
+</Callout>
 
 ## Managing members
 
 On **Settings → Members** the owner can change a member's permissions with the
 checkboxes (permissions implied by another one are checked and locked) or remove
 them. Changes apply immediately: an open panel updates its tabs, and a removed
-member is sent back to their dashboard with "Your access was removed".
+member is sent back to their dashboard with "Your access was removed". Schedules
+the member created that need a permission they no longer hold are disabled at the
+same time.
 
 Members can leave a server themselves with **Leave server** on the Settings tab.
 

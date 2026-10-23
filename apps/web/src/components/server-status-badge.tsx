@@ -32,21 +32,29 @@ export function ServerStatusBadge({
 	status,
 	powerState,
 	className,
+	live = true,
 }: {
 	status: ServerStatus;
 	powerState: PowerState | null;
 	className?: string;
+	/**
+	 * Announce changes politely (v3 U4). Turn off where many badges render
+	 * at once (dashboard lists) so screen readers are not flooded.
+	 */
+	live?: boolean;
 }) {
 	const view = getStatusView(status, powerState);
 	const tone = TONE_CLASSES[view.tone];
 	return (
 		<span
+			aria-live={live ? "polite" : undefined}
 			className={cn(
 				"inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-medium text-xs",
 				tone.badge,
 				className
 			)}
 			data-status={status}
+			role={live ? "status" : undefined}
 			title={status === "active" ? `VM online · game ${view.label}` : undefined}
 		>
 			<span aria-hidden className="relative flex size-2">

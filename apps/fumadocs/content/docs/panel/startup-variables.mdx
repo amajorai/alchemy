@@ -16,12 +16,14 @@ CS2 `SRCDS_TOKEN`. See the [game pages](/docs/games) for the full lists.
 | number | number field | |
 | boolean | toggle | stored as `"true"` / `"false"` |
 | enum | select | only the listed options |
-| secret | password field | shown as `••••••` after saving; leave unchanged to keep the stored value |
+| secret | password field | shown as `••••••` after saving and can't be revealed again; leave unchanged to keep the stored value |
 
 Saving pushes the new configuration to the agent. **Changes apply on the next
 (re)start**, because the container is recreated with the new environment.
 
-Clearing a field resets the variable to the game's default. Variables whose value
+Clearing a field resets the variable to the game's default. Generated secrets, such
+as the CS2 and TF2 RCON passwords, get a new random value instead (see
+[RCON passwords](/docs/security#rcon-passwords)). Variables whose value
 ends up empty, such as an unset GSLT, are not passed to the container at all. Values
 are limited to one line of 1024 characters.
 

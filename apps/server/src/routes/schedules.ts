@@ -16,7 +16,13 @@ import { readJson } from "../lib/validate";
 import { nextRun, validateCron } from "../scheduler/cron";
 import { assertPermission, serverFor } from "../services/access";
 import { logActivity } from "../services/activity";
+import {
+	creatorAccess,
+	creatorMayRun,
+	publishSchedules,
+} from "../services/schedule-access";
 import { requireUser } from "../services/session";
+import { findUser, findUsers } from "../services/users";
 import type { AppDeps, AppEnv } from "../types";
 
 /** Next fire time for a stored/edited schedule (null while disabled). */
@@ -55,11 +61,10 @@ export function createScheduleRoutes(deps: AppDeps) {
 	const app = new Hono<AppEnv>();
 	app.use("*", requireUser(deps));
 
-	const publish = (doc: ScheduleDoc) =>
-		bus.publish(doc.serverId.toString(), {
-			schedule: toScheduleDto(doc),
-			type: "schedule",
-		});
+	const publish = (doc: ScheduleDoc) => publishSchedules(bus, [doc]);
+	/** DTO with the creator resolved (v3 H6). */
+	const dto = async (doc: ScheduleDoc) =>
+		toScheduleDto(doc, await findUser(doc.userId));
 
 	const loadSchedule = async (serverId: string, scheduleId: string) => {
 		if (!isObjectIdString(scheduleId)) {
@@ -80,7 +85,12 @@ export function createScheduleRoutes(deps: AppDeps) {
 		const schedules = await Schedule.find({ serverId: toObjectId(serverId) })
 			.sort({ createdAt: 1 })
 			.exec();
-		return c.json({ schedules: schedules.map((s) => toScheduleDto(s)) });
+		const creators = await findUsers(schedules.map((s) => s.userId));
+		return c.json({
+			schedules: schedules.map((s) =>
+				toScheduleDto(s, creators.get(s.userId) ?? null)
+			),
+		});
 	});
 
 	app.post("/:id/schedules", async (c) => {
@@ -106,7 +116,7 @@ export function createScheduleRoutes(deps: AppDeps) {
 			serverId: toObjectId(serverId),
 			userId: user.id,
 		});
-		publish(schedule);
+		await publish(schedule);
 		await logActivity({
 			message: `Schedule "${schedule.name}" created`,
 			metadata: { scheduleId: schedule._id.toString() },
@@ -114,12 +124,12 @@ export function createScheduleRoutes(deps: AppDeps) {
 			type: "schedule.created",
 			userId: user.id,
 		});
-		return c.json(toScheduleDto(schedule), 201);
+		return c.json(await dto(schedule), 201);
 	});
 
 	app.patch("/:id/schedules/:scheduleId", async (c) => {
 		const { user } = c.var;
-		const { access, serverId } = await serverFor(c, "schedules");
+		const { access, server, serverId } = await serverFor(c, "schedules");
 		const schedule = await loadSchedule(serverId, c.req.param("scheduleId"));
 		const input = await readJson(c, UpdateScheduleInputSchema);
 		// Stored steps count too: re-enabling or re-timing a schedule re-arms
@@ -139,6 +149,19 @@ export function createScheduleRoutes(deps: AppDeps) {
 			),
 			nextRunAt: computeNextRunAt(next),
 		};
+		// v3 H6: a schedule disabled because its creator lost permissions is
+		// re-armed by the editor (who holds them, checked above): they become
+		// its creator, so its runs are checked against their access.
+		if (
+			schedule.userId !== user.id &&
+			next.enabled &&
+			!creatorMayRun(
+				await creatorAccess(server, schedule.userId),
+				input.steps ?? schedule.steps
+			)
+		) {
+			set.userId = user.id;
+		}
 		const updated = await Schedule.findOneAndUpdate(
 			{ _id: schedule._id },
 			{ $set: set },
@@ -147,7 +170,7 @@ export function createScheduleRoutes(deps: AppDeps) {
 		if (!updated) {
 			throw notFound("Schedule not found");
 		}
-		publish(updated);
+		await publish(updated);
 		await logActivity({
 			message: `Schedule "${updated.name}" updated`,
 			metadata: {
@@ -158,7 +181,7 @@ export function createScheduleRoutes(deps: AppDeps) {
 			type: "schedule.updated",
 			userId: user.id,
 		});
-		return c.json(toScheduleDto(updated));
+		return c.json(await dto(updated));
 	});
 
 	app.delete("/:id/schedules/:scheduleId", async (c) => {
@@ -195,7 +218,7 @@ export function createScheduleRoutes(deps: AppDeps) {
 			schedule._id.toString(),
 			user.id
 		);
-		return c.json(toScheduleDto(running));
+		return c.json(await dto(running));
 	});
 
 	return app;

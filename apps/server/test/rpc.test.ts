@@ -21,6 +21,7 @@ class FakeSocket implements AgentSocket {
 
 const CONFIG: GameRuntimeConfig = {
 	autoStart: true,
+	container: { capAdd: ["CHOWN"], pidsLimit: 2048 },
 	cpuLimit: 2,
 	dataMountPath: "/data",
 	env: {},
@@ -28,7 +29,7 @@ const CONFIG: GameRuntimeConfig = {
 	gameId: "minecraft-java",
 	image: "itzg/minecraft-server:latest",
 	memoryLimitMb: 1024,
-	ports: [{ port: 25_565, protocol: "tcp" }],
+	ports: [{ port: 25_565, protocol: "tcp", public: true }],
 	query: "minecraft",
 	startedPattern: "Done",
 	stopCommand: "stop",

@@ -1,0 +1,80 @@
+name: Image digests
+
+# v3 H5: every catalog game image is pinned by digest
+# (packages/shared/src/games.ts `image: repo@sha256:…`). Once a week this
+# job resolves each game's `imageTag` against its registry, smoke-tests the
+# new digests and opens (or updates) a pull request with the bump.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: image-digests
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+
+      - name: Resolve tag digests
+        id: resolve
+        run: |
+          {
+            echo "Weekly digest bump of the catalog game images (\`scripts/resolve-image-digests.ts\`)."
+            echo
+            echo '```'
+            bun scripts/resolve-image-digests.ts --write
+            echo '```'
+            echo
+            echo "Each new digest was pulled for linux/amd64 and the shared + infra tests passed."
+          } | tee digests.md
+          if git diff --quiet -- packages/shared/src/games.ts; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Smoke test the pinned images
+        if: steps.resolve.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          for image in $(bun scripts/resolve-image-digests.ts --list); do
+            docker pull --platform linux/amd64 "$image"
+            platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"
+            if [ "$platform" != "linux/amd64" ]; then
+              echo "::error::$image resolved to $platform"
+              exit 1
+            fi
+            docker image rm "$image" >/dev/null
+          done
+
+      - name: Contract and infra tests
+        if: steps.resolve.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          (cd packages/shared && bun test)
+          (cd packages/infra && bun test)
+          bunx biome check packages/shared/src/games.ts
+
+      - name: Open the pull request
+        if: steps.resolve.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          add-paths: packages/shared/src/games.ts
+          branch: chore/image-digests
+          commit-message: "chore(games): bump pinned game image digests"
+          delete-branch: true
+          title: "chore(games): bump pinned game image digests"
+          body-path: digests.md

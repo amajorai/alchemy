@@ -22,6 +22,9 @@ export const MAX_WAIT_SECONDS = 3600;
 export const SCHEDULE_LOG_MAX_CHARS = 16 * 1024;
 /** Minimum spacing between two runs of one schedule (enforced on nextRunAt). */
 export const MIN_SCHEDULE_INTERVAL_MS = 5 * 60_000;
+/** Bounds of a backup step's `keepLast` rotation (v3 H9; the agent keeps at most 20 backups). */
+export const MIN_BACKUP_KEEP_LAST = 1;
+export const MAX_BACKUP_KEEP_LAST = 20;
 
 /**
  * Syntax check for a 5-field cron expression (minute hour day-of-month month
@@ -78,8 +81,18 @@ export const ScheduleStepSchema = z.discriminatedUnion("type", [
 		command: z.string().trim().min(1).max(4096),
 		type: z.literal("command"),
 	}),
-	/** `nameTemplate` tokens: see {@link renderBackupName}. */
+	/**
+	 * `nameTemplate` tokens: see {@link renderBackupName}. `keepLast` (v3 H9):
+	 * after the backup, delete the oldest backups created by this schedule
+	 * beyond that count (agents with feature "disk-events"); unset keeps all.
+	 */
 	z.object({
+		keepLast: z
+			.number()
+			.int()
+			.min(MIN_BACKUP_KEEP_LAST)
+			.max(MAX_BACKUP_KEEP_LAST)
+			.optional(),
 		nameTemplate: z
 			.string()
 			.trim()
@@ -137,10 +150,21 @@ export const ScheduleRunStatusSchema = z.enum([
 ]);
 export type ScheduleRunStatus = z.infer<typeof ScheduleRunStatusSchema>;
 
+/**
+ * Why a run was skipped or failed without running its steps (v3 H6).
+ * "creator_lost_permission": the schedule's creator no longer holds every
+ * permission its steps need (`requiredStepPermissions`); the run is
+ * skipped and the schedule disabled.
+ */
+export const ScheduleRunReasonSchema = z.enum(["creator_lost_permission"]);
+export type ScheduleRunReason = z.infer<typeof ScheduleRunReasonSchema>;
+
 export const ScheduleRunSchema = z.object({
 	finishedAt: z.string().nullable(),
 	/** Plain-text log, one line per step ("[1/3] backup: Scheduled 2026-…"). */
 	log: z.string(),
+	/** Set for runs skipped by the control plane (v3 H6); absent on older APIs. */
+	reason: ScheduleRunReasonSchema.optional(),
 	startedAt: z.string(),
 	status: ScheduleRunStatusSchema,
 	/** "schedule" (cron), "manual" (run now). */
@@ -148,8 +172,20 @@ export const ScheduleRunSchema = z.object({
 });
 export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
 
+/** The user who created a schedule; its runs are checked against their access (v3 H6). */
+export const ScheduleCreatorSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+});
+export type ScheduleCreator = z.infer<typeof ScheduleCreatorSchema>;
+
 export const ScheduleDtoSchema = z.object({
 	createdAt: z.string(),
+	/**
+	 * Creator (v3 H6). Absent on older APIs; null when the creator is unknown
+	 * (schedules created before v3 or a deleted user).
+	 */
+	createdBy: ScheduleCreatorSchema.nullable().optional(),
 	cron: z.string(),
 	enabled: z.boolean(),
 	id: z.string(),

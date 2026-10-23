@@ -9,6 +9,7 @@
     "schedules",
     "players",
     "mods",
+    "notifications",
     "websocket"
   ]
 }

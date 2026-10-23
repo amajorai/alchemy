@@ -1,13 +1,16 @@
 import { hostname } from "node:os";
 
-import { toScheduleDto } from "@alchemy/db/dto";
+import { toScheduleDto, type UserSummary } from "@alchemy/db/dto";
 import { isObjectIdString } from "@alchemy/db/ids";
+import { GameServer } from "@alchemy/db/models/game-server.model";
 import { Schedule, type ScheduleDoc } from "@alchemy/db/models/schedule.model";
 import type { ScheduleRunStatus } from "@alchemy/shared/schedules";
 
 import { conflict, notFound, serviceUnavailable } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import { logActivity } from "../services/activity";
+import { creatorAccess, creatorMayRun } from "../services/schedule-access";
+import { findUser } from "../services/users";
 import { nextRun } from "./cron";
 import {
 	appendLog,
@@ -140,6 +143,7 @@ export class Scheduler {
 				this.launch(claimed);
 				started += 1;
 			}
+			this.lastTickAt = new Date();
 		} finally {
 			this.ticking = false;
 		}
@@ -248,13 +252,79 @@ export class Scheduler {
 		this.active.set(id, { abort, done });
 	}
 
-	private publish(doc: ScheduleDoc | null): void {
+	/** Last completed tick (v3 H12 readiness); null before the first. */
+	lastTickAt: Date | null = null;
+
+	/** Tick interval (readiness: stale after 3x). */
+	get intervalMs(): number {
+		return this.tickMs;
+	}
+
+	private publish(
+		doc: ScheduleDoc | null,
+		creator: UserSummary | null = null
+	): void {
 		if (doc) {
 			this.deps.bus.publish(doc.serverId.toString(), {
-				schedule: toScheduleDto(doc),
+				schedule: toScheduleDto(doc, creator),
 				type: "schedule",
 			});
 		}
+	}
+
+	/**
+	 * v3 H6: before every run, the creator must still hold every permission
+	 * the steps need. Otherwise the run is skipped with reason
+	 * `creator_lost_permission`, the schedule disabled and the lock released.
+	 * Returns true when the run may go ahead.
+	 */
+	private async checkCreator(
+		schedule: ScheduleDoc,
+		creator: UserSummary | null
+	): Promise<boolean> {
+		const server = await GameServer.findById(schedule.serverId)
+			.select({ status: 1, userId: 1 })
+			.lean()
+			.exec();
+		// A missing server is reported by the steps ("Server no longer exists").
+		if (!server) {
+			return true;
+		}
+		const access = await creatorAccess(server, schedule.userId);
+		if (creatorMayRun(access, schedule.steps)) {
+			return true;
+		}
+		const message = `Skipped and disabled: ${creator?.name ?? "the creator"} no longer has the permissions this schedule needs`;
+		const skipped = await Schedule.findOneAndUpdate(
+			{ _id: schedule._id, lockedBy: this.instanceId },
+			{
+				$set: {
+					enabled: false,
+					"lastRun.finishedAt": new Date(),
+					"lastRun.log": message,
+					"lastRun.reason": "creator_lost_permission",
+					"lastRun.status": "skipped",
+					lockedBy: null,
+					lockedUntil: null,
+					nextRunAt: null,
+				},
+			},
+			{ returnDocument: "after" }
+		).exec();
+		this.publish(skipped, creator);
+		await logActivity({
+			message: `Schedule "${schedule.name}" disabled: its creator lost the permissions to run it`,
+			metadata: {
+				createdBy: schedule.userId,
+				reason: "creator_lost_permission",
+				scheduleId: schedule._id.toString(),
+				status: "skipped",
+			},
+			serverId: schedule.serverId.toString(),
+			type: "schedule.disabled",
+			userId: null,
+		});
+		return false;
 	}
 
 	private async execute(
@@ -268,7 +338,11 @@ export class Scheduler {
 		let text = "";
 		let pendingLines = 0;
 		let flushing: Promise<void> = Promise.resolve();
-		this.publish(schedule);
+		const creator = await findUser(schedule.userId);
+		if (!(await this.checkCreator(schedule, creator))) {
+			return;
+		}
+		this.publish(schedule, creator);
 
 		const flush = () => {
 			const snapshot = text;
@@ -278,7 +352,7 @@ export class Scheduler {
 					{ $set: { "lastRun.log": snapshot } },
 					{ returnDocument: "after" }
 				).exec();
-				this.publish(doc);
+				this.publish(doc, creator);
 			});
 			return flushing;
 		};
@@ -298,6 +372,7 @@ export class Scheduler {
 				timings: this.timings,
 			},
 			{
+				id: id.toString(),
 				name: schedule.name,
 				onlyWhenEmpty: schedule.onlyWhenEmpty,
 				serverId,
@@ -325,7 +400,7 @@ export class Scheduler {
 				scheduleId: id.toString(),
 			});
 		}
-		this.publish(finished);
+		this.publish(finished, creator);
 		await logActivity({
 			message: `Schedule "${schedule.name}" ${status}${trigger === "manual" ? " (run now)" : ""}`,
 			metadata: {

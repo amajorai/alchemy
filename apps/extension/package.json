@@ -11,6 +11,7 @@
     "dev": "wxt --port 5555",
     "dev:firefox": "wxt -b firefox",
     "postinstall": "wxt prepare",
+    "test": "bun test",
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox"
   },

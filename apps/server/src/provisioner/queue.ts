@@ -1,10 +1,17 @@
-import { toObjectId } from "@alchemy/db/ids";
+import { isObjectIdString, toObjectId } from "@alchemy/db/ids";
 import {
 	ProvisionJob,
 	type ProvisionJobContext,
 	type ProvisionJobDoc,
+	type ProvisionJobFields,
 } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
+import type { Types } from "mongoose";
+
+/** A job loaded without its log (`list`). */
+export type ProvisionJobLean = Omit<ProvisionJobFields, "log"> & {
+	_id: Types.ObjectId;
+};
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
@@ -13,6 +20,25 @@ export interface EnqueueOptions {
 	context?: ProvisionJobContext;
 	maxAttempts?: number;
 	runAfter?: Date;
+}
+
+/** `list()`'s query (uses the {serverId, createdAt} index). */
+export function jobListQuery(serverId: string, limit: number) {
+	return ProvisionJob.find({ serverId: toObjectId(serverId) })
+		.sort({ createdAt: -1 })
+		.limit(limit)
+		.select({ log: 0 });
+}
+
+/** `claimNext()`'s candidate query (uses the {status, createdAt} index). */
+export function claimCandidatesQuery(busy: readonly Types.ObjectId[]) {
+	return ProvisionJob.find({
+		serverId: { $nin: busy },
+		status: "queued",
+	})
+		.sort({ createdAt: 1 })
+		.limit(200)
+		.select({ _id: 1, runAfter: 1, serverId: 1 });
 }
 
 /** Mongo-backed provision job queue. Jobs for one server are strictly serialized. */
@@ -30,7 +56,9 @@ export class JobQueue {
 			action,
 			serverId: toObjectId(serverId),
 			status: "queued",
-		}).exec();
+		})
+			.select("-log")
+			.exec();
 		if (existing) {
 			if (options.context && !existing.context) {
 				existing.context = options.context;
@@ -87,10 +115,24 @@ export class JobQueue {
 		}).exec();
 	}
 
-	list(serverId: string, limit = 20): Promise<ProvisionJobDoc[]> {
-		return ProvisionJob.find({ serverId: toObjectId(serverId) })
-			.sort({ createdAt: -1 })
-			.limit(limit)
+	/** Newest jobs of a server, without their logs (v3 H8). */
+	list(serverId: string, limit = 20): Promise<ProvisionJobLean[]> {
+		return jobListQuery(serverId, limit).lean<ProvisionJobLean[]>().exec();
+	}
+
+	/** One job of a server with its full (redacted) log; null when unknown. */
+	findForServer(
+		serverId: string,
+		jobId: string
+	): Promise<(ProvisionJobFields & { _id: Types.ObjectId }) | null> {
+		if (!isObjectIdString(jobId)) {
+			return Promise.resolve(null);
+		}
+		return ProvisionJob.findOne({
+			_id: toObjectId(jobId),
+			serverId: toObjectId(serverId),
+		})
+			.lean<ProvisionJobFields & { _id: Types.ObjectId }>()
 			.exec();
 	}
 
@@ -106,15 +148,7 @@ export class JobQueue {
 		const busy = await ProvisionJob.distinct("serverId", {
 			status: "running",
 		}).exec();
-		const candidates = await ProvisionJob.find({
-			serverId: { $nin: busy },
-			status: "queued",
-		})
-			.sort({ createdAt: 1 })
-			.limit(200)
-			.select({ _id: 1, runAfter: 1, serverId: 1 })
-			.lean()
-			.exec();
+		const candidates = await claimCandidatesQuery(busy).lean().exec();
 		const seen = new Set<string>();
 		for (const candidate of candidates) {
 			const key = candidate.serverId.toString();

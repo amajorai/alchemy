@@ -24,7 +24,12 @@ import {
 	statusAfterFailure,
 	statusAfterSuccess,
 } from "../src/provisioner/lifecycle";
-import { redactSecrets, restoreRedacted } from "../src/routes/ai";
+import {
+	redactSecrets,
+	restoreRedacted,
+	scrubValues,
+	secretVariableValues,
+} from "../src/routes/ai";
 import { buildCatalog } from "../src/routes/catalog";
 import { isAllowedOrigin, socketOrigins } from "../src/routes/socket";
 import {
@@ -282,6 +287,12 @@ describe("misc helpers", () => {
 		expect(config.cpuLimit).toBe(4);
 		expect(config.env.MEMORY).toBe("7424M");
 		expect(config.env.MOTD).toBe("hi");
+		expect(config.ports).toEqual([
+			{ port: 25_565, protocol: "tcp", public: true },
+			{ port: 25_575, protocol: "tcp", public: false },
+		]);
+		expect(config.container.capAdd).toContain("SETUID");
+		expect(config.container.pidsLimit).toBe(2048);
 		expect(config.autoStart).toBe(true);
 		const local = buildRuntimeConfig({
 			desiredState: "hibernated",
@@ -292,7 +303,9 @@ describe("misc helpers", () => {
 		});
 		expect(local.autoStart).toBe(false);
 		expect(local.env.FAKE_GAME_PORT).toBe("41000");
-		expect(local.ports).toEqual([{ port: 41_000, protocol: "tcp" }]);
+		expect(local.ports).toEqual([
+			{ port: 41_000, protocol: "tcp", public: true },
+		]);
 		expect(local.query).toBe("minecraft");
 	});
 
@@ -385,5 +398,43 @@ describe("AI file redaction", () => {
 		expect(restoreRedacted("rcon.password=newpass", original)).toBe(
 			"rcon.password=newpass"
 		);
+	});
+
+	test("hides Source-style whitespace-separated cvars", () => {
+		const cfg = [
+			'hostname "My server"',
+			'rcon_password "Abc123secret"',
+			"sv_password x",
+			"sv_setsteamaccount TOKEN123",
+			"password =",
+		].join("\n");
+		const redacted = redactSecrets(cfg);
+		expect(redacted).not.toContain("Abc123secret");
+		expect(redacted).not.toContain("TOKEN123");
+		expect(redacted.split("\n")).toEqual([
+			'hostname "My server"',
+			"rcon_password [redacted]",
+			"sv_password [redacted]",
+			"sv_setsteamaccount [redacted]",
+			// No value, nothing to hide.
+			"password =",
+		]);
+		expect(
+			restoreRedacted(
+				'hostname "a"\nrcon_password [redacted]',
+				'rcon_password "Abc"'
+			)
+		).toBe('hostname "a"\nrcon_password "Abc"');
+	});
+
+	test("scrubs the server's own secret variable values anywhere", () => {
+		const values = secretVariableValues({
+			gameId: "cs2",
+			variables: new Map([["CS2_RCONPW", "generated-rcon-secret"]]),
+		});
+		expect(values).toContain("generated-rcon-secret");
+		expect(
+			scrubValues("exec +rcon_password generated-rcon-secret", values)
+		).toBe("exec +rcon_password [redacted]");
 	});
 });

@@ -2,12 +2,16 @@ import type {
 	ApiError,
 	ChangePlanResponse,
 	CheckoutResponse,
+	CreateNotificationChannelResponse,
 	CreateServerInput,
 	CreateServerResponse,
 	GameServerDto,
+	JobDetailDto,
+	NotificationChannelDto,
+	NotificationChannelsResponse,
+	NotificationTestResponse,
 	PlayerListsResponse,
 	PowerAction,
-	ProvisionJobDto,
 	UpdateServerInput,
 } from "@alchemy/shared/api";
 import type { GameDefinition } from "@alchemy/shared/games";
@@ -19,6 +23,10 @@ import type {
 	ModSearchResponse,
 	ModVersionsResponse,
 } from "@alchemy/shared/mods";
+import type {
+	NotificationChannelInput,
+	UpdateNotificationChannelInput,
+} from "@alchemy/shared/notifications";
 import type {
 	AcceptInviteResponse,
 	CreateInviteInput,
@@ -51,6 +59,8 @@ import type {
 	SchedulesResponse,
 	UpdateScheduleInput,
 } from "@alchemy/shared/schedules";
+
+import type { JobListResponse } from "@/lib/panel/jobs";
 
 export const SERVER_URL =
 	process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3000";
@@ -284,8 +294,11 @@ export const api = {
 		preview: (token: string) =>
 			request<InvitePreview>("GET", `/invites/${enc(token)}`),
 	},
-	jobs: (id: string) =>
-		request<{ jobs: ProvisionJobDto[] }>("GET", `/servers/${id}/jobs`),
+	/** Full redacted log of one job (v3 H7) [settings]; 403/404 without access or on older APIs. */
+	jobDetail: (id: string, jobId: string) =>
+		request<JobDetailDto>("GET", `/servers/${id}/jobs/${enc(jobId)}`),
+	/** Job history: v3 summaries, or full pre-v3 jobs from older APIs. */
+	jobs: (id: string) => request<JobListResponse>("GET", `/servers/${id}/jobs`),
 
 	listServers: () => request<{ servers: GameServerDto[] }>("GET", "/servers"),
 
@@ -340,6 +353,41 @@ export const api = {
 			request<ModVersionsResponse>(
 				"GET",
 				`/servers/${id}/mods/projects/${enc(projectId)}/versions`
+			),
+	},
+
+	/** Event notification channels (v3 F1) [settings]; 404 on older APIs. */
+	notifications: {
+		create: (id: string, input: NotificationChannelInput) =>
+			request<CreateNotificationChannelResponse>(
+				"POST",
+				`/servers/${id}/notifications`,
+				input as Json
+			),
+		delete: (id: string, channelId: string) =>
+			request<{ ok: true }>(
+				"DELETE",
+				`/servers/${id}/notifications/${enc(channelId)}`
+			),
+		list: (id: string) =>
+			request<NotificationChannelsResponse>(
+				"GET",
+				`/servers/${id}/notifications`
+			),
+		test: (id: string, channelId: string) =>
+			request<NotificationTestResponse>(
+				"POST",
+				`/servers/${id}/notifications/${enc(channelId)}/test`
+			),
+		update: (
+			id: string,
+			channelId: string,
+			input: UpdateNotificationChannelInput
+		) =>
+			request<NotificationChannelDto>(
+				"PATCH",
+				`/servers/${id}/notifications/${enc(channelId)}`,
+				input as Json
 			),
 	},
 

@@ -2,6 +2,9 @@ import { localState } from "alchemy";
 import { postgresState } from "alchemy/State/PostgresState";
 import { Redacted } from "effect";
 
+/** Advisory-lock key prefix of the Postgres store (shared with scripts/migrate-state.ts). */
+export const STATE_LOCK_KEY_PREFIX = "alchemy-game-cloud";
+
 /**
  * State store shared by both stacks.
  *
@@ -24,7 +27,7 @@ export const stateLayer = (env: NodeJS.ProcessEnv = process.env) => {
 			);
 		}
 		return postgresState({
-			lockKeyPrefix: "alchemy-game-cloud",
+			lockKeyPrefix: STATE_LOCK_KEY_PREFIX,
 			url: Redacted.make(url),
 		});
 	}

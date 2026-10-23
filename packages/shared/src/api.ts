@@ -1,11 +1,16 @@
 import { z } from "zod";
 
 import { GameIdSchema } from "./games";
+import {
+	NotificationEventSchema,
+	NotificationKindSchema,
+} from "./notifications";
 import { ServerAccessSchema } from "./permissions";
 import { LocationIdSchema, PlanIdSchema } from "./plans";
 import { PlayersSnapshotSchema } from "./players";
 import {
 	BackupSchema,
+	DiskLevelSchema,
 	FileEntrySchema,
 	PowerStateSchema,
 	StatsSchema,
@@ -101,6 +106,14 @@ import { ScheduleDtoSchema } from "./schedules";
  * Internal (no session; `Authorization: Bearer <WAKER_TOKEN>`, see `@alchemy/shared/waker`):
  *   GET    /internal/waker/v1/assignments        -> WakerAssignmentsResponse
  *   POST   /internal/waker/v1/wake  WakeRequest  -> WakeResponse
+ *
+ * ---- v3 ------------------------------------------------------------------
+ *   GET    /api/servers/:id/jobs                 -> JobsResponse (JobSummaryDto[], no log)  [none]   (H7/H8)
+ *   GET    /api/servers/:id/jobs/:jobId          -> JobDetailDto (full, redacted log)       [settings] (H7)
+ *   GET    /api/servers/:id/notifications …      -> see `@alchemy/shared/notifications`     [settings] (F1)
+ *   GET    /health/live                          -> { ok: true }                            (H12; no auth)
+ *   GET    /health/ready                         -> HealthReadyDto (200, or 503 when not ready) (H12; no auth)
+ * v3 error codes: `disk_full` (507, agent RPC refused: the Volume is full).
  *
  * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
  * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
@@ -299,6 +312,73 @@ export const ProvisionActionSchema = z.enum([
 ]);
 export type ProvisionAction = z.infer<typeof ProvisionActionSchema>;
 
+export const ProvisionJobStatusSchema = z.enum([
+	"queued",
+	"running",
+	"succeeded",
+	"failed",
+	"canceled",
+]);
+export type ProvisionJobStatus = z.infer<typeof ProvisionJobStatusSchema>;
+
+/**
+ * Coarse cause of a failed job (v3 H7), safe to show to every member
+ * (the raw error and log are `settings`-only).
+ */
+export const JobErrorClassSchema = z.enum([
+	/** Hetzner refused: quota, server type or location unavailable. */
+	"provider_capacity",
+	/** Hetzner API rate limit (429). */
+	"provider_rate_limited",
+	/** Hetzner API or network error. */
+	"provider_error",
+	/** The agent did not connect / the deploy timed out. */
+	"timeout",
+	/** The job was canceled or aborted (drain, delete). */
+	"canceled",
+	"internal",
+]);
+export type JobErrorClass = z.infer<typeof JobErrorClassSchema>;
+
+/** Bytes of the log tail stored and returned with a job summary (v3 H8). */
+export const JOB_LOG_TAIL_BYTES = 4 * 1024;
+
+/** GET /api/servers/:id/jobs item (v3 H7/H8): no raw log, visible to every member. */
+export const JobSummaryDtoSchema = z.object({
+	action: ProvisionActionSchema,
+	attempts: z.number(),
+	createdAt: z.string(),
+	errorClass: JobErrorClassSchema.optional(),
+	finishedAt: z.string().nullable(),
+	id: z.string(),
+	/**
+	 * Last ~JOB_LOG_TAIL_BYTES of the redacted log. Only included for
+	 * callers with `settings` (or the owner); absent otherwise.
+	 */
+	logTail: z.string().optional(),
+	serverId: z.string(),
+	startedAt: z.string().nullable(),
+	status: ProvisionJobStatusSchema,
+});
+export type JobSummaryDto = z.infer<typeof JobSummaryDtoSchema>;
+
+/** GET /api/servers/:id/jobs/:jobId (v3 H7) [settings]: the full redacted log. */
+export const JobDetailDtoSchema = JobSummaryDtoSchema.extend({
+	error: z.string().nullable(),
+	log: z.string(),
+});
+export type JobDetailDto = z.infer<typeof JobDetailDtoSchema>;
+
+export const JobsResponseSchema = z.object({
+	jobs: z.array(JobSummaryDtoSchema),
+});
+export type JobsResponse = z.infer<typeof JobsResponseSchema>;
+
+/**
+ * Pre-v3 job DTO (full log for every member). Kept for older clients; v3
+ * APIs return {@link JobSummaryDto} from `/jobs` and {@link JobDetailDto}
+ * from `/jobs/:jobId`.
+ */
 export const ProvisionJobDtoSchema = z.object({
 	action: ProvisionActionSchema,
 	attempts: z.number(),
@@ -309,7 +389,7 @@ export const ProvisionJobDtoSchema = z.object({
 	log: z.string(),
 	serverId: z.string(),
 	startedAt: z.string().nullable(),
-	status: z.enum(["queued", "running", "succeeded", "failed", "canceled"]),
+	status: ProvisionJobStatusSchema,
 });
 export type ProvisionJobDto = z.infer<typeof ProvisionJobDtoSchema>;
 
@@ -340,6 +420,11 @@ export const ServerSocketMessageSchema = z.discriminatedUnion("type", [
 		progress: z.number(),
 		type: z.literal("install"),
 	}),
+	/**
+	 * Job progress. v3 H7: `logAppend` carries redacted log lines only for
+	 * sockets with `settings` (or the owner); other sockets receive the
+	 * status change with `logAppend: ""`.
+	 */
 	z.object({
 		jobId: z.string(),
 		logAppend: z.string(),
@@ -360,6 +445,17 @@ export const ServerSocketMessageSchema = z.discriminatedUnion("type", [
 		access: ServerAccessSchema.nullable(),
 		type: z.literal("access"),
 	}),
+	/**
+	 * Disk usage crossed a threshold (v3 H9, agents with "disk-events");
+	 * `level: null` once usage fell back below every threshold. Sent to
+	 * every socket of the server.
+	 */
+	z.object({
+		at: z.string(),
+		level: DiskLevelSchema.nullable(),
+		type: z.literal("disk"),
+		usedPct: z.number(),
+	}),
 ]);
 export type ServerSocketMessage = z.infer<typeof ServerSocketMessageSchema>;
 
@@ -373,6 +469,117 @@ export const ClientSocketMessageSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("ping") }),
 ]);
 export type ClientSocketMessage = z.infer<typeof ClientSocketMessageSchema>;
+
+// ---------------------------------------------------------------------------
+// Health (v3 H12)
+// ---------------------------------------------------------------------------
+
+/** GET /health/live. */
+export const HealthLiveDtoSchema = z.object({ ok: z.literal(true) });
+export type HealthLiveDto = z.infer<typeof HealthLiveDtoSchema>;
+
+const LoopHealthSchema = z.object({
+	/** ISO time of the loop's last completed tick; null before the first. */
+	lastTickAt: z.string().nullable(),
+});
+
+/**
+ * GET /health/ready. `ok` is false (HTTP 503) when Mongo is unreachable or
+ * any loop's last tick is older than 3x its interval, or while draining.
+ */
+export const HealthReadyDtoSchema = z.object({
+	agents: z.object({
+		connected: z.number().int().min(0),
+		unreachable: z.number().int().min(0),
+	}),
+	/** Servers whose agent build is older than the current bundle (F4); absent until F4 ships. */
+	agentsOutdated: z.number().int().min(0).optional(),
+	/** SIGTERM received: the provisioner stopped claiming and waits for running jobs. */
+	draining: z.boolean(),
+	mongo: z.object({
+		latencyMs: z.number().nullable(),
+		ok: z.boolean(),
+	}),
+	ok: z.boolean(),
+	provisioner: LoopHealthSchema.extend({
+		/** Age of the oldest queued job in seconds; null when none is queued. */
+		oldestQueuedAgeSec: z.number().nullable(),
+		queued: z.number().int().min(0),
+		running: z.number().int().min(0),
+	}),
+	scheduler: LoopHealthSchema,
+	/** Alchemy state backend and its last backup (H13); `lastBackupAt` null when unknown. */
+	state: z.object({
+		kind: z.string(),
+		lastBackupAt: z.string().nullable(),
+	}),
+	usage: z.object({
+		/** Usage records not reported to Polar for over an hour. */
+		pendingOlderThan1h: z.number().int().min(0),
+	}),
+	/** Seconds since each location's waker last polled. */
+	wakers: z.record(z.string(), z.number()),
+});
+export type HealthReadyDto = z.infer<typeof HealthReadyDtoSchema>;
+
+// ---------------------------------------------------------------------------
+// Notifications (v3 F1); inputs live in `@alchemy/shared/notifications`
+// ---------------------------------------------------------------------------
+
+export const NotificationChannelDtoSchema = z.object({
+	createdAt: z.string(),
+	/**
+	 * "too_many_failures" when auto-disabled after NOTIFICATION_MAX_FAILURES;
+	 * "creator_lost_permission" when the member who added it lost access.
+	 */
+	disabledReason: z
+		.enum(["too_many_failures", "creator_lost_permission"])
+		.nullable(),
+	enabled: z.boolean(),
+	events: z.array(NotificationEventSchema),
+	/** Consecutive failed deliveries (reset by a success or re-enabling). */
+	failCount: z.number().int().min(0),
+	id: z.string(),
+	kind: NotificationKindSchema,
+	lastDeliveredAt: z.string().nullable(),
+	lastError: z.string().nullable(),
+	name: z.string().nullable(),
+	serverId: z.string(),
+	/** `maskNotificationTarget(kind, target)`; the stored target is encrypted and never returned. */
+	targetPreview: z.string(),
+	updatedAt: z.string(),
+});
+export type NotificationChannelDto = z.infer<
+	typeof NotificationChannelDtoSchema
+>;
+
+export const NotificationChannelsResponseSchema = z.object({
+	channels: z.array(NotificationChannelDtoSchema),
+});
+export type NotificationChannelsResponse = z.infer<
+	typeof NotificationChannelsResponseSchema
+>;
+
+export const CreateNotificationChannelResponseSchema = z.object({
+	channel: NotificationChannelDtoSchema,
+	/**
+	 * Webhook channels: the signing secret (`whsec_…`), returned only once.
+	 * Null for other kinds.
+	 */
+	signingSecret: z.string().nullable(),
+});
+export type CreateNotificationChannelResponse = z.infer<
+	typeof CreateNotificationChannelResponseSchema
+>;
+
+/** POST /api/servers/:id/notifications/:nid/test. */
+export const NotificationTestResponseSchema = z.object({
+	error: z.string().nullable(),
+	ok: z.boolean(),
+});
+export type NotificationTestResponse = z.infer<
+	typeof NotificationTestResponseSchema
+>;
 
 export const FileListResponseSchema = z.object({
 	entries: z.array(FileEntrySchema),
@@ -391,6 +598,11 @@ export const FileListResponseSchema = z.object({
 export const GameServerStackEnvSchema = z.object({
 	/** Plain agent token; the control plane stores only its sha256. */
 	GS_AGENT_TOKEN: z.string().min(32),
+	/**
+	 * v3 H4: "1" lets the game container open outbound SMTP (tcp/25, 465,
+	 * 587); anything else (default) drops it in the egress rules.
+	 */
+	GS_ALLOW_SMTP: z.enum(["0", "1"]).optional(),
 	/** Public base URL of the API server the agent dials (https://api.example.com). */
 	GS_CONTROL_PLANE_URL: z.string().url(),
 	/** Optional Hetzner DNS zone name for `<slug>.<zone>` records (e.g. "play.example.com"). */
@@ -404,6 +616,8 @@ export const GameServerStackEnvSchema = z.object({
 	GS_SLUG: z.string().regex(/^[a-z0-9-]{3,40}$/),
 	/** Optional comma separated SSH public keys for operator break-glass access. */
 	GS_SSH_KEYS: z.string().optional(),
+	/** v3 H2 phase 2: "1" enables Docker userns-remap on the VM. Off by default. */
+	GS_USERNS_REMAP: z.enum(["0", "1"]).optional(),
 	/**
 	 * Numeric Hetzner server id of the location's waker VM (F1). When set
 	 * and GS_RUNNING=false, the stack assigns the Floating IP to the waker

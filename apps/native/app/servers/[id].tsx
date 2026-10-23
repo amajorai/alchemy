@@ -27,6 +27,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionButton } from "@/components/action-button";
 import { ConsoleView } from "@/components/console-view";
 import { CopyAddress } from "@/components/copy-address";
+import { DiskBanner } from "@/components/disk-banner";
+import { JobsList } from "@/components/jobs-list";
+import { PlanList } from "@/components/plan-list";
 import { PlayersView } from "@/components/players-view";
 import { StatsGrid } from "@/components/stats-grid";
 import { PowerChip, SharedChip, StatusChip } from "@/components/status-chip";
@@ -34,6 +37,7 @@ import {
 	type ServerAction,
 	useServerActions,
 } from "@/hooks/use-server-actions";
+import { useServerJobs } from "@/hooks/use-server-jobs";
 import { useServerSocket } from "@/hooks/use-server-socket";
 import { useWakerLocations } from "@/hooks/use-waker-locations";
 import {
@@ -46,6 +50,7 @@ import {
 	isShared,
 	wakesOnConnect,
 } from "@/lib/api";
+import { resolveDiskAlert } from "@/lib/disk";
 import {
 	formatRelative,
 	gameName,
@@ -53,6 +58,7 @@ import {
 	locationLabel,
 	planName,
 } from "@/lib/format";
+import type { JobRow } from "@/lib/jobs";
 
 type Tab = "overview" | "console" | "players";
 
@@ -221,6 +227,7 @@ function PowerSection({
 }
 
 function Overview({
+	jobs,
 	onRefresh,
 	onRun,
 	pending,
@@ -229,6 +236,7 @@ function Overview({
 	server,
 	socket,
 }: {
+	jobs: JobRow[];
 	onRefresh: () => void;
 	onRun: (action: ServerAction) => void;
 	pending: ServerAction | null;
@@ -240,6 +248,7 @@ function Overview({
 	const accent = useThemeColor("accent");
 	const plan = getPlan(server.planId);
 	const active = server.status === "active";
+	const diskAlert = active ? resolveDiskAlert(socket.disk, socket.stats) : null;
 
 	return (
 		<ScrollView
@@ -271,6 +280,7 @@ function Overview({
 				{server.statusMessage ? (
 					<Text className="text-muted text-sm">{server.statusMessage}</Text>
 				) : null}
+				{diskAlert ? <DiskBanner alert={diskAlert} /> : null}
 				{socket.install && powerState === "installing" ? (
 					<InstallProgress install={socket.install} />
 				) : null}
@@ -306,7 +316,11 @@ function Overview({
 				/>
 			</View>
 
+			<JobsList jobs={jobs} />
+
 			<ServerDetails server={server} />
+
+			{can(server, "billing") ? <PlansSection server={server} /> : null}
 		</ScrollView>
 	);
 }
@@ -399,6 +413,24 @@ function ServerDetails({ server }: { server: GameServerDto }) {
 			<DetailRow label="Last seen" value={formatRelative(server.lastSeenAt)} />
 			{server.ipv4 ? <DetailRow label="IPv4" value={server.ipv4} /> : null}
 		</Surface>
+	);
+}
+
+/** Plans for this game in price order, current and recommended marked (v3 U1). */
+function PlansSection({ server }: { server: GameServerDto }) {
+	return (
+		<View className="gap-2">
+			<Text className="font-semibold text-foreground">Plans</Text>
+			<PlanList
+				currentPlanId={server.planId}
+				gameId={server.gameId}
+				mode={server.billing.mode}
+			/>
+			<Text className="text-muted text-xs">
+				Change the plan from Settings in the web panel. The server restarts on
+				the new plan in a few minutes.
+			</Text>
+		</View>
 	);
 }
 
@@ -573,6 +605,11 @@ export default function ServerDetailScreen() {
 
 	const socketEnabled = server !== null && server.status !== "deleted";
 	const socket = useServerSocket(id, socketEnabled);
+	const jobs = useServerJobs(
+		socketEnabled ? id : "",
+		server?.status ?? null,
+		socket.jobsVersion
+	);
 
 	// The socket pushes fresh DTOs; prefer them over the last REST snapshot.
 	useEffect(() => {
@@ -657,6 +694,7 @@ export default function ServerDetailScreen() {
 			) : null}
 			{currentTab === "overview" ? (
 				<Overview
+					jobs={jobs.rows}
 					onRefresh={onRefresh}
 					onRun={onRun}
 					pending={pending}

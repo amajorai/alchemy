@@ -20,7 +20,14 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,6 +57,11 @@ const BUN_CANDIDATES = [
 	"/usr/bin/bun",
 ];
 /**
+ * Pinned Bun installer written by cloud-init (`BUN_INSTALLER_PATH` in
+ * packages/infra/src/cloud-init.ts).
+ */
+const BUN_INSTALLER = "/usr/local/sbin/alchemy-install-bun";
+/**
  * SIGKILL backstop after a stop signal. The agent's graceful stop (game stop
  * command, then SIGTERM/`docker stop`) takes up to ~60s.
  */
@@ -61,6 +73,9 @@ const STOP_TIMEOUT_MS = 90_000;
  */
 const UNIT_STOP_TIMEOUT_SEC = 120;
 const STOP_TIMEOUT_DROP_IN = "50-alchemy-stop-timeout.conf";
+/** The container egress policy unit cloud-init writes (v3 H4). */
+export const EGRESS_UNIT = "alchemy-egress.service";
+const EGRESS_UNIT_FILE = `/etc/systemd/system/${EGRESS_UNIT}`;
 const UNIT_FROM_CGROUP = /\/([A-Za-z0-9:_.@-]+\.service)$/m;
 
 /**
@@ -97,21 +112,30 @@ const findBun = (): string | undefined => {
 	return BUN_CANDIDATES.find((candidate) => existsSync(candidate));
 };
 
-/** Cloud-init installs Bun; this is a fallback for VMs where it did not. */
+/**
+ * Cloud-init installs Bun. If it did not (a transient download failure),
+ * run the pinned, checksum-verified installer cloud-init wrote
+ * ({@link BUN_INSTALLER}); never `curl | bash` (v3 H5). Without the
+ * installer the unit fails and systemd retries.
+ */
 const ensureBun = (): string => {
 	const found = findBun();
 	if (found) {
 		return found;
 	}
-	log("bun not found, installing it to /usr/local/bin");
-	const result = spawnSync(
-		"/bin/sh",
-		["-c", "curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash"],
-		{ env: { ...process.env, HOME: "/root" }, stdio: "inherit" }
-	);
+	if (!existsSync(BUN_INSTALLER)) {
+		throw new Error(
+			`bun is not installed and ${BUN_INSTALLER} is missing (set AGENT_BUN_PATH or reprovision the VM)`
+		);
+	}
+	log(`bun not found, running ${BUN_INSTALLER}`);
+	const result = spawnSync(BUN_INSTALLER, [], {
+		env: { ...process.env, HOME: "/root" },
+		stdio: "inherit",
+	});
 	const installed = findBun();
 	if (result.status !== 0 || !installed) {
-		throw new Error("bun is not installed and could not be installed");
+		throw new Error(`bun is not installed and ${BUN_INSTALLER} failed`);
 	}
 	return installed;
 };
@@ -161,6 +185,63 @@ const ensureStopTimeout = (): void => {
 	}
 };
 
+export interface EgressPolicyDeps {
+	readonly exists: (path: string) => boolean;
+	/** Runs a command to completion and returns its exit status. */
+	readonly run: (command: string, args: readonly string[]) => number | null;
+}
+
+const defaultEgressDeps: EgressPolicyDeps = {
+	exists: existsSync,
+	run: (command, args) =>
+		spawnSync(command, [...args], { stdio: "inherit" }).status,
+};
+
+/**
+ * v3 H4: apply the container egress policy before the agent can start (or
+ * autostart) a game container. `systemctl start` on the oneshot unit runs
+ * `alchemy-egress` (or waits for a run the timer already started); the
+ * script exits non-zero unless the game bridge's DOCKER-USER jump is in
+ * place. On failure the launcher refuses to run the agent and systemd
+ * retries in 5 seconds, so a game never runs without the policy. Hosts
+ * provisioned before H4 have no unit and are left as they are.
+ */
+export const ensureEgressPolicy = (
+	deps: EgressPolicyDeps = defaultEgressDeps
+): void => {
+	if (!deps.exists(EGRESS_UNIT_FILE)) {
+		return;
+	}
+	const status = deps.run("systemctl", ["start", EGRESS_UNIT]);
+	if (status !== 0) {
+		throw new Error(
+			`${EGRESS_UNIT} failed (exit ${status ?? "signal"}); refusing to start the agent without the container egress policy (journalctl -u ${EGRESS_UNIT})`
+		);
+	}
+};
+
+/**
+ * v3 H3: the unit directory holds the agent token (`env`). On every start
+ * make it root-only (`700` dir, `600` env) and refuse to run when either is
+ * not owned by root — game containers and file-manager helpers run as the
+ * game's uid and must never be able to read or swap them.
+ */
+export const hardenUnitDir = (unitDir: string): void => {
+	const envFile = join(unitDir, "env");
+	chmodSync(unitDir, 0o700);
+	if (existsSync(envFile)) {
+		chmodSync(envFile, 0o600);
+	}
+	for (const path of [unitDir, envFile]) {
+		const stat = statSync(path, { throwIfNoEntry: false });
+		if (stat && stat.uid !== 0) {
+			throw new Error(
+				`${path} is owned by uid ${stat.uid}, not root; refusing to start the agent`
+			);
+		}
+	}
+};
+
 /** Run the agent bundle under Bun until it exits, then exit with its code. */
 export const launchAgent = (): Promise<never> =>
 	new Promise<never>((_resolve, reject) => {
@@ -176,6 +257,13 @@ export const launchAgent = (): Promise<never> =>
 		// agent skip its graceful game stop.
 		const underSystemd = Boolean(process.env.INVOCATION_ID);
 		if (underSystemd) {
+			try {
+				hardenUnitDir(unitDir);
+				ensureEgressPolicy();
+			} catch (error) {
+				reject(error);
+				return;
+			}
 			ensureStopTimeout();
 		}
 		const bun = ensureBun();

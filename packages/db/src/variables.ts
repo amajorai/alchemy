@@ -1,7 +1,11 @@
+import { randomBytes } from "node:crypto";
+
 import {
 	type GameDefinition,
 	type GameVariable,
+	GENERATED_SECRET_BYTES,
 	getGame,
+	isWeakSecret,
 } from "@alchemy/shared/games";
 
 /** Placeholder returned to clients instead of secret variable values. */
@@ -93,6 +97,10 @@ function checkValue(def: GameVariable, value: string): string | null {
 	if (value === "") {
 		return null;
 	}
+	if (def.generate && isWeakSecret(value)) {
+		// v3 H1: "changeme" is the public image default anyone can guess.
+		return "This password is too easy to guess; choose another one";
+	}
 	switch (def.type) {
 		case "number":
 			return NUMBER_PATTERN.test(value) ? null : "Must be a number";
@@ -123,4 +131,31 @@ export function validateVariables(
 		}
 	}
 	return issues;
+}
+
+/** A fresh `generate: "random32"` value (32 base64url characters, v3 H1). */
+export function generateSecretValue(): string {
+	return randomBytes(GENERATED_SECRET_BYTES).toString("base64url");
+}
+
+/**
+ * Fill every `generate` variable of `game` that has no (or a weak) value
+ * with a fresh random secret (v3 H1). Returns the new overrides and the keys
+ * that were generated. Used on create, when a password is reset to its
+ * default, and by the cs2/tf2 migration.
+ */
+export function fillGeneratedSecrets(
+	game: GameDefinition,
+	vars: Map<string, string> | Record<string, string> | null | undefined,
+	generate: () => string = generateSecretValue
+): { generated: string[]; variables: Record<string, string> } {
+	const variables = toRecord(vars);
+	const generated: string[] = [];
+	for (const def of game.variables) {
+		if (def.generate && isWeakSecret(variables[def.key])) {
+			variables[def.key] = generate();
+			generated.push(def.key);
+		}
+	}
+	return { generated, variables };
 }

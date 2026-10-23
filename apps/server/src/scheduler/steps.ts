@@ -4,6 +4,7 @@ import { ProvisionJob } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
 import type { Backup, PowerState } from "@alchemy/shared/protocol";
 import {
+	MAX_BACKUP_KEEP_LAST,
 	renderBackupName,
 	SCHEDULE_LOG_MAX_CHARS,
 	type ScheduleRunStatus,
@@ -50,6 +51,8 @@ export const DEFAULT_STEP_TIMINGS: StepTimings = {
 };
 
 export interface RunnableSchedule {
+	/** Schedule id: tags backups for `keepLast` rotation (v3 H9). */
+	id?: string;
 	name: string;
 	onlyWhenEmpty: boolean;
 	serverId: string;
@@ -72,6 +75,12 @@ export interface RunOutcome {
 class StepFailure extends Error {}
 
 /** Game process states in which nobody can be connected. */
+/**
+ * Backups an agent holds before it refuses `backup.create` (MAX_BACKUPS in
+ * apps/agent/src/backups.ts; equal to MAX_BACKUP_KEEP_LAST).
+ */
+const AGENT_MAX_BACKUPS = MAX_BACKUP_KEEP_LAST;
+
 const GAME_DOWN_STATES: ReadonlySet<PowerState> = new Set([
 	"crashed",
 	"installing",
@@ -187,6 +196,7 @@ async function waitForJobs(
 		serverId: toObjectId(serverId),
 	})
 		.sort({ createdAt: -1 })
+		.select({ action: 1, error: 1, status: 1 })
 		.lean()
 		.exec();
 	if (last?.status === "failed") {
@@ -260,6 +270,93 @@ async function waitForBackup(
 	}
 }
 
+/**
+ * `keepLast` rotation (v3 H9): delete the oldest ready backups created by
+ * this schedule beyond `keepLast`. Backups made by hand or by other
+ * schedules are never touched. Returns how many were deleted.
+ */
+export async function rotateBackups(
+	deps: Pick<StepDeps, "hub">,
+	serverId: string,
+	scheduleId: string,
+	keepLast: number,
+	options: { onlyWhenFull?: boolean } = {}
+): Promise<number> {
+	const { backups } = await deps.hub.call(serverId, "backup.list", {});
+	if (options.onlyWhenFull && backups.length < AGENT_MAX_BACKUPS) {
+		return 0;
+	}
+	const own = backups
+		.filter(
+			(backup) => backup.scheduleId === scheduleId && backup.status === "ready"
+		)
+		.sort((a, b) => b.createdAt - a.createdAt);
+	let removed = 0;
+	for (const backup of own.slice(keepLast)) {
+		await deps.hub.call(serverId, "backup.delete", { id: backup.id });
+		removed += 1;
+	}
+	return removed;
+}
+
+/** A `backup` step: create, wait, then rotate with `keepLast` (v3 H9). */
+async function runBackupStep(
+	ctx: StepContext,
+	schedule: RunnableSchedule,
+	step: Extract<ScheduleStep, { type: "backup" }>
+): Promise<string> {
+	const { deps } = ctx;
+	const { serverId } = schedule;
+	if (!deps.hub.isConnected(serverId)) {
+		throw new StepFailure("Server is not running");
+	}
+	const server = await loadServer(deps, serverId);
+	const name = renderBackupName(step.nameTemplate, {
+		date: new Date(),
+		scheduleName: schedule.name,
+		serverName: server.name,
+		timezone: schedule.timezone,
+	});
+	// v3 H9: agents with "disk-events" tag backups with the schedule.
+	const tagged =
+		schedule.id !== undefined && deps.hub.hasFeature(serverId, "disk-events");
+	const rotateId =
+		step.keepLast !== undefined && tagged ? schedule.id : undefined;
+	let removed = 0;
+	if (rotateId !== undefined && step.keepLast !== undefined) {
+		// Make room first: the agent refuses a create once it holds
+		// AGENT_MAX_BACKUPS, which would otherwise wedge the schedule for good.
+		removed += await rotateBackups(
+			deps,
+			serverId,
+			rotateId,
+			step.keepLast - 1,
+			{ onlyWhenFull: true }
+		);
+	}
+	const backup = await waitForBackup(ctx, serverId, () =>
+		deps.hub.call(
+			serverId,
+			"backup.create",
+			tagged ? { name, scheduleId: schedule.id } : { name },
+			{ timeoutMs: rpcTimeoutFor("backup.create") }
+		)
+	);
+	if (backup.status !== "ready") {
+		throw new StepFailure(
+			`Backup "${name}" failed${backup.error ? `: ${backup.error}` : ""}`
+		);
+	}
+	const summary = `${name} (${Math.round(backup.sizeBytes / 1024 / 1024)} MiB)`;
+	if (rotateId === undefined || step.keepLast === undefined) {
+		return summary;
+	}
+	removed += await rotateBackups(deps, serverId, rotateId, step.keepLast);
+	return removed > 0
+		? `${summary}; removed ${removed} older backup${removed === 1 ? "" : "s"} of this schedule`
+		: summary;
+}
+
 async function runStep(
 	ctx: StepContext,
 	schedule: RunnableSchedule,
@@ -287,32 +384,8 @@ async function runStep(
 			});
 			return step.command;
 		}
-		case "backup": {
-			if (!deps.hub.isConnected(serverId)) {
-				throw new StepFailure("Server is not running");
-			}
-			const server = await loadServer(deps, serverId);
-			const name = renderBackupName(step.nameTemplate, {
-				date: new Date(),
-				scheduleName: schedule.name,
-				serverName: server.name,
-				timezone: schedule.timezone,
-			});
-			const backup = await waitForBackup(ctx, serverId, () =>
-				deps.hub.call(
-					serverId,
-					"backup.create",
-					{ name },
-					{ timeoutMs: rpcTimeoutFor("backup.create") }
-				)
-			);
-			if (backup.status !== "ready") {
-				throw new StepFailure(
-					`Backup "${name}" failed${backup.error ? `: ${backup.error}` : ""}`
-				);
-			}
-			return `${name} (${Math.round(backup.sizeBytes / 1024 / 1024)} MiB)`;
-		}
+		case "backup":
+			return await runBackupStep(ctx, schedule, step);
 		case "hibernate": {
 			const server = await loadServer(deps, serverId);
 			const { queued } = await queueHibernate(deps, server, null, {

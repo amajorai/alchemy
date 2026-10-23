@@ -14,6 +14,30 @@
 	html.dark {
 		color-scheme: dark;
 	}
+	/* Keep focused / scrolled-to elements clear of sticky bars (WCAG 2.4.11):
+	   the 56px header, plus the sticky PanelNav on server panel pages. */
+	html {
+		scroll-padding-top: 4rem;
+	}
+	html:has([data-panel-nav]) {
+		scroll-padding-top: 7rem;
+	}
+	/* Below lg the deploy wizard has a fixed bottom bar; toasts sit above it. */
+	@media (width < 64rem) {
+		html:has([data-mobile-deploy-bar]) {
+			--toast-offset-bottom: calc(
+				max(env(safe-area-inset-bottom), 0.75rem) +
+				76px
+			);
+			scroll-padding-bottom: 6rem;
+		}
+	}
+	/* Below md the upload queue spans the bottom edge; toasts sit above it. */
+	@media (width < 48rem) {
+		html:has([data-upload-queue]) {
+			--toast-offset-bottom: calc(var(--upload-queue-height, 0px) + 32px);
+		}
+	}
 	body {
 		font-feature-settings:
 			"rlig" 1,

@@ -7,12 +7,12 @@ import {
 	type Plan,
 } from "@alchemy/shared/plans";
 import { Button } from "@alchemy/ui/components/button";
-import { Loader2 } from "lucide-react";
+import { ArrowRight, Loader2 } from "lucide-react";
 
 import { GameIcon } from "@/components/game-icon";
+import { PriceTag } from "@/components/price-tag";
 import { formatMemory, formatRate } from "@/lib/format";
-
-type BillingMode = "subscription" | "usage" | "free";
+import type { BillingMode } from "@/lib/plans-view";
 
 export function DeploySummary({
 	game,
@@ -106,10 +106,14 @@ function PriceBlock({
 	}
 	if (billingMode === "free") {
 		return (
-			<p className="flex items-baseline justify-between">
+			<div className="flex items-start justify-between gap-4">
 				<span className="text-muted-foreground text-sm">Total</span>
-				<span className="font-semibold text-2xl tracking-[-0.04em]">Free</span>
-			</p>
+				<PriceTag className="text-right" free showNote>
+					<span className="font-mono text-sm">
+						{formatCents(plan.priceMonthlyCents)}/mo
+					</span>
+				</PriceTag>
+			</div>
 		);
 	}
 	if (billingMode === "usage") {
@@ -162,6 +166,77 @@ function SummaryRow({
 			<dd className="min-w-0 truncate text-right">
 				{children ?? <span className="text-muted-foreground">—</span>}
 			</dd>
+		</div>
+	);
+}
+
+/** Short price for the mobile bar ("$14.99/mo", "$0.022/h", "Free during beta"). */
+function shortPrice(plan: Plan, billingMode: BillingMode): string {
+	if (billingMode === "free") {
+		return "Free during beta";
+	}
+	if (billingMode === "usage") {
+		return `${formatRate(plan.priceHourlyCents)}/h`;
+	}
+	return `${formatCents(plan.priceMonthlyCents)}/mo`;
+}
+
+/**
+ * Sticky bottom bar below `lg` (v3 U7): what is selected so far and the
+ * Continue / Deploy action, which submits the wizard form by id.
+ */
+export function MobileDeployBar({
+	game,
+	plan,
+	billingMode,
+	canContinue,
+	formId,
+	isLastStep,
+	pending,
+	submitLabel,
+}: {
+	game: GameDefinition | undefined;
+	plan: Plan | undefined;
+	billingMode: BillingMode;
+	canContinue: boolean;
+	formId: string;
+	isLastStep: boolean;
+	pending: boolean;
+	submitLabel: string;
+}) {
+	return (
+		<div
+			className="fixed inset-x-0 bottom-0 z-30 border-t bg-background px-4 pt-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] lg:hidden"
+			data-mobile-deploy-bar=""
+		>
+			<div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+				<div className="min-w-0 text-[13px]">
+					<p className="truncate font-medium">
+						{[game?.shortName, plan?.name.split(" ")[0]]
+							.filter(Boolean)
+							.join(" · ") || "Choose a game"}
+					</p>
+					<p className="truncate font-mono text-muted-foreground text-xs">
+						{plan ? shortPrice(plan, billingMode) : "Pricing after a plan"}
+					</p>
+				</div>
+				<Button
+					className="shrink-0"
+					disabled={isLastStep ? pending : !canContinue}
+					form={formId}
+					size="lg"
+					type="submit"
+				>
+					{isLastStep && pending ? <Loader2 className="animate-spin" /> : null}
+					{isLastStep ? (
+						submitLabel
+					) : (
+						<>
+							Continue <ArrowRight />
+						</>
+					)}
+				</Button>
+			</div>
 		</div>
 	);
 }

@@ -34,6 +34,8 @@ import { hashToken } from "../lib/tokens";
 import { readJson } from "../lib/validate";
 import { assertPermission, serverFor } from "../services/access";
 import { logActivity } from "../services/activity";
+import { disableChannelsOnRevoke } from "../services/notification-access";
+import { disableSchedulesOnRevoke } from "../services/schedule-access";
 import { requireUser } from "../services/session";
 import { findUserByEmail, findUsers } from "../services/users";
 import type { AppDeps, AppEnv } from "../types";
@@ -213,11 +215,22 @@ export function createMemberRoutes(deps: AppDeps) {
 		if (!member) {
 			throw notFound("Member not found");
 		}
-		bus.publishAccess(
+		const access = accessFor("member", permissions);
+		bus.publishAccess(serverId, member.userId, access);
+		// v3 H6: schedules the member can no longer run stop now.
+		await disableSchedulesOnRevoke(deps, {
+			access,
+			actorId: user.id,
 			serverId,
-			member.userId,
-			accessFor("member", permissions)
-		);
+			userId: member.userId,
+		});
+		// Their notification channels stop once they no longer manage settings.
+		await disableChannelsOnRevoke({
+			access,
+			actorId: user.id,
+			serverId,
+			userId: member.userId,
+		});
 		const users = await findUsers([member.userId]);
 		await logActivity({
 			message: `Updated permissions of ${users.get(member.userId)?.email ?? "a member"}`,
@@ -252,6 +265,18 @@ export function createMemberRoutes(deps: AppDeps) {
 		}
 		await ServerMember.deleteOne({ _id: member._id }).exec();
 		bus.publishAccess(serverId, member.userId, null);
+		await disableSchedulesOnRevoke(deps, {
+			access: null,
+			actorId: user.id,
+			serverId,
+			userId: member.userId,
+		});
+		await disableChannelsOnRevoke({
+			access: null,
+			actorId: user.id,
+			serverId,
+			userId: member.userId,
+		});
 		const users = await findUsers([member.userId]);
 		await logActivity({
 			message: leaving

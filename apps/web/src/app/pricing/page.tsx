@@ -25,6 +25,7 @@ import { PlanCards } from "@/components/marketing/plan-cards";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
 import { formatMemory, formatRate } from "@/lib/format";
+import { isRecommendedPlan, POPULAR_PLAN_ID } from "@/lib/plans-view";
 
 export const metadata: Metadata = {
 	description:
@@ -92,7 +93,7 @@ export default function PricingPage() {
 									<TableHead
 										className={cn(
 											"min-w-28",
-											plan.highlight && "text-foreground"
+											plan.id === POPULAR_PLAN_ID && "text-foreground"
 										)}
 										key={plan.id}
 									>
@@ -125,7 +126,7 @@ export default function PricingPage() {
 									{PLAN_LIST.map((plan) => {
 										const supported = planSupportsGame(plan, game);
 										const recommended =
-											supported && plan.recommendedFor.includes(game.id);
+											supported && isRecommendedPlan(plan, game);
 										return (
 											<TableCell key={plan.id}>
 												<SupportCell
