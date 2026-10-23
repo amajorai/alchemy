@@ -3,6 +3,7 @@
 import { GAME_LIST } from "@alchemy/shared/games";
 import {
 	formatCents,
+	LOCATION_LIST,
 	PLAN_LIST,
 	planSupportsGame,
 } from "@alchemy/shared/plans";
@@ -113,6 +114,9 @@ export function PlanCards() {
 									`${formatMemory(plan.memoryMb)} RAM`,
 									`${plan.volumeGb} GB persistent volume`,
 									`${plan.diskGb} GB NVMe system disk`,
+									plan.locations.length === LOCATION_LIST.length
+										? "All regions (EU, US, Singapore)"
+										: "EU regions only",
 									"Scale-to-zero hibernation",
 								].map((feature) => (
 									<li className="flex items-start gap-2" key={feature}>

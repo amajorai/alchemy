@@ -7,6 +7,7 @@ import {
 	buildCreateInput,
 	defaultVariables,
 	firstIncompleteStep,
+	isLocationAllowed,
 	isPlanAllowed,
 } from "./deploy-state";
 
@@ -54,6 +55,24 @@ describe("deploy-state", () => {
 				"location",
 				"name",
 			]);
+		}
+	});
+
+	test("checks the plan/region pair", () => {
+		expect(isLocationAllowed("spark", "fsn1")).toBe(true);
+		expect(isLocationAllowed("spark", "ash")).toBe(false);
+		expect(isLocationAllowed("titan", "ash")).toBe(true);
+		expect(isLocationAllowed(null, "ash")).toBe(false);
+		const result = buildCreateInput({
+			gameId: "tf2",
+			location: "sin",
+			name: "My TF2",
+			planId: "spark",
+			variables: defaultVariables(GAMES.tf2),
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(Object.keys(result.errors)).toEqual(["location"]);
 		}
 	});
 

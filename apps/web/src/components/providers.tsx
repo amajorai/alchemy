@@ -44,7 +44,13 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 			<QueryClientProvider client={queryClient}>
 				<TooltipProvider>
 					{children}
-					<Toaster />
+					{/* Top-center, below the sticky header: the bottom corners belong to
+					    floating panels like the upload queue. */}
+					<Toaster
+						mobileOffset={{ top: 64 }}
+						offset={{ top: 68 }}
+						position="top-center"
+					/>
 				</TooltipProvider>
 			</QueryClientProvider>
 		</ThemeProvider>

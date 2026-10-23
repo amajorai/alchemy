@@ -9,8 +9,11 @@ import {
 	formatCents,
 	gameMemoryMb,
 	LOCATION_LIST,
+	LOCATIONS,
+	type LocationId,
 	PLAN_LIST,
 	type Plan,
+	planAvailableIn,
 	planSupportsGame,
 } from "@alchemy/shared/plans";
 import { Input } from "@alchemy/ui/components/input";
@@ -173,13 +176,16 @@ function unsupportedReason(plan: Plan, game: GameDefinition): string | null {
 
 export function StepPlan({
 	game,
+	location,
 	selected,
 	onSelect,
 }: {
 	game: GameDefinition;
+	location: LocationId | null;
 	selected: string | null;
 	onSelect: (id: string) => void;
 }) {
+	const region = location ? LOCATIONS[location] : undefined;
 	return (
 		<fieldset>
 			<legend className="contents">
@@ -191,13 +197,19 @@ export function StepPlan({
 			<div className="grid gap-3">
 				{PLAN_LIST.map((plan) => {
 					const supported = planSupportsGame(plan, game);
-					const reason = supported ? null : unsupportedReason(plan, game);
+					const inRegion = !region || planAvailableIn(plan, region.id);
+					let reason: string | null = null;
+					if (!supported) {
+						reason = unsupportedReason(plan, game);
+					} else if (region && !inRegion) {
+						reason = `Not available in ${region.city} — pick another region to use this plan`;
+					}
 					const recommended =
 						supported && plan.recommendedFor.includes(game.id);
 					return (
 						<ChoiceCard
 							checked={selected === plan.id}
-							disabled={!supported}
+							disabled={!(supported && inRegion)}
 							key={plan.id}
 							name="plan"
 							onSelect={onSelect}
@@ -252,9 +264,11 @@ export function StepPlan({
 }
 
 export function StepRegion({
+	plan,
 	selected,
 	onSelect,
 }: {
+	plan: Plan | undefined;
 	selected: string | null;
 	onSelect: (id: string) => void;
 }) {
@@ -262,26 +276,44 @@ export function StepRegion({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description="Pick the location closest to most of your players."
+					description={
+						plan
+							? `Pick the location closest to most of your players. Regions without ${plan.name} capacity are disabled.`
+							: "Pick the location closest to most of your players."
+					}
 					title="Choose a region"
 				/>
 			</legend>
 			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-				{LOCATION_LIST.map((loc) => (
-					<ChoiceCard
-						checked={selected === loc.id}
-						key={loc.id}
-						name="location"
-						onSelect={onSelect}
-						value={loc.id}
-					>
-						<span className="font-mono text-[11px] text-muted-foreground uppercase">
-							{loc.id}
-						</span>
-						<span className="mt-3 font-medium">{loc.city}</span>
-						<span className="text-muted-foreground text-xs">{loc.country}</span>
-					</ChoiceCard>
-				))}
+				{LOCATION_LIST.map((loc) => {
+					const available = !plan || planAvailableIn(plan, loc.id);
+					return (
+						<ChoiceCard
+							checked={selected === loc.id}
+							disabled={!available}
+							key={loc.id}
+							name="location"
+							onSelect={onSelect}
+							value={loc.id}
+						>
+							<span className="font-mono text-[11px] text-muted-foreground uppercase">
+								{loc.id}
+							</span>
+							<span className="mt-3 font-medium">{loc.city}</span>
+							<span className="text-muted-foreground text-xs">
+								{loc.country}
+							</span>
+							{available || !plan ? null : (
+								<span
+									className="mt-2 text-amber-600 text-xs dark:text-amber-400"
+									title={`The ${plan.name} plan's server type isn't offered in ${loc.city}`}
+								>
+									{plan.name} isn't offered here
+								</span>
+							)}
+						</ChoiceCard>
+					);
+				})}
 			</div>
 		</fieldset>
 	);

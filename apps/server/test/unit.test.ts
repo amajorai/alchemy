@@ -26,7 +26,7 @@ import {
 } from "../src/provisioner/lifecycle";
 import { redactSecrets, restoreRedacted } from "../src/routes/ai";
 import { buildCatalog } from "../src/routes/catalog";
-import { isAllowedOrigin } from "../src/routes/socket";
+import { isAllowedOrigin, socketOrigins } from "../src/routes/socket";
 import {
 	joinUploadPath,
 	sanitizeUploadName,
@@ -322,6 +322,39 @@ describe("misc helpers", () => {
 		expect(
 			isAllowedOrigin("https://evil.example", ["http://localhost:3001"])
 		).toBe(false);
+	});
+
+	test("websocket origins include the API's own origins (native apps)", () => {
+		const allowed = socketOrigins({
+			betterAuthUrl: "https://auth.example.com/",
+			corsOrigins: ["https://app.example.com", "tauri://localhost"],
+			publicApiUrl: "https://api.example.com//",
+		});
+		expect(allowed).toEqual([
+			"https://app.example.com",
+			"tauri://localhost",
+			"https://api.example.com",
+			"https://auth.example.com",
+		]);
+		// React Native sends the socket URL's own origin.
+		expect(isAllowedOrigin("https://api.example.com", allowed)).toBe(true);
+		expect(isAllowedOrigin("https://auth.example.com", allowed)).toBe(true);
+		expect(isAllowedOrigin("https://app.example.com", allowed)).toBe(true);
+		expect(isAllowedOrigin("tauri://localhost", allowed)).toBe(true);
+		expect(isAllowedOrigin("evil://localhost", allowed)).toBe(false);
+		expect(isAllowedOrigin("null", allowed)).toBe(false);
+		// Cross-site browser pages are still rejected.
+		expect(isAllowedOrigin("https://evil.example", allowed)).toBe(false);
+		expect(isAllowedOrigin("https://api.example.com.evil.io", allowed)).toBe(
+			false
+		);
+		expect(
+			socketOrigins({
+				betterAuthUrl: "https://api.example.com",
+				corsOrigins: ["https://api.example.com/"],
+				publicApiUrl: "https://api.example.com",
+			})
+		).toEqual(["https://api.example.com"]);
 	});
 });
 

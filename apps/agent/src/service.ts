@@ -20,7 +20,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,8 +31,14 @@ import type { Volume } from "alchemy/Hetzner/Volume";
 import { ServerHost } from "alchemy/Server/Process";
 import { Context, Effect, Option } from "effect";
 
-/** Where the Hetzner Volume is mounted on the game VM. */
-export const AGENT_VOLUME_MOUNT_PATH = "/mnt/gamevol";
+import { VOLUME_MOUNT_PATH } from "./volume";
+
+/**
+ * Where the Hetzner Volume is mounted on the game VM. Re-exported from
+ * `./volume` (runtime-only, Node-safe at module scope) so infra and the agent
+ * share one definition.
+ */
+export const AGENT_VOLUME_MOUNT_PATH = VOLUME_MOUNT_PATH;
 /** Unit-relative directory the agent Bun bundle is shipped to. */
 export const AGENT_BUNDLE_DIR = "agent";
 /** File name of the agent Bun bundle inside {@link AGENT_BUNDLE_DIR}. */
@@ -43,7 +49,19 @@ const BUN_CANDIDATES = [
 	"/root/.bun/bin/bun",
 	"/usr/bin/bun",
 ];
-const STOP_TIMEOUT_MS = 60_000;
+/**
+ * SIGKILL backstop after a stop signal. The agent's graceful stop (game stop
+ * command, then SIGTERM/`docker stop`) takes up to ~60s.
+ */
+const STOP_TIMEOUT_MS = 90_000;
+/**
+ * `TimeoutStopSec` for the unit. Alchemy's rendered unit file does not set it
+ * (systemd default: 90s, the same as the backstop), so the launcher adds a
+ * runtime drop-in — see {@link ensureStopTimeout}.
+ */
+const UNIT_STOP_TIMEOUT_SEC = 120;
+const STOP_TIMEOUT_DROP_IN = "50-alchemy-stop-timeout.conf";
+const UNIT_FROM_CGROUP = /\/([A-Za-z0-9:_.@-]+\.service)$/m;
 
 /**
  * Plan-time inputs for the agent unit. Provided by the game-server stack via
@@ -98,6 +116,51 @@ const ensureBun = (): string => {
 	return installed;
 };
 
+/** The systemd unit this process runs in, from `/proc/self/cgroup`. */
+const currentUnitName = (): string | undefined => {
+	try {
+		return UNIT_FROM_CGROUP.exec(
+			readFileSync("/proc/self/cgroup", "utf8")
+		)?.[1];
+	} catch {
+		// Not on Linux / no procfs: leave the unit as rendered.
+	}
+};
+
+/**
+ * Give the unit `TimeoutStopSec=120` via a drop-in under `/run` (cleared on
+ * reboot and rewritten on every start, so nothing outlives the unit when
+ * Alchemy removes it). Best-effort: without it systemd SIGKILLs at its 90s
+ * default, which still covers the agent's ~60s graceful stop.
+ */
+const ensureStopTimeout = (): void => {
+	const unit = currentUnitName();
+	if (!unit) {
+		log("could not determine the systemd unit; keeping its stop timeout");
+		return;
+	}
+	const dir = `/run/systemd/system/${unit}.d`;
+	const file = join(dir, STOP_TIMEOUT_DROP_IN);
+	const content = `[Service]\nTimeoutStopSec=${UNIT_STOP_TIMEOUT_SEC}\n`;
+	try {
+		if (existsSync(file) && readFileSync(file, "utf8") === content) {
+			return;
+		}
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(file, content);
+		const reload = spawnSync("systemctl", ["daemon-reload"], {
+			stdio: "inherit",
+		});
+		if (reload.status !== 0) {
+			log("systemctl daemon-reload failed; stop timeout applies later");
+			return;
+		}
+		log(`set TimeoutStopSec=${UNIT_STOP_TIMEOUT_SEC} for ${unit}`);
+	} catch (error) {
+		log(`could not set the stop timeout for ${unit}: ${String(error)}`);
+	}
+};
+
 /** Run the agent bundle under Bun until it exits, then exit with its code. */
 export const launchAgent = (): Promise<never> =>
 	new Promise<never>((_resolve, reject) => {
@@ -107,6 +170,14 @@ export const launchAgent = (): Promise<never> =>
 			reject(new Error(`agent bundle missing at ${entry}`));
 			return;
 		}
+		// systemd sets INVOCATION_ID for every unit process. There
+		// KillMode=control-group already signals the whole cgroup (the agent
+		// included); forwarding would deliver a second SIGTERM, which makes the
+		// agent skip its graceful game stop.
+		const underSystemd = Boolean(process.env.INVOCATION_ID);
+		if (underSystemd) {
+			ensureStopTimeout();
+		}
 		const bun = ensureBun();
 		log(`starting ${bun} ${entry}`);
 		const child = spawn(bun, [entry], {
@@ -114,13 +185,20 @@ export const launchAgent = (): Promise<never> =>
 			env: process.env,
 			stdio: "inherit",
 		});
+		let backstop: ReturnType<typeof setTimeout> | undefined;
 		for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
 			process.on(signal, () => {
-				log(`received ${signal}, forwarding to the agent`);
-				child.kill(signal);
-				setTimeout(() => {
+				if (underSystemd) {
+					log(`received ${signal}; systemd signals the agent directly`);
+				} else {
+					log(`received ${signal}, forwarding to the agent`);
+					child.kill(signal);
+				}
+				backstop ??= setTimeout(() => {
+					log("agent did not exit in time, sending SIGKILL");
 					child.kill("SIGKILL");
-				}, STOP_TIMEOUT_MS).unref();
+				}, STOP_TIMEOUT_MS);
+				backstop.unref();
 			});
 		}
 		child.on("error", reject);

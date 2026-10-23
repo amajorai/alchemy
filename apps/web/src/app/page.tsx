@@ -26,13 +26,13 @@ import { routes } from "@/lib/routes";
 const FEATURES = [
 	{
 		description:
-			"Every server is its own Hetzner Cloud VM with dedicated RAM and NVMe — no noisy neighbours sharing a container host.",
+			"Every server is its own Hetzner Cloud VM with its own RAM and a persistent volume for game data — no noisy neighbours sharing a container host.",
 		icon: Cpu,
-		title: "An instant VM per server",
+		title: "A VM per server",
 	},
 	{
 		description:
-			"Idle servers hibernate automatically: the VM is destroyed, your world and IP address are kept, and it wakes on demand.",
+			"Idle servers hibernate automatically: the VM is destroyed, your world stays on its volume, your floating IP is kept, and it wakes on demand.",
 		icon: MoonStar,
 		title: "Scale-to-zero hibernation",
 	},
@@ -90,7 +90,7 @@ const STEPS = [
 		title: "Choose plan & region",
 	},
 	{
-		body: "Pay through Polar. Alchemy provisions a firewall, volume, IP and VM, then the agent installs the game.",
+		body: "Pay through Polar. Alchemy provisions a firewall, volume, floating IP and VM, then the agent installs the game.",
 		title: "Check out",
 	},
 	{
@@ -102,7 +102,7 @@ const STEPS = [
 const FAQ: FaqItem[] = [
 	{
 		answer:
-			"When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and destroy the VM. Your Hetzner Volume (world, configs, mods) and your address are kept, so you only pay the small hibernated rate. Waking it re-creates the VM and attaches the same volume — usually in about a minute.",
+			"When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and destroy the VM. Your Hetzner Volume (world, configs, mods) and your Floating IP (plus DNS name, where configured) are kept, so you only pay the small hibernated rate. Waking it re-creates the VM and attaches the same volume — usually in about a minute.",
 		question: "What exactly happens when a server hibernates?",
 	},
 	{
@@ -116,7 +116,13 @@ const FAQ: FaqItem[] = [
 		question: "Can I install mods, plugins and custom maps?",
 	},
 	{
-		answer: `We currently run in ${LOCATION_LIST.length} Hetzner locations: ${LOCATION_LIST.map((l) => l.city).join(", ")}.`,
+		answer: `We currently run in ${LOCATION_LIST.length} Hetzner locations: ${LOCATION_LIST.map((l) => l.city).join(", ")}. Shared-vCPU plans (${PLAN_LIST.filter(
+			(p) => !p.dedicatedCpu
+		)
+			.map((p) => p.name)
+			.join(
+				", "
+			)}) are available in the EU locations only; dedicated-vCPU plans run everywhere.`,
 		question: "Which regions are available?",
 	},
 	{

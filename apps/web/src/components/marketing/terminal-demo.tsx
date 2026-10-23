@@ -23,7 +23,7 @@ const SCRIPT: Line[] = [
 		tone: "info",
 	},
 	{
-		text: "◇ Hetzner.PrimaryIp  gs-k3v9q   95.217.x.x ....... created",
+		text: "◇ Hetzner.FloatingIp gs-k3v9q   95.217.x.x ....... created",
 		tone: "info",
 	},
 	{

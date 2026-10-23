@@ -32,6 +32,7 @@ import {
 	DefaultChatTransport,
 	getToolName,
 	isToolUIPart,
+	lastAssistantMessageIsCompleteWithApprovalResponses,
 	type UIMessage,
 } from "ai";
 import {
@@ -44,13 +45,35 @@ import {
 	Square,
 } from "lucide-react";
 import { useCallback, useState } from "react";
-import { Streamdown } from "streamdown";
+import { defaultRehypePlugins, Streamdown } from "streamdown";
 
 import { api } from "@/lib/api";
 import { suggestedPrompts } from "@/lib/panel/game-helpers";
 
 import { usePanel } from "../panel-context";
 import { ToolCard } from "./tool-card";
+
+/**
+ * Streamdown's default rehype pipeline, but with `rehype-harden` blocking every
+ * image source (remote and data:), so model output can't exfiltrate data via
+ * auto-loaded image URLs. Links keep their default (safe-link) behavior.
+ */
+const rehypePlugins = Object.entries(defaultRehypePlugins).map(
+	([name, plugin]) => {
+		if (name === "harden" && Array.isArray(plugin)) {
+			const [harden, options] = plugin;
+			return [
+				harden,
+				{
+					...(options && typeof options === "object" ? options : {}),
+					allowDataImages: false,
+					allowedImagePrefixes: [],
+				},
+			] as typeof plugin;
+		}
+		return plugin;
+	}
+);
 
 /** One Chat per server, kept for the page session so switching tabs keeps the conversation. */
 const chats = new Map<string, Chat<UIMessage>>();
@@ -60,6 +83,9 @@ function chatFor(serverId: string): Chat<UIMessage> {
 	if (!chat) {
 		chat = new Chat<UIMessage>({
 			id: `server-assistant-${serverId}`,
+			// Resume the run once every pending tool approval has been answered.
+			sendAutomaticallyWhen:
+				lastAssistantMessageIsCompleteWithApprovalResponses,
 			transport: new DefaultChatTransport({
 				api: api.aiUrl(serverId),
 				credentials: "include",
@@ -70,11 +96,15 @@ function chatFor(serverId: string): Chat<UIMessage> {
 	return chat;
 }
 
+type ApprovalResponder = (response: { approved: boolean; id: string }) => void;
+
 function MessageParts({
 	message,
+	onApprovalResponse,
 	streaming,
 }: {
 	message: UIMessage;
+	onApprovalResponse: ApprovalResponder;
 	streaming: boolean;
 }) {
 	return (
@@ -90,7 +120,11 @@ function MessageParts({
 							{part.text}
 						</p>
 					) : (
-						<Streamdown isAnimating={streaming} key={key}>
+						<Streamdown
+							isAnimating={streaming}
+							key={key}
+							rehypePlugins={rehypePlugins}
+						>
 							{part.text}
 						</Streamdown>
 					);
@@ -106,7 +140,14 @@ function MessageParts({
 					);
 				}
 				if (isToolUIPart(part)) {
-					return <ToolCard key={key} name={getToolName(part)} part={part} />;
+					return (
+						<ToolCard
+							key={key}
+							name={getToolName(part)}
+							onApprovalResponse={onApprovalResponse}
+							part={part}
+						/>
+					);
 				}
 				return null;
 			})}
@@ -148,8 +189,16 @@ export function AssistantTab() {
 		regenerate,
 		setMessages,
 		clearError,
+		addToolApprovalResponse,
 	} = useChat({ chat: chatFor(server.id) });
-	const busy = status === "submitted" || status === "streaming";
+	const awaitingApproval =
+		messages
+			.at(-1)
+			?.parts.some(
+				(part) => isToolUIPart(part) && part.state === "approval-requested"
+			) ?? false;
+	const running = status === "submitted" || status === "streaming";
+	const busy = running || awaitingApproval;
 	const agentOnline = server.agentConnected && server.status === "active";
 
 	const send = useCallback(
@@ -194,6 +243,17 @@ export function AssistantTab() {
 		setMessages([]);
 		clearError();
 	}, [clearError, setMessages, stop]);
+	const onApprovalResponse = useCallback<ApprovalResponder>(
+		({ approved, id }) => {
+			clearError();
+			addToolApprovalResponse({
+				approved,
+				id,
+				reason: approved ? undefined : "The server owner denied this action.",
+			});
+		},
+		[addToolApprovalResponse, clearError]
+	);
 	const retry = useCallback(() => {
 		clearError();
 		regenerate();
@@ -255,7 +315,7 @@ export function AssistantTab() {
 						<MessageScroller>
 							<MessageScrollerViewport>
 								<MessageScrollerContent
-									aria-busy={busy}
+									aria-busy={running}
 									className="mx-auto w-full max-w-3xl px-4 py-6"
 								>
 									{messages.map((message, index) => {
@@ -281,6 +341,7 @@ export function AssistantTab() {
 															<BubbleContent className="space-y-2">
 																<MessageParts
 																	message={message}
+																	onApprovalResponse={onApprovalResponse}
 																	streaming={streaming}
 																/>
 															</BubbleContent>
@@ -343,7 +404,11 @@ export function AssistantTab() {
 								name="prompt"
 								onChange={onChange}
 								onKeyDown={onKeyDown}
-								placeholder="e.g. Why is my server lagging?"
+								placeholder={
+									awaitingApproval
+										? "Approve or deny the pending action first"
+										: "e.g. Why is my server lagging?"
+								}
 								rows={1}
 								value={input}
 							/>
@@ -351,7 +416,7 @@ export function AssistantTab() {
 								<span className="text-[10px] text-muted-foreground">
 									Enter to send · Shift+Enter for a new line
 								</span>
-								{busy ? (
+								{running ? (
 									<InputGroupButton
 										className="ml-auto"
 										onClick={stop}
@@ -365,7 +430,7 @@ export function AssistantTab() {
 								) : (
 									<InputGroupButton
 										className="ml-auto"
-										disabled={!input.trim()}
+										disabled={!input.trim() || awaitingApproval}
 										size="icon-sm"
 										type="submit"
 										variant="default"

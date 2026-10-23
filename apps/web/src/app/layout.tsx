@@ -17,7 +17,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
 	description:
-		"Deploy Minecraft, Counter-Strike 2 and Team Fortress 2 servers in seconds. Isolated Hetzner VMs, scale-to-zero hibernation and a full control panel.",
+		"Deploy Minecraft, Counter-Strike 2 and Team Fortress 2 servers in about a minute. Isolated Hetzner VMs, scale-to-zero hibernation and a full control panel.",
 	title: {
 		default: "Alchemy — Game servers that deploy like Vercel",
 		template: "%s · Alchemy",

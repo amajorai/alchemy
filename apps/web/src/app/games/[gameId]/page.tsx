@@ -96,7 +96,7 @@ export default async function GamePage({
 						<span className="label-caps">{game.shortName} hosting</span>
 					</div>
 					<h1 className="mt-8 max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
-						{game.name} servers, deployed in seconds
+						{game.name} servers, deployed in about a minute
 					</h1>
 					<p className="mt-5 max-w-2xl text-base text-muted-foreground leading-relaxed sm:text-lg">
 						{game.description}

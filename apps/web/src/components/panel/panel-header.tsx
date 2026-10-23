@@ -5,6 +5,7 @@ import { Input } from "@alchemy/ui/components/input";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Cpu, Loader2, MapPin, Pencil, X } from "lucide-react";
+import { usePathname } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,7 +15,11 @@ import { ServerStatusBadge } from "@/components/server-status-badge";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { formatMemory } from "@/lib/format";
-import { formatBytes, formatPercent } from "@/lib/panel/format";
+import {
+	displayDiskTotal,
+	formatBytes,
+	formatPercent,
+} from "@/lib/panel/format";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -78,7 +83,7 @@ function InlineRename() {
 	if (!editing) {
 		return (
 			<div className="group flex min-w-0 items-center gap-1">
-				<h1 className="truncate font-semibold text-2xl tracking-[-0.04em]">
+				<h1 className="truncate font-semibold text-xl tracking-[-0.04em] sm:text-2xl">
 					{server.name}
 				</h1>
 				<Button
@@ -137,9 +142,9 @@ function MiniMeter({
 	percent: number | null;
 }) {
 	return (
-		<div className="min-w-0 space-y-2.5 bg-background p-4">
+		<div className="min-w-0 space-y-1.5 bg-background px-3 py-2.5 sm:space-y-2.5 sm:p-4">
 			<span className="label-caps block">{label}</span>
-			<span className="block truncate font-mono text-[13px] tabular-nums">
+			<span className="block truncate font-mono text-xs tabular-nums sm:text-[13px]">
 				{value}
 			</span>
 			<MeterBar percent={percent ?? 0} />
@@ -147,12 +152,15 @@ function MiniMeter({
 	);
 }
 
-function LiveMeters() {
+const METER_GRID =
+	"grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4";
+
+function LiveMeters({ className }: { className?: string }) {
 	const { plan } = usePanel();
 	const { stats } = useServerSocket();
 	if (!stats) {
 		return (
-			<div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
+			<div className={cn(METER_GRID, className)}>
 				<MiniMeter label="CPU" percent={null} value="—" />
 				<MiniMeter label="Memory" percent={null} value="—" />
 				<MiniMeter label="Disk" percent={null} value="—" />
@@ -166,13 +174,11 @@ function LiveMeters() {
 		stats.memoryLimitBytes > 0
 			? (stats.memoryBytes / stats.memoryLimitBytes) * 100
 			: 0;
-	const diskPct =
-		stats.diskTotalBytes > 0
-			? (stats.diskUsedBytes / stats.diskTotalBytes) * 100
-			: 0;
+	const diskTotal = displayDiskTotal(stats.diskTotalBytes, plan.volumeGb);
+	const diskPct = diskTotal > 0 ? (stats.diskUsedBytes / diskTotal) * 100 : 0;
 	const { players } = stats;
 	return (
-		<div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
+		<div className={cn(METER_GRID, className)}>
 			<MiniMeter
 				label="CPU"
 				percent={cpuPct}
@@ -186,7 +192,7 @@ function LiveMeters() {
 			<MiniMeter
 				label="Disk"
 				percent={diskPct}
-				value={`${formatBytes(stats.diskUsedBytes)} / ${formatBytes(stats.diskTotalBytes)}`}
+				value={`${formatBytes(stats.diskUsedBytes)} / ${formatBytes(diskTotal)}`}
 			/>
 			<MiniMeter
 				label="Players"
@@ -202,14 +208,17 @@ function LiveMeters() {
 }
 
 export function PanelHeader() {
-	const { server, game, plan, location } = usePanel();
+	const { server, game, plan, location, basePath } = usePanel();
+	const pathname = usePathname();
+	// On phones the console tab skips the meters so the terminal sits above the fold.
+	const onConsole = pathname.startsWith(`${basePath}/console`);
 	const socket = useServerSocket();
 	const powerState = socket.powerState ?? server.powerState;
 	return (
-		<header className="space-y-6 pt-2">
-			<div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+		<header className="space-y-4 pt-1 sm:space-y-6 sm:pt-2">
+			<div className="flex flex-col gap-3 sm:gap-4 lg:flex-row lg:items-start lg:justify-between">
 				<div className="flex min-w-0 items-start gap-3">
-					<GameIcon className="size-14" gameId={server.gameId} />
+					<GameIcon className="size-10 sm:size-14" gameId={server.gameId} />
 					<div className="min-w-0 space-y-2">
 						<div className="flex flex-wrap items-center gap-2">
 							<InlineRename />
@@ -264,7 +273,9 @@ export function PanelHeader() {
 				</div>
 				<PowerControls />
 			</div>
-			{server.status === "active" ? <LiveMeters /> : null}
+			{server.status === "active" ? (
+				<LiveMeters className={onConsole ? "hidden sm:grid" : undefined} />
+			) : null}
 		</header>
 	);
 }

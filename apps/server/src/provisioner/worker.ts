@@ -53,6 +53,46 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface GracefulStopOptions {
+	pollMs?: number;
+	timeoutMs?: number;
+}
+
+/**
+ * Ask the agent to stop the game and wait until `status.get` reports
+ * stopped/crashed. The agent answers `power.stop` after a short grace window
+ * while the game may still be saving, so poll the real state before the VM is
+ * hibernated or deleted. Returns false on timeout, abort or agent offline.
+ */
+export async function stopGameGracefully(
+	hub: Pick<TunnelHub, "call" | "isConnected">,
+	serverId: string,
+	signal: AbortSignal,
+	{
+		pollMs = STOP_POLL_MS,
+		timeoutMs = GRACEFUL_STOP_TIMEOUT_MS,
+	}: GracefulStopOptions = {}
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	await hub.call(serverId, "power.stop", {}, { timeoutMs });
+	while (Date.now() < deadline && !signal.aborted) {
+		if (!hub.isConnected(serverId)) {
+			return false;
+		}
+		const status = await hub.call(
+			serverId,
+			"status.get",
+			{},
+			{ timeoutMs: Math.max(1000, deadline - Date.now()) }
+		);
+		if (STOPPED_STATES.has(status.state)) {
+			return true;
+		}
+		await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+	}
+	return false;
+}
+
 export interface ProvisionerDeps {
 	bus: ServerBus;
 	driver: ProvisionDriver;
@@ -297,7 +337,7 @@ export class ProvisionerWorker {
 		) {
 			jobLog.line("Stopping the game gracefully…");
 			try {
-				const stopped = await this.stopGame(serverId, signal);
+				const stopped = await stopGameGracefully(hub, serverId, signal);
 				jobLog.line(
 					stopped
 						? "Game stopped."
@@ -333,41 +373,6 @@ export class ProvisionerWorker {
 		} catch (error) {
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
-	}
-
-	/**
-	 * Ask the agent to stop the game and wait until it reports stopped. The
-	 * agent answers `power.stop` after a short grace window while the game may
-	 * still be saving, so poll the real state before the VM is deleted.
-	 */
-	private async stopGame(
-		serverId: string,
-		signal: AbortSignal
-	): Promise<boolean> {
-		const { hub } = this.deps;
-		const deadline = Date.now() + GRACEFUL_STOP_TIMEOUT_MS;
-		await hub.call(
-			serverId,
-			"power.stop",
-			{},
-			{ timeoutMs: GRACEFUL_STOP_TIMEOUT_MS }
-		);
-		while (Date.now() < deadline && !signal.aborted) {
-			if (!hub.isConnected(serverId)) {
-				return false;
-			}
-			const status = await hub.call(
-				serverId,
-				"status.get",
-				{},
-				{ timeoutMs: Math.max(1000, deadline - Date.now()) }
-			);
-			if (STOPPED_STATES.has(status.state)) {
-				return true;
-			}
-			await sleep(Math.min(STOP_POLL_MS, Math.max(0, deadline - Date.now())));
-		}
-		return false;
 	}
 
 	private async applySuccess(

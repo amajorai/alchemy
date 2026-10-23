@@ -6,7 +6,7 @@ import {
 import { Hono } from "hono";
 import { upgradeWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
-
+import type { AppConfig } from "../config";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import { assertOwnership, loadOwnedServer } from "../services/ownership";
@@ -24,20 +24,50 @@ interface SocketContext {
 	user: SessionUser;
 }
 
-/** Origin check against cross-site WebSocket hijacking (cookies are SameSite=None). */
+const TRAILING_SLASHES = /\/+$/;
+
+/**
+ * Origins accepted on the console WebSocket: the browser CORS origins plus the
+ * API's own origins. React Native (iOS cannot override it) sends the socket
+ * URL's own origin; a cross-site browser page can never forge that, so CSRF
+ * protection against other sites is unaffected.
+ */
+export function socketOrigins(
+	config: Pick<AppConfig, "betterAuthUrl" | "corsOrigins" | "publicApiUrl">
+): string[] {
+	const origins = [
+		...config.corsOrigins,
+		config.publicApiUrl,
+		config.betterAuthUrl,
+	]
+		.map((entry) => entry.trim().replace(TRAILING_SLASHES, ""))
+		.filter(Boolean);
+	return [...new Set(origins)];
+}
+
+/**
+ * Origin check against cross-site WebSocket hijacking (cookies are
+ * SameSite=None). Requests without an Origin (server-side clients, some
+ * native stacks) are allowed: they carry no ambient browser credentials from
+ * another site. Otherwise the Origin must match one of `allowed`.
+ */
 export function isAllowedOrigin(
 	origin: string | undefined,
 	allowed: readonly string[]
 ): boolean {
 	if (!origin) {
-		// Native apps and server-side clients send no Origin.
 		return true;
 	}
+	const normalized = origin.trim().replace(TRAILING_SLASHES, "");
 	return allowed.some((entry) => {
+		const plain = entry.trim().replace(TRAILING_SLASHES, "");
 		try {
-			return new URL(entry).origin === new URL(origin).origin;
+			const a = new URL(plain).origin;
+			const b = new URL(normalized).origin;
+			// Non-http(s) schemes (tauri://, app://) all have origin "null".
+			return a === "null" || b === "null" ? plain === normalized : a === b;
 		} catch {
-			return entry === origin;
+			return plain === normalized;
 		}
 	});
 }
@@ -93,6 +123,7 @@ async function handleClientFrame(
 export function createSocketRoutes(deps: AppDeps) {
 	const { bus, hub, store } = deps;
 	const app = new Hono<{ Variables: { socket: SocketContext } }>();
+	const allowedOrigins = socketOrigins(deps.config);
 
 	app.get(
 		"/:id/ws",
@@ -103,7 +134,7 @@ export function createSocketRoutes(deps: AppDeps) {
 					426
 				);
 			}
-			if (!isAllowedOrigin(c.req.header("origin"), deps.config.corsOrigins)) {
+			if (!isAllowedOrigin(c.req.header("origin"), allowedOrigins)) {
 				return c.json(errorBody("forbidden", "Origin not allowed"), 403);
 			}
 			const user = await getSessionUser(deps, c.req.raw.headers);

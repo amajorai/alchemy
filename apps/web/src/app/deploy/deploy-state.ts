@@ -7,8 +7,10 @@ import {
 } from "@alchemy/shared/games";
 import {
 	getPlan,
+	LOCATIONS,
 	type LocationId,
 	type PlanId,
+	planAvailableIn,
 	planSupportsGame,
 } from "@alchemy/shared/plans";
 
@@ -103,6 +105,20 @@ export function isPlanAllowed(
 	return Boolean(plan && game && planSupportsGame(plan, game));
 }
 
+/** Whether the plan's server type can be created in the location (both chosen). */
+export function isLocationAllowed(
+	planId: PlanId | null,
+	location: LocationId | null
+): boolean {
+	if (!(planId && location)) {
+		return false;
+	}
+	const plan = getPlan(planId);
+	return Boolean(
+		plan && location in LOCATIONS && planAvailableIn(plan, location)
+	);
+}
+
 export type BuildResult =
 	| { ok: true; input: CreateServerInput }
 	| { ok: false; errors: Record<string, string> };
@@ -115,6 +131,12 @@ export function buildCreateInput(draft: DeployDraft): BuildResult {
 	if (!isPlanAllowed(draft.planId, draft.gameId)) {
 		return {
 			errors: { planId: "Choose a plan that supports this game" },
+			ok: false,
+		};
+	}
+	if (draft.location && !isLocationAllowed(draft.planId, draft.location)) {
+		return {
+			errors: { location: "This plan isn't available in that region" },
 			ok: false,
 		};
 	}

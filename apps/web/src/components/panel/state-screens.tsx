@@ -28,6 +28,7 @@ import { formatRelativeTime } from "@/lib/format";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { routes } from "@/lib/routes";
 import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
+import { useBillingEnabled } from "@/lib/use-billing";
 
 import { agentAvailable, usePanel } from "./panel-context";
 import { usePanelActions } from "./use-panel-actions";
@@ -74,6 +75,7 @@ function ScreenFrame({
 
 export function HibernatedScreen() {
 	const { server, plan } = usePanel();
+	const billingEnabled = useBillingEnabled();
 	const { wake } = usePanelActions(server);
 	const onWake = useCallback(() => wake.mutate(), [wake]);
 	const waking = server.status === "waking";
@@ -114,9 +116,11 @@ export function HibernatedScreen() {
 		>
 			<p>
 				Alchemy scales idle servers to zero: the Hetzner VM is destroyed while
-				your world, configs and IP address stay on a persistent volume. While
-				hibernated you only pay for storage (
-				{formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).
+				your world and configs stay on a persistent volume and the server keeps
+				its floating IP.
+				{billingEnabled
+					? ` While hibernated you only pay for storage (${formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).`
+					: null}
 			</p>
 			<p className="mt-2">
 				Waking recreates the VM from the volume, which usually takes 1–2
@@ -290,6 +294,7 @@ export function ErrorScreen() {
 
 export function DeletedScreen() {
 	const { server } = usePanel();
+	const billingEnabled = useBillingEnabled();
 	return (
 		<ScreenFrame
 			actions={
@@ -315,7 +320,7 @@ export function DeletedScreen() {
 		>
 			<p>
 				{server.status === "deleting"
-					? "The VM, volume and firewall are being destroyed. Billing has been cancelled."
+					? `The VM, volume and firewall are being destroyed.${billingEnabled ? " Billing has been cancelled." : ""}`
 					: "This server and its data no longer exist."}
 			</p>
 		</ScreenFrame>

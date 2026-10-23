@@ -4,7 +4,7 @@ import type { GameServerDto } from "@alchemy/shared/api";
 import type { Stats } from "@alchemy/shared/protocol";
 
 import { stripAnsi } from "./ansi";
-import { formatBytes, formatDuration } from "./format";
+import { displayDiskTotal, formatBytes, formatDuration } from "./format";
 import {
 	connectInstructions,
 	quickCommands,
@@ -232,5 +232,16 @@ describe("game helpers", () => {
 		expect(
 			quickCommands("tf2").some((c) => c.command.startsWith("changelevel"))
 		).toBe(true);
+	});
+});
+
+describe("displayDiskTotal", () => {
+	const gib = 1024 ** 3;
+	test("keeps totals close to the plan volume", () => {
+		expect(displayDiskTotal(39 * gib, 40)).toBe(39 * gib);
+		expect(displayDiskTotal(44 * gib, 40)).toBe(44 * gib);
+	});
+	test("caps host-sized totals at the plan volume", () => {
+		expect(displayDiskTotal(252 * gib, 40)).toBe(40 * gib);
 	});
 });

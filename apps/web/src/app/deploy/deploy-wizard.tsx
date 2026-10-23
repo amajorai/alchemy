@@ -27,6 +27,7 @@ import {
 	type DeployStep,
 	defaultVariables,
 	firstIncompleteStep,
+	isLocationAllowed,
 	isPlanAllowed,
 	suggestName,
 	validateVariables,
@@ -60,7 +61,7 @@ function stepComplete(draft: DeployDraft, step: DeployStep): boolean {
 		case 1:
 			return isPlanAllowed(draft.planId, draft.gameId);
 		case 2:
-			return Boolean(draft.location);
+			return isLocationAllowed(draft.planId, draft.location);
 		default:
 			return true;
 	}
@@ -149,12 +150,30 @@ export function DeployWizard() {
 		[nameTouched]
 	);
 
+	// Plan and region constrain each other: picking one clears the other if the pair is invalid.
 	const selectPlan = useCallback((planId: string) => {
-		setDraft((d) => ({ ...d, planId: planId as PlanId }));
+		setDraft((d) => {
+			const next = planId as PlanId;
+			return {
+				...d,
+				location:
+					d.location && isLocationAllowed(next, d.location) ? d.location : null,
+				planId: next,
+			};
+		});
+		setErrors(({ planId: _plan, location: _location, ...rest }) => rest);
 	}, []);
 
 	const selectLocation = useCallback((locationId: string) => {
-		setDraft((d) => ({ ...d, location: locationId as LocationId }));
+		setDraft((d) => {
+			const next = locationId as LocationId;
+			return {
+				...d,
+				location: next,
+				planId: d.planId && isLocationAllowed(d.planId, next) ? d.planId : null,
+			};
+		});
+		setErrors(({ location: _location, ...rest }) => rest);
 	}, []);
 
 	const changeName = useCallback((name: string) => {
@@ -245,12 +264,17 @@ export function DeployWizard() {
 					{step === 1 && game ? (
 						<StepPlan
 							game={game}
+							location={draft.location}
 							onSelect={selectPlan}
 							selected={draft.planId}
 						/>
 					) : null}
 					{step === 2 ? (
-						<StepRegion onSelect={selectLocation} selected={draft.location} />
+						<StepRegion
+							onSelect={selectLocation}
+							plan={plan}
+							selected={draft.location}
+						/>
 					) : null}
 					{step === 3 && game ? (
 						<StepConfigure

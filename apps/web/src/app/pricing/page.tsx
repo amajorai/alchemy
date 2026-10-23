@@ -2,6 +2,7 @@ import { GAME_LIST } from "@alchemy/shared/games";
 import {
 	formatCents,
 	gameMemoryMb,
+	LOCATION_LIST,
 	PLAN_LIST,
 	planSupportsGame,
 	SYSTEM_RESERVED_MEMORY_MB,
@@ -54,6 +55,11 @@ const ROWS: Row[] = [
 	{ label: "Memory for the game", value: (p) => formatMemory(gameMemoryMb(p)) },
 	{ label: "Persistent volume", value: (p) => `${p.volumeGb} GB` },
 	{ label: "System disk (NVMe)", value: (p) => `${p.diskGb} GB` },
+	{
+		label: "Regions",
+		value: (p) =>
+			p.locations.length === LOCATION_LIST.length ? "All" : "EU only",
+	},
 	{
 		label: "Hetzner server type",
 		value: (p) => <code>{p.hetznerServerType}</code>,
@@ -146,7 +152,7 @@ export default function PricingPage() {
 					items={[
 						{
 							answer:
-								"Monthly plans are a fixed subscription. Usage billing meters every hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your volume and IP are kept).",
+								"Monthly plans are a fixed subscription. Usage billing meters every hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your volume and floating IP are kept).",
 							question:
 								"What's the difference between monthly and usage billing?",
 						},

@@ -256,7 +256,7 @@ function ConsolePanel() {
 				</div>
 			</div>
 			<XtermView
-				className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-3"
+				className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-2 sm:p-3"
 				subscribe={subscribeConsole}
 			/>
 			<div className="space-y-2 border-t p-3">

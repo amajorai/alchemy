@@ -152,9 +152,21 @@ uses Bun APIs, so `apps/agent/src/service.ts` is a launcher: at plan time
 `src/agent-bundle.ts` bundles `src/agent-entry.ts`
 (`runAgent(loadAgentConfigFromEnv(process.env))`) with `Bun.build` into
 `agent.js`, which is shipped as `extraFiles` to `/opt/<unit>/agent/agent.js`;
-at runtime the launcher spawns `bun agent/agent.js` with the unit env, forwards
-SIGTERM/SIGINT/SIGHUP, and exits with the agent's exit code so systemd
-restarts it (5 s). The Service class is declared once at module scope; its
+at runtime the launcher spawns `bun agent/agent.js` with the unit env and
+exits with the agent's exit code so systemd restarts it (5 s).
+
+Stopping: under systemd (`INVOCATION_ID` set) the launcher does **not** forward
+SIGTERM/SIGINT/SIGHUP — `KillMode=control-group` already signals the agent, and
+a second SIGTERM would make it skip its graceful game stop (~60 s). Outside
+systemd it forwards them. Either way it SIGKILLs the agent 90 s after the first
+signal. Alchemy's rendered unit file (`renderUnit` in
+`alchemy/src/Hetzner/hosted.ts`) has no `TimeoutStopSec` and `Hetzner.Service`
+has no prop for it, so systemd's default (90 s) would apply; the launcher
+instead writes a runtime drop-in
+`/run/systemd/system/<unit>.service.d/50-alchemy-stop-timeout.conf` with
+`TimeoutStopSec=120` and runs `systemctl daemon-reload` on every start
+(best-effort, logged; `/run` is cleared on reboot and rewritten on the next
+start). Check with `systemctl show -p TimeoutStopUSec <unitName>`. The Service class is declared once at module scope; its
 props are an Effect over the optional `AgentDeployment` service, which the
 stack provides — inside the bundle it is absent, so the runtime needs no
 `GS_*` env and contains none of the infra code. The token is written to the

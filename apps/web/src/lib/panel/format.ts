@@ -86,3 +86,20 @@ export function clampPercent(value: number): number {
 	}
 	return Math.min(100, Math.max(0, value));
 }
+
+const GIB = 1024 ** 3;
+
+/**
+ * Disk total to display for a plan. The local dev driver reports the host's
+ * filesystem (hundreds of GB), so anything well past the plan's volume
+ * (more than 10% over) is capped at the volume size.
+ */
+export function displayDiskTotal(
+	diskTotalBytes: number,
+	volumeGb: number
+): number {
+	const volumeBytes = volumeGb * GIB;
+	return volumeBytes > 0 && diskTotalBytes > volumeBytes * 1.1
+		? volumeBytes
+		: diskTotalBytes;
+}

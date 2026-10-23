@@ -37,7 +37,7 @@ export default function Header() {
 		pathname === prefix || pathname.startsWith(`${prefix}/`);
 
 	return (
-		<header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/70">
+		<header className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur-xl backdrop-saturate-150 supports-[backdrop-filter]:bg-background/85">
 			<div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
 				<div className="flex items-center gap-5">
 					<Link aria-label="Alchemy home" href={routes.home}>
