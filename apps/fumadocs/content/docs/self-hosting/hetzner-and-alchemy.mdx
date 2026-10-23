@@ -1,0 +1,93 @@
+---
+title: Hetzner & Alchemy setup
+description: Create a Hetzner Cloud API token and give it to Alchemy, either with an Alchemy profile or with CI=true.
+icon: KeyRound
+---
+
+All infrastructure is managed with [Alchemy v2](https://alchemy.run/hetzner/)
+(`alchemy@2.0.0-beta.83`, `import * as Hetzner from "alchemy/Hetzner"`), an
+Effect-based infrastructure-as-code library. Stacks are plain TypeScript files in
+`packages/infra`.
+
+## 1. Create a Hetzner Cloud project and token
+
+<Steps>
+<Step>
+In the [Hetzner Cloud Console](https://console.hetzner.cloud), create a project, for
+example `alchemy-game-cloud`.
+</Step>
+<Step>
+Go to **Security → API tokens → Generate API token** with **Read & Write**
+permission. Copy it; you won't see it again.
+</Step>
+<Step>
+Optional: create a DNS zone for game addresses, such as `play.example.com` or its
+parent `example.com`, **in the same project**, and point your registrar's NS records
+at Hetzner. The stacks look the zone up; they never create or delete zones.
+</Step>
+<Step>
+Check your **limits** (Project → Limits). Every game server uses one server, one
+Volume and one Floating IP. Ask Hetzner to raise the limits before you launch.
+</Step>
+</Steps>
+
+## 2. Give the token to Alchemy
+
+Alchemy's Hetzner provider reads its credentials in one of two ways:
+
+<Tabs items={["Alchemy profile (laptops)", "CI=true (servers, CI)"]}>
+<Tab value="Alchemy profile (laptops)">
+
+Store the token in an Alchemy profile, under `~/.alchemy/profiles`:
+
+```bash
+bun packages/infra/node_modules/alchemy/bin/cli.js profile
+```
+
+The interactive hub lets you create or edit a profile and add **Hetzner**
+credentials (the API token, plus an optional API endpoint). Other useful commands:
+
+```bash
+alchemy profile list
+alchemy profile show
+ALCHEMY_PROFILE=staging alchemy deploy …   # or --profile staging
+```
+
+</Tab>
+<Tab value="CI=true (servers, CI)">
+
+With `CI=true`, Alchemy skips profiles and reads the credentials **from the
+environment**:
+
+```bash
+export CI=true
+export HCLOUD_TOKEN=…            # required
+# export HCLOUD_ENDPOINT=…        # optional API root override
+```
+
+This is how the API server's provisioner runs every game-server deploy: its
+`buildGameServerCommand` always passes `CI=true` and `HCLOUD_TOKEN`. The GitHub
+workflow uses the same mode.
+
+</Tab>
+</Tabs>
+
+<Callout type="warn" title="Always run the pinned CLI with Bun">
+  The Alchemy CLI is pinned in `packages/infra`. Run it as
+  `bun packages/infra/node_modules/alchemy/bin/cli.js …`. Don't use `bunx alchemy`
+  from the repo root: the root has no `alchemy` dependency, so `bunx` would download
+  whatever version npm serves. The agent bundle is built with `Bun.build` at plan
+  time, so the CLI must run under Bun.
+</Callout>
+
+## 3. Choose a state store
+
+Alchemy records what it deployed in a state store:
+
+| `ALCHEMY_STATE` | Storage | When to use |
+| --- | --- | --- |
+| `local` (default) | `<cwd>/.alchemy/state/` | Single control VM; the repo checkout lives on a persistent Volume |
+| `postgres` | `ALCHEMY_STATE_URL=postgres://…` (tables `alchemy_resource_state`, `alchemy_stack_output`, advisory lock per stack and stage) | CI, several operators, or a stateless control plane |
+
+The provisioner and the platform deploy must use the **same** state store, or Alchemy
+will try to create resources that already exist.

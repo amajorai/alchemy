@@ -1,0 +1,131 @@
+---
+title: Local development
+description: Run the whole panel on your laptop with the local provisioner, so you don't need Hetzner, Docker or Polar.
+icon: Laptop
+---
+
+The `local` provisioner driver runs each "game server" as a child process on your
+machine. The full panel works locally, including console, files, uploads, backups,
+power, hibernate and wake, and stats.
+
+## Prerequisites
+
+- [Bun](https://bun.sh) 1.3 or newer
+- MongoDB, for example `docker run -d -p 27017:27017 mongo:8`, or a free Atlas cluster
+
+## Setup
+
+<Steps>
+<Step>
+
+### Install
+
+```bash
+bun install
+```
+
+`postinstall` runs `varlock codegen`, which generates the typed `env.ts` files.
+
+</Step>
+<Step>
+
+### Configure the API server
+
+```bash
+cp apps/server/.env.example apps/server/.env
+```
+
+Fill in at least `BETTER_AUTH_SECRET` (32 or more random characters) and
+`DATABASE_URL`. The defaults already use `PROVISIONER_DRIVER=local` and
+`BILLING_MODE=disabled`.
+
+</Step>
+<Step>
+
+### Run everything
+
+```bash
+PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
+```
+
+| App | URL |
+| --- | --- |
+| API (`apps/server`) | http://localhost:3000 |
+| Web (`apps/web`) | http://localhost:3001 |
+| Docs (`apps/fumadocs`) | http://localhost:4000 |
+| Expo (`apps/native`) | Metro on :8081 |
+
+</Step>
+<Step>
+
+### Deploy a server
+
+Sign up at http://localhost:3001 and deploy any game. It becomes _Online_ within
+seconds.
+
+</Step>
+</Steps>
+
+## How the local driver works
+
+For every server, the API server spawns the agent from the repo root:
+
+```bash
+bun apps/agent/src/dev.ts
+```
+
+with this environment:
+
+| Variable | Value |
+| --- | --- |
+| `AGENT_SERVER_ID` / `AGENT_TOKEN` | the server's id and a fresh token |
+| `AGENT_CONTROL_PLANE_URL` | `PUBLIC_API_URL` (http://localhost:3000) |
+| `AGENT_RUNTIME` | `process` (no Docker) |
+| `AGENT_PROCESS_COMMAND` | `bun <repo>/apps/agent/src/dev/fake-game.ts`, a simulated game console |
+| `AGENT_DATA_DIR` | `<repo>/.alchemy-local/<slug>/data` |
+| `AGENT_BACKUP_DIR` | `<repo>/.alchemy-local/<slug>/backups` |
+| `AGENT_STATE_DIR` | `<repo>/.alchemy-local/<slug>/state` |
+
+- Hibernating kills the agent process but keeps `.alchemy-local/<slug>`. Waking
+  starts it again with the same data.
+- Deleting removes `.alchemy-local/<slug>`.
+- The connect address is `127.0.0.1:<game port>`.
+- When the API restarts, agents for running servers are started again automatically.
+
+## Mobile app and extension
+
+<Tabs items={["Expo app", "Browser extension"]}>
+<Tab value="Expo app">
+
+```bash
+echo "EXPO_PUBLIC_SERVER_URL=http://<your-lan-ip>:3000" > apps/native/.env
+bun run dev:native
+```
+
+On a physical device, use your machine's LAN IP, because `localhost` would point at
+the phone itself. Sign in with the same account. The app sends the Better Auth
+cookie it stores in SecureStore on REST calls and on the console WebSocket.
+
+</Tab>
+<Tab value="Browser extension">
+
+```bash
+cd apps/extension
+bun run dev            # Chrome, with HMR
+bun run dev:firefox    # Firefox
+```
+
+The defaults are API `http://localhost:3000` and web `http://localhost:3001`. To
+build for a hosted platform, set `WXT_API_URL` and `WXT_WEB_URL`, or change the URLs
+on the extension's options page. Add the extension origin
+(`chrome-extension://<id>`) to `CORS_EXTRA_ORIGINS` on the API server.
+
+</Tab>
+</Tabs>
+
+## Testing against real Hetzner from your laptop
+
+Set `PROVISIONER_DRIVER=alchemy` and `HCLOUD_TOKEN`. Agents must be able to reach
+`PUBLIC_API_URL` from the internet, so expose your API with a tunnel such as
+`cloudflared` or `ngrok` and set `PUBLIC_API_URL` to its `https://` URL. Stack
+state is written to `<repo>/.alchemy/`.

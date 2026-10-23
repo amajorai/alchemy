@@ -1,0 +1,75 @@
+---
+title: WebSocket
+description: Real-time console, stats, power state, server updates and provisioning logs over /api/servers/:id/ws.
+icon: Radio
+---
+
+```
+GET /api/servers/:id/ws   (WebSocket upgrade)
+```
+
+Authentication works the same way as REST: the Better Auth session cookie, or
+`Authorization: Bearer <token>`. Browsers must connect from an allowed origin
+(`CORS_ORIGIN` / `CORS_EXTRA_ORIGINS`). Clients that send no `Origin` header, such as
+native apps and scripts, are accepted. Every frame is a JSON text message.
+
+## Server → client
+
+```ts
+type ServerSocketMessage =
+  // Sent once, right after connecting
+  | { type: "init"; server: GameServerDto; consoleLines: string[]; stats: Stats | null }
+  | { type: "console"; lines: string[] }
+  | { type: "stats"; stats: Stats }
+  | { type: "power"; state: PowerState }
+  | { type: "server"; server: GameServerDto }        // status / address / settings changed
+  | { type: "install"; message: string; progress: number }
+  | { type: "job"; jobId: string; status: string; logAppend: string } // alchemy deploy output
+  | { type: "backup"; backup: Backup }
+  | { type: "error"; message: string };
+```
+
+## Client → server
+
+```ts
+type ClientSocketMessage =
+  | { type: "command"; command: string }  // 1..4096 chars, rate limited
+  | { type: "power"; action: "start" | "stop" | "restart" | "kill" }
+  | { type: "ping" };
+```
+
+Frames larger than 16 KB are ignored. Invalid frames get an `error` frame back.
+
+## Example (Bun / Node 22+)
+
+```ts
+import type { ServerSocketMessage } from "@alchemy/shared/api";
+
+const ws = new WebSocket(`wss://api.example.com/api/servers/${id}/ws`, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+
+ws.onmessage = (event) => {
+  const msg = JSON.parse(String(event.data)) as ServerSocketMessage;
+  if (msg.type === "init") console.log(msg.consoleLines.join("\n"));
+  if (msg.type === "console") console.log(msg.lines.join("\n"));
+  if (msg.type === "stats") console.log("players", msg.stats.players);
+};
+
+ws.onopen = () => ws.send(JSON.stringify({ type: "command", command: "list" }));
+setInterval(() => ws.send(JSON.stringify({ type: "ping" })), 25_000);
+```
+
+<Callout>
+  Reconnect with exponential backoff. The `init` frame always resends the current
+  scrollback, so a reconnecting client doesn't need to reconcile anything. In React
+  Native, the `WebSocket` constructor takes a third argument
+  `{ headers: { Cookie } }`, which the mobile app uses to send the session cookie.
+</Callout>
+
+## Agent tunnel (internal)
+
+Game VMs talk to the control plane over a separate WebSocket,
+`/agent/v1/connect`, authenticated with `Authorization: Bearer <agent token>` and
+`X-Server-Id`. That protocol is defined in `packages/shared/src/protocol.ts` and is
+not a public API. See [Architecture](/docs/self-hosting).

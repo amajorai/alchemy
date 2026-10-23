@@ -1,0 +1,33 @@
+---
+title: Backups
+description: List, create, restore and delete data directory snapshots.
+icon: Archive
+---
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/backups` | | `{ backups: Backup[] }` |
+| POST | `/api/servers/:id/backups` | `{ name: string }` (1–100 chars) | `Backup` |
+| POST | `/api/servers/:id/backups/:backupId/restore` | | `{ ok: true }` |
+| DELETE | `/api/servers/:id/backups/:backupId` | | `{ ok: true }` |
+
+```ts
+interface Backup {
+  id: string;
+  name: string;
+  status: "creating" | "ready" | "failed" | "restoring";
+  sizeBytes: number;
+  createdAt: number; // ms since epoch
+  error?: string;
+}
+```
+
+- `POST /backups` returns right away with `status: "creating"`. Progress is pushed
+  as `{"type":"backup","backup":{…}}` frames on the
+  [WebSocket](/docs/api/websocket), or you can poll the list.
+- Only one backup operation (create or restore) runs at a time. Starting another
+  returns `409 busy`.
+- A server keeps up to 20 backups. Creating a 21st returns an error until you
+  delete one.
+- Restoring stops the game, swaps in the snapshot (rolling back on failure) and
+  restarts the game if it was running.

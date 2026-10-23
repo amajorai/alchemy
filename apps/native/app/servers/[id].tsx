@@ -8,6 +8,7 @@ import {
 	Card,
 	cn,
 	Spinner,
+	Surface,
 	useThemeColor,
 	useToast,
 } from "heroui-native";
@@ -229,7 +230,6 @@ function Overview({
 				{socket.install && powerState === "installing" ? (
 					<InstallProgress install={socket.install} />
 				) : null}
-				) : null}
 				<View className="gap-1">
 					<Text className="text-muted text-xs uppercase">Connect address</Text>
 					<CopyAddress address={server.connectAddress} />
@@ -242,47 +242,45 @@ function Overview({
 				powerState={powerState}
 				server={server}
 			/>
+
+			<View className="gap-2">
+				<Text className="font-semibold text-foreground">Live stats</Text>
+				<StatsGrid
+					stats={active ? socket.stats : null}
+					vcpu={plan?.vcpu ?? null}
+				/>
 			</View>
 
-			<View
-	className =
-		(<Text className="font-semibold text-foreground">Live stats</Text>) <
-		"gap-2" <
-		StatsGrid;
-	stats={active ? socket.stats : null}
-	vcpu={plan?.vcpu ?? null}
-				/>
-	</View>
-
-			<Surface className="rounded-lg p-4" variant="secondary">
-				<DetailRow label="Plan" value=planName(server.planId)/>plan ? (
-					<DetailRow
-						label="Resources"
-						value=
-	{
-		`${plan.vcpu} vCPU · ${plan.memoryMb / 1024} GB RAM · ${plan.volumeGb} GB storage`;
-	}
-	/>;
-	) : null
-				<DetailRow label="Location" value=
-	{
-		locationLabel(server.location);
-	}
-	/> < DetailRow;
-	label = "Auto-hibernate";
-	value={
-						server.autoHibernate.enabled
-							? `after ${server.autoHibernate.idleMinutes} min idle`
-							: "off"
-}
-DetailRow > /> label="Billing" value={server.billing.mode} / >
-<DetailRow label="Last seen" value={formatRelative(server.lastSeenAt)} />;
-{
-	server.ipv4 ? <DetailRow label="IPv4" value={server.ipv4} /> : null;
-}
-</Surface>
+			<ServerDetails server={server} />
 		</ScrollView>
-	)
+	);
+}
+
+function ServerDetails({ server }: { server: GameServerDto }) {
+	const plan = getPlan(server.planId);
+	return (
+		<Surface className="rounded-lg p-4" variant="secondary">
+			<DetailRow label="Plan" value={planName(server.planId)} />
+			{plan ? (
+				<DetailRow
+					label="Resources"
+					value={`${plan.vcpu} vCPU · ${plan.memoryMb / 1024} GB RAM · ${plan.volumeGb} GB storage`}
+				/>
+			) : null}
+			<DetailRow label="Location" value={locationLabel(server.location)} />
+			<DetailRow
+				label="Auto-hibernate"
+				value={
+					server.autoHibernate.enabled
+						? `after ${server.autoHibernate.idleMinutes} min idle`
+						: "off"
+				}
+			/>
+			<DetailRow label="Billing" value={server.billing.mode} />
+			<DetailRow label="Last seen" value={formatRelative(server.lastSeenAt)} />
+			{server.ipv4 ? <DetailRow label="IPv4" value={server.ipv4} /> : null}
+		</Surface>
+	);
 }
 
 export default function ServerDetailScreen() {

@@ -10,7 +10,7 @@ import {
 	TextField,
 	useToast,
 } from "heroui-native";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { Text, View } from "react-native";
 import z from "zod";
 
@@ -63,9 +63,15 @@ function getErrorMessage(error: unknown): string | null {
 }
 
 export function SignUp() {
-	const emailInputRef = useRef<InputRef>(null);
-	const passwordInputRef = useRef<InputRef>(null);
+	const emailInputRef = useRef<InputRef | null>(null);
+	const passwordInputRef = useRef<InputRef | null>(null);
 	const { toast } = useToast();
+	const focusEmail = useCallback(() => {
+		emailInputRef.current?.focus();
+	}, []);
+	const focusPassword = useCallback(() => {
+		passwordInputRef.current?.focus();
+	}, []);
 
 	const form = useForm({
 		defaultValues: {
@@ -107,6 +113,7 @@ export function SignUp() {
 			<Text className="mb-4 font-medium text-foreground">Create Account</Text>
 
 			<form.Subscribe
+				// biome-ignore lint/performance/noJsxPropsBind: selector type is inferred from the form instance
 				selector={(state) => ({
 					isSubmitting: state.isSubmitting,
 					validationError: getErrorMessage(state.errorMap.onSubmit),
@@ -131,9 +138,7 @@ export function SignUp() {
 												blurOnSubmit={false}
 												onBlur={field.handleBlur}
 												onChangeText={field.handleChange}
-												onSubmitEditing={() => {
-													emailInputRef.current?.focus();
-												}}
+												onSubmitEditing={focusEmail}
 												placeholder="John Doe"
 												returnKeyType="next"
 												textContentType="name"
@@ -154,9 +159,7 @@ export function SignUp() {
 												keyboardType="email-address"
 												onBlur={field.handleBlur}
 												onChangeText={field.handleChange}
-												onSubmitEditing={() => {
-													passwordInputRef.current?.focus();
-												}}
+												onSubmitEditing={focusPassword}
 												placeholder="email@example.com"
 												ref={emailInputRef}
 												returnKeyType="next"

@@ -56,3 +56,8 @@ coverage
 .cache
 tmp
 temp
+
+# Alchemy state (never commit)
+.alchemy/
+.alchemy-local/
+.evlog/

@@ -2,14 +2,14 @@ import { Ionicons } from "@expo/vector-icons";
 import { Drawer } from "expo-router/drawer";
 import { useThemeColor } from "heroui-native";
 import type { ComponentProps } from "react";
-import { Text } from "react-native";
+import { type ColorValue, Text } from "react-native";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
 
 interface DrawerItemProps {
-	color: string;
+	color: ColorValue;
 	focused: boolean;
 	size: number;
 }

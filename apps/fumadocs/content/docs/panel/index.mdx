@@ -1,0 +1,63 @@
+---
+title: Panel overview
+description: A tour of the server panel, including status, power, stats, settings and activity.
+icon: LayoutDashboard
+---
+
+Open a server from **Servers** to get to its panel. The header always shows:
+
+- **Status:** where the infrastructure is in its lifecycle (see below).
+- **Power state:** what the game process is doing while the VM is online:
+  _Installing_, _Starting_, _Running_, _Stopping_, _Stopped_ or _Crashed_.
+- **Connect address**, with a copy button.
+- **Power buttons:** Start, Stop, Restart and Kill. **Hibernate** or **Wake**
+  appears depending on the status.
+
+## Tabs
+
+| Tab | What it does |
+| --- | --- |
+| Overview | Live CPU, memory, disk, network, players and uptime, plus the provisioning job log |
+| [Console](/docs/panel/console) | Live output and command input |
+| [Files](/docs/panel/files) | File manager, uploads, archives, pull from URL and the editor |
+| [Backups](/docs/panel/backups) | Create, restore and delete snapshots |
+| [Settings](/docs/panel/startup-variables) | Name, startup variables, auto-hibernate, reinstall, delete |
+| Activity | Audit log of power actions, file changes, backups, billing and hibernation |
+| [AI assistant](/docs/panel/ai-assistant) | Chat with an assistant that can read logs and files and run actions |
+
+## Server status
+
+| Status | Meaning |
+| --- | --- |
+| Awaiting payment | Created, waiting for the Polar checkout |
+| Queued | Paid; a provisioning job is waiting to run |
+| Provisioning | Alchemy is creating the Hetzner resources |
+| Installing | VM up and agent connected; the game is downloading |
+| Online | VM up and agent connected (the game's power state is shown separately) |
+| Hibernating | The VM is being removed; Volume and IP are kept |
+| Hibernated | Only the Volume and IP exist. Wake it to play |
+| Waking | The VM is being recreated from the hibernated Volume |
+| Unreachable | The VM should be up but the agent has missed heartbeats (30 s) |
+| Suspended | The subscription lapsed; the server is hibernated and locked |
+| Error | A provisioning job failed. The job log shows why. Retry from the panel |
+
+## Live stats
+
+The agent samples the container every few seconds and streams the results:
+
+- **CPU:** percent of one core, so 250% means 2.5 cores busy.
+- **Memory:** container memory against the game's limit (plan RAM minus about 768 MB).
+- **Disk:** Volume usage against Volume size.
+- **Players:** online and max, from Server List Ping (Minecraft Java) or Steam A2S
+  (TF2 and CS2).
+- **Network:** received and transmitted bytes since the container started.
+
+## Other clients
+
+- **Mobile app (iOS and Android):** server list with pull-to-refresh, live status
+  and stats, power, hibernate and wake, copy address, and a live console with
+  command history.
+- **Browser extension (Chrome and Firefox):** toolbar badge with the number of
+  running servers, a popup with status badges, copy address, and Start, Stop,
+  Restart and Wake buttons. It reuses your web session. Set the API and web URLs
+  in its options page if you self-host.

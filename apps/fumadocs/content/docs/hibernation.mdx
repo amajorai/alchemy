@@ -1,0 +1,106 @@
+---
+title: Serverless hibernation
+description: How scale-to-zero works, why your address never changes, auto-hibernate settings and what it means for your bill.
+icon: Moon
+---
+
+Game servers are usually idle. A friends' Minecraft world might be busy two evenings
+a week and empty the rest of the time. Alchemy Game Cloud lets the server **scale to
+zero** in between: the VM disappears, your data and address stay, and the server
+comes back when someone needs it.
+
+## What happens when a server hibernates
+
+<Steps>
+<Step>
+**Graceful stop.** The agent sends the game's stop command (`stop` for Minecraft,
+`quit` for Source games) so worlds are saved.
+</Step>
+<Step>
+**Infrastructure scales down.** The provisioner redeploys the server's Alchemy stack
+with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit, unassigns the
+Floating IP and **deletes the VM**.
+</Step>
+<Step>
+**State is kept.** The Hetzner **Volume** (your data and backups), the **Floating
+IP**, the **Firewall** and the **DNS record** all stay. The status becomes
+**Hibernated**.
+</Step>
+</Steps>
+
+| Resource | Running | Hibernated |
+| --- | --- | --- |
+| VM (Hetzner Server) | ✅ | — deleted |
+| Agent (systemd Service) | ✅ | — deleted |
+| Volume (data + backups) | ✅ attached | ✅ detached, kept |
+| Floating IPv4 (connect address) | ✅ assigned | ✅ unassigned, kept |
+| DNS record `<slug>.<zone>` | ✅ | ✅ unchanged |
+| Firewall | ✅ | ✅ |
+
+## Waking up
+
+Click **Wake** in the panel, the mobile app or the browser extension, or call
+`POST /api/servers/:id/wake`. The provisioner deploys the stack with
+`GS_RUNNING=true`:
+
+1. A new VM of your plan's type is created with the Volume attached.
+2. cloud-init installs Docker and assigns the Floating IP to the new VM.
+3. Alchemy installs the agent unit, which mounts the Volume at `/mnt/gamevol`, dials
+   the control plane and starts the game.
+
+Waking typically takes **about a minute**, plus the game's own start time. The game
+image is pre-pulled during boot. The game files are already on the Volume, so
+nothing is downloaded again except updates.
+
+## A stable address
+
+Your **connect address doesn't change** across hibernation:
+
+- The **Floating IP** is a Hetzner IPv4 that moves to each new VM, so the IP address
+  players bookmarked keeps working.
+- If the platform has a DNS zone configured, you also get a hostname like
+  `mc-abc123.play.example.com`. The DNS record points at the Floating IP, so it never
+  has to change and there's no waiting for DNS caches to expire.
+
+<Callout type="info">
+  The VM's own IPv4 and IPv6 do change on every wake. Always share the connect
+  address shown in the panel.
+</Callout>
+
+## Auto-hibernate
+
+Under **Settings → Auto-hibernate**, turn it on and pick an idle time between
+**5 minutes and 24 hours**.
+
+- The agent checks the player count with Server List Ping (Minecraft Java) or the
+  Steam A2S query (TF2, CS2). Once nobody has been online for a minute, it reports
+  `idle` events to the control plane.
+- When the idle time reaches your threshold, the control plane queues a hibernate job
+  and records "Auto-hibernating after N idle minutes" in the Activity log.
+- It only triggers while the server is **Online** and the game is **Running**. A
+  stopped or crashed game doesn't count as idle.
+- **Bedrock** doesn't report players, so Bedrock servers never auto-hibernate.
+
+## Suspension
+
+If a subscription lapses (past due, unpaid or revoked), the server is **suspended**:
+it hibernates and is locked, so it can't be woken. Your data stays on the Volume.
+Once the subscription is active again, the lock is lifted and the server goes back to
+**Hibernated**, ready to wake.
+
+## Billing implications
+
+| Billing mode | While running | While hibernated |
+| --- | --- | --- |
+| Subscription | Flat monthly price | Same flat price: hibernation saves the platform money, not yours |
+| Usage | Plan's **running** hourly rate | Plan's **hibernated** hourly rate (Volume + IP only) |
+
+On usage billing, a Spark server played 40 hours a month costs about
+`40 × $0.012 + 690 × $0.002 ≈ $1.86`, compared with $7.99 for a flat month. See
+[Billing](/docs/billing).
+
+<Callout type="warn" title="Things that need a running VM">
+  The console, file manager, backups and stats all run on the agent inside the VM.
+  When a server is hibernated, wake it first. The panel shows a **Wake** button
+  wherever an action needs one.
+</Callout>

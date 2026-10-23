@@ -1,0 +1,49 @@
+---
+title: Console
+description: Live game output, sending commands, history and how the console behaves across restarts.
+icon: SquareTerminal
+---
+
+The console streams the game's stdout and stderr over a WebSocket
+(`/api/servers/:id/ws`). When you open it, you first get recent scrollback, then
+new lines as they arrive.
+
+## Sending commands
+
+Type into the input and press <kbd>Enter</kbd>. The command goes to the game's
+stdin, which works the same way as typing into the server's own terminal:
+
+| Game | Examples |
+| --- | --- |
+| Minecraft Java | `op Steve`, `whitelist add Alex`, `say Restart in 5 minutes`, `save-all` |
+| Bedrock | `allowlist add Alex`, `gamerule showcoordinates true` |
+| TF2 | `changelevel cp_badlands`, `mp_timelimit 30`, `sm plugins list` |
+| CS2 | `changelevel de_mirage`, `mp_restartgame 1`, `exec practice` |
+
+- <kbd>↑</kbd> and <kbd>↓</kbd> step through your command history.
+- Commands can only be sent while the game is _Starting_ or _Running_.
+- Commands are limited to 4096 characters and are rate-limited per user.
+- Every command is recorded in the **Activity** log.
+
+## Scrollback
+
+- The agent keeps the last **2000 lines** in memory. The panel shows the last 500
+  when you connect.
+- When the game restarts, output simply continues. When the VM is recreated (after
+  a wake or a redeploy), scrollback starts over.
+- Colour and cursor escape codes are rendered in the web console (xterm.js) and
+  stripped in the mobile app.
+
+## When the console is unavailable
+
+| Situation | What you see |
+| --- | --- |
+| Hibernated or suspended | No VM is running, so there's no console. Wake the server first |
+| Provisioning or waking | The provisioning job log streams instead |
+| Agent offline / unreachable | The last known output stays visible; it reconnects automatically |
+
+<Callout title="Automation">
+  The same WebSocket accepts `{"type":"command","command":"say hi"}` frames, and
+  `POST /api/servers/:id/command` works for one-off scripts. See the
+  [WebSocket reference](/docs/api/websocket).
+</Callout>

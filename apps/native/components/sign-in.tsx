@@ -10,7 +10,7 @@ import {
 	TextField,
 	useToast,
 } from "heroui-native";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { Text, View } from "react-native";
 import z from "zod";
 
@@ -58,8 +58,11 @@ function getErrorMessage(error: unknown): string | null {
 }
 
 function SignIn() {
-	const passwordInputRef = useRef<InputRef>(null);
+	const passwordInputRef = useRef<InputRef | null>(null);
 	const { toast } = useToast();
+	const focusPassword = useCallback(() => {
+		passwordInputRef.current?.focus();
+	}, []);
 
 	const form = useForm({
 		defaultValues: {
@@ -99,6 +102,7 @@ function SignIn() {
 			<Text className="mb-4 font-medium text-foreground">Sign In</Text>
 
 			<form.Subscribe
+				// biome-ignore lint/performance/noJsxPropsBind: selector type is inferred from the form instance
 				selector={(state) => ({
 					isSubmitting: state.isSubmitting,
 					validationError: getErrorMessage(state.errorMap.onSubmit),
@@ -125,9 +129,7 @@ function SignIn() {
 												keyboardType="email-address"
 												onBlur={field.handleBlur}
 												onChangeText={field.handleChange}
-												onSubmitEditing={() => {
-													passwordInputRef.current?.focus();
-												}}
+												onSubmitEditing={focusPassword}
 												placeholder="email@example.com"
 												returnKeyType="next"
 												textContentType="emailAddress"

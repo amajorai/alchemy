@@ -1,0 +1,105 @@
+---
+title: API overview
+description: Authentication, conventions, errors and rate limits for the Alchemy Game Cloud REST and WebSocket API.
+icon: Braces
+---
+
+The web panel, mobile app and browser extension all use the same public API. You
+can use it too, for Discord bots, CI jobs or your own dashboards. The types are
+defined with zod in `packages/shared/src/api.ts` (imported as
+`@alchemy/shared/api`), which is the authoritative contract.
+
+## Base URL
+
+Every route lives under `${API_URL}/api`, for example `https://api.example.com/api`.
+For local development the default is `http://localhost:3000/api`.
+
+## Authentication
+
+Authentication uses [Better Auth](https://better-auth.com) sessions. There are two
+options:
+
+<Tabs items={["Cookie (browsers)", "Bearer token (scripts, native)"]}>
+<Tab value="Cookie (browsers)">
+
+Sign in through the web app and send requests with `credentials: "include"`. The
+origin must be listed in `CORS_ORIGIN` or `CORS_EXTRA_ORIGINS`.
+
+```ts
+const res = await fetch("https://api.example.com/api/servers", {
+  credentials: "include",
+});
+```
+
+</Tab>
+<Tab value="Bearer token (scripts, native)">
+
+Sign in with email and password. The session token comes back in the
+`set-auth-token` response header:
+
+```bash
+TOKEN=$(curl -s -D - -o /dev/null https://api.example.com/api/auth/sign-in/email \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"…"}' \
+  | awk 'tolower($1)=="set-auth-token:" {print $2}' | tr -d '\r')
+
+curl https://api.example.com/api/servers -H "Authorization: Bearer $TOKEN"
+```
+
+</Tab>
+</Tabs>
+
+Every `/api/servers/:id/*` route checks that the signed-in user owns the server. For
+servers that belong to someone else, the API answers `404 not_found`.
+
+## Errors
+
+Non-2xx responses always have this body:
+
+```json
+{ "error": { "code": "not_running", "message": "The game is not running", "details": {} } }
+```
+
+| HTTP | Codes |
+| --- | --- |
+| 400 | `bad_request`, `invalid_params`, `invalid_path`, `unsupported` |
+| 401 | `unauthorized` |
+| 402 | `payment_required` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 409 | `conflict`, `invalid_state`, `busy`, `already_exists`, `not_running` |
+| 413 | `too_large` |
+| 429 | `rate_limited` (see the `Retry-After` header) |
+| 502 | `internal` (agent error) |
+| 503 | `agent_offline`, `unavailable`, `billing_not_configured` |
+| 504 | `timeout` |
+
+`agent_offline` means the VM isn't connected. That happens when the server is
+hibernated, provisioning or unreachable. Wake the server or wait, then retry.
+
+## Rate limits
+
+Token buckets per user:
+
+| Bucket | Burst | Refill |
+| --- | --- | --- |
+| Console commands (REST, WebSocket and AI tools) | 20 | 2 / second |
+| File operations | 60 | 5 / second |
+| AI assistant messages | 10 | 1 every 5 seconds |
+
+## Reference
+
+<Cards>
+  <Card title="Servers" href="/docs/api/servers">
+    Catalog, create, update, power, hibernate, wake, console, stats, jobs
+  </Card>
+  <Card title="Files" href="/docs/api/files">
+    List, read, write, upload, download, archives, pull
+  </Card>
+  <Card title="Backups" href="/docs/api/backups">
+    List, create, restore, delete
+  </Card>
+  <Card title="WebSocket" href="/docs/api/websocket">
+    Live console, stats, power, provisioning jobs
+  </Card>
+</Cards>

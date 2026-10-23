@@ -1,13 +1,73 @@
 ---
-title: Hello World
-description: Your first document
+title: Introduction
+description: Dedicated Minecraft, TF2 and CS2 servers on isolated Hetzner VMs, with a full control panel and serverless hibernation.
+icon: Sparkles
 ---
 
-Welcome to the docs! You can start writing documents in `/content/docs`.
+Alchemy Game Cloud works like Vercel, but for game servers. You pick a game, a plan
+and a region, pay through Polar, and a few minutes later you have a dedicated
+server with its own public address. You manage it from a web panel, the mobile app
+or the browser extension.
 
-## What is Next?
+## What you get
+
+- **One VM per server.** Every game server is its own Hetzner Cloud VM, so no other
+  customer shares your CPU or RAM. The Hetzner Firewall only opens the game's ports.
+- **A full panel.** Live console with command history, a file manager with
+  drag-and-drop uploads, archive extraction and pull-from-URL, a code editor,
+  backups, startup variables, live stats and an activity log.
+- **Serverless hibernation.** When nobody is playing, the server can scale to zero.
+  The VM is deleted, but the data Volume and the public IP are kept. Waking it takes
+  about a minute and players connect to the same address.
+- **Infrastructure as code.** Every server is an
+  [Alchemy](https://alchemy.run/hetzner/) stack (`gs-<slug>`) made of Hetzner
+  resources: Firewall, Volume, Floating IP, an optional DNS record, the Server, and
+  the agent as a systemd `Service`.
+
+## Supported games
 
 <Cards>
-  <Card title="Learn more about Next.js" href="https://nextjs.org/docs" />
-  <Card title="Learn more about Fumadocs" href="https://fumadocs.dev" />
+  <Card title="Minecraft: Java Edition" href="/docs/games/minecraft-java">
+    Vanilla, Paper, Purpur, Fabric, Forge, NeoForge and Quilt, on any version.
+  </Card>
+  <Card title="Minecraft: Bedrock Edition" href="/docs/games/minecraft-bedrock">
+    Cross-play for console, mobile and Windows players.
+  </Card>
+  <Card title="Team Fortress 2" href="/docs/games/tf2">
+    Dedicated SRCDS with RCON and full file access, ready for SourceMod.
+  </Card>
+  <Card title="Counter-Strike 2" href="/docs/games/cs2">
+    Competitive, casual, deathmatch, wingman or workshop maps.
+  </Card>
+</Cards>
+
+## How it fits together
+
+```
+ browser / mobile app / extension
+        │  HTTPS + WSS (Better Auth session)
+        ▼
+ API server (Hono on Bun) ── MongoDB
+   ├─ REST /api/*, WebSocket /api/servers/:id/ws
+   ├─ tunnel hub  WS /agent/v1/connect  ◄──────────┐ the agent dials out
+   └─ provisioner (job queue)                       │
+        │ runs `alchemy deploy | destroy`            │
+        ▼                                            │
+ Alchemy stack gs-<slug> on Hetzner Cloud            │
+   Firewall · Volume · Floating IP · DNS record      │
+   Server (only while running) ── agent (systemd) ───┘
+                                   └─ Docker container running the game
+```
+
+The agent on each VM connects **out** to the control plane, so game VMs never open
+a management port. Panel actions such as console commands, file operations, power
+and backups go over that tunnel as RPCs.
+
+## Next steps
+
+<Cards>
+  <Card title="Quickstart" href="/docs/quickstart" />
+  <Card title="Panel guide" href="/docs/panel" />
+  <Card title="Serverless hibernation" href="/docs/hibernation" />
+  <Card title="Self-hosting" href="/docs/self-hosting" />
 </Cards>

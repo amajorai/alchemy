@@ -1,0 +1,79 @@
+---
+title: Counter-Strike 2
+description: Competitive, casual, deathmatch, wingman or workshop maps with full cfg access, using the joedwards32/cs2 image.
+icon: Target
+---
+
+| | |
+| --- | --- |
+| Image | `joedwards32/cs2:latest` |
+| Data path in container | `/home/steam/cs2-dedicated` |
+| Minimum RAM | 4 GB of game memory |
+| Install size | about 60 GB, so **Blaze**, **Inferno** or **Titan** |
+| Stop command | `quit` |
+| Player count | Steam A2S query (used by auto-hibernate) |
+
+## Ports
+
+| Name | Port | Protocol | Public |
+| --- | --- | --- | --- |
+| game | 27015 | UDP | yes |
+| rcon | 27015 | TCP | yes |
+| sourcetv | 27020 | UDP | yes |
+
+Players join from the console (enable it under Settings → Game) with
+`connect <address>`. Add `; password <pw>` if you set a join password.
+
+## Startup variables
+
+| Variable | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `CS2_SERVERNAME` | Server name | `Alchemy CS2` | |
+| `CS2_STARTMAP` | Start map | `de_dust2` | |
+| `CS2_GAMEALIAS` | Game mode | `competitive` | `competitive`, `casual`, `deathmatch`, `wingman`, `custom` |
+| `CS2_MAXPLAYERS` | Max players | `10` | |
+| `CS2_RCONPW` | RCON password | _(empty)_ | Secret. Always set one, because the RCON port is public |
+| `CS2_PW` | Join password | _(empty)_ | Secret |
+| `SRCDS_TOKEN` | Steam GSLT | _(empty)_ | Secret. Required for public listing, see below |
+
+The platform always sets `CS2_PORT=27015` and `TV_PORT=27020`.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.cfg | `game/csgo/cfg/server.cfg` |
+| Competitive overrides | `game/csgo/cfg/gamemode_competitive_server.cfg` |
+
+## Steam Game Server Login Token (GSLT)
+
+<Steps>
+<Step>
+Open [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers).
+</Step>
+<Step>
+Create a token for **App ID 730**. Each token can only be used by one server at a
+time.
+</Step>
+<Step>
+Set it as the `SRCDS_TOKEN` startup variable and restart the server.
+</Step>
+</Steps>
+
+<Callout type="warn" title="First boot takes a while">
+  The first install downloads about 60 GB through SteamCMD. Expect 15–30 minutes;
+  the panel shows install progress. After that the files live on your Volume, so
+  restarts and wakes from hibernation only download updates.
+</Callout>
+
+## Tips
+
+- **Practice config:** put your commands in `game/csgo/cfg/practice.cfg` and run
+  `exec practice` from the console.
+- **Workshop maps:** set `CS2_GAMEALIAS=custom` and use `host_workshop_map <id>` in
+  the console.
+- **Plugins (CounterStrikeSharp):** extract Metamod:Source and CounterStrikeSharp
+  into `game/csgo/`, and add the Metamod line to `game/csgo/gameinfo.gi` with the
+  editor. Valve updates can reset `gameinfo.gi`, so check it after updates.
+- **Tickrate:** CS2 uses sub-tick. Prefer the **Inferno** or **Titan** dedicated-vCPU
+  plans for competitive play with steady frame times.

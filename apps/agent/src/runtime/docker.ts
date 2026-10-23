@@ -249,8 +249,6 @@ export class DockerDriver implements RuntimeDriver {
 			`${HASH_LABEL}=${hash}`,
 			"--label",
 			"alchemy.managed=true",
-			"--network",
-			"host",
 			"--interactive",
 			"--restart",
 			"no",
@@ -265,6 +263,12 @@ export class DockerDriver implements RuntimeDriver {
 			"--volume",
 			`${this.dataDir}:${config.dataMountPath}`,
 		];
+		// Publish ports instead of host networking: replies to a Floating IP
+		// must come from the address players dialed, which docker-proxy/NAT
+		// guarantees but host-networked UDP servers do not.
+		for (const port of config.ports) {
+			args.push("--publish", `${port.port}:${port.port}/${port.protocol}`);
+		}
 		if (config.memoryLimitMb > 0) {
 			args.push(
 				"--memory",

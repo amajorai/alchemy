@@ -1,0 +1,12 @@
+{
+  "title": "Self-hosting",
+  "pages": [
+    "index",
+    "local-development",
+    "hetzner-and-alchemy",
+    "game-server-stack",
+    "platform-stack",
+    "configuration",
+    "operations"
+  ]
+}

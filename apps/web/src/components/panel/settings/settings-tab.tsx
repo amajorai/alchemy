@@ -1,0 +1,453 @@
+"use client";
+
+import { formatCents } from "@alchemy/shared/plans";
+import {
+	AlertDialog,
+	AlertDialogAction,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@alchemy/ui/components/alert-dialog";
+import { Button } from "@alchemy/ui/components/button";
+import {
+	Card,
+	CardContent,
+	CardDescription,
+	CardFooter,
+	CardHeader,
+	CardTitle,
+} from "@alchemy/ui/components/card";
+import { Checkbox } from "@alchemy/ui/components/checkbox";
+import { Input } from "@alchemy/ui/components/input";
+import { Label } from "@alchemy/ui/components/label";
+import { Switch } from "@alchemy/ui/components/switch";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CreditCard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useId, useState } from "react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import { authClient } from "@/lib/auth-client";
+import { errorMessage } from "@/lib/errors";
+import { formatRate } from "@/lib/format";
+import { formatDateTime } from "@/lib/panel/format";
+import { queryKeys } from "@/lib/query-keys";
+import { routes } from "@/lib/routes";
+
+import { usePanel } from "../panel-context";
+import { VariablesCard } from "./variables-card";
+
+const MIN_IDLE = 5;
+const MAX_IDLE = 1440;
+
+function useServerUpdate(successMessage: string) {
+	const { server } = usePanel();
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (input: Parameters<typeof api.updateServer>[1]) =>
+			api.updateServer(server.id, input),
+		onError: (error) => toast.error(`Could not save: ${errorMessage(error)}`),
+		onSuccess: (next) => {
+			queryClient.setQueryData(queryKeys.server(server.id), next);
+			queryClient.invalidateQueries({
+				exact: true,
+				queryKey: queryKeys.servers,
+			});
+			toast.success(successMessage);
+		},
+	});
+}
+
+function GeneralCard() {
+	const { server } = usePanel();
+	const id = useId();
+	const [name, setName] = useState(server.name);
+	const mutation = useServerUpdate("Server renamed");
+	const trimmed = name.trim();
+	const invalid = trimmed.length < 2 || trimmed.length > 48;
+	const onChange = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) => setName(event.target.value),
+		[]
+	);
+	const onSubmit = useCallback(
+		(event: React.FormEvent) => {
+			event.preventDefault();
+			if (!invalid && trimmed !== server.name) {
+				mutation.mutate({ name: trimmed });
+			}
+		},
+		[invalid, mutation, server.name, trimmed]
+	);
+	return (
+		<Card>
+			<form onSubmit={onSubmit}>
+				<CardHeader>
+					<CardTitle>General</CardTitle>
+					<CardDescription>
+						Server ID <code className="font-mono">{server.id}</code> · stage{" "}
+						<code className="font-mono">gs-{server.slug}</code>
+					</CardDescription>
+				</CardHeader>
+				<CardContent className="grid max-w-md gap-1.5 py-4">
+					<Label htmlFor={id}>Display name</Label>
+					<Input
+						aria-invalid={invalid}
+						id={id}
+						maxLength={48}
+						onChange={onChange}
+						value={name}
+					/>
+					{invalid ? (
+						<p className="text-destructive text-xs">Use 2–48 characters.</p>
+					) : null}
+				</CardContent>
+				<CardFooter className="justify-end">
+					<Button
+						disabled={invalid || trimmed === server.name || mutation.isPending}
+						type="submit"
+					>
+						{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
+						Save
+					</Button>
+				</CardFooter>
+			</form>
+		</Card>
+	);
+}
+
+function AutoHibernateCard() {
+	const { server, plan } = usePanel();
+	const switchId = useId();
+	const minutesId = useId();
+	const [enabled, setEnabled] = useState(server.autoHibernate.enabled);
+	const [minutes, setMinutes] = useState(
+		String(server.autoHibernate.idleMinutes)
+	);
+	const mutation = useServerUpdate("Auto-hibernate updated");
+	const parsed = Number(minutes);
+	const valid =
+		Number.isInteger(parsed) && parsed >= MIN_IDLE && parsed <= MAX_IDLE;
+	const dirty =
+		enabled !== server.autoHibernate.enabled ||
+		parsed !== server.autoHibernate.idleMinutes;
+	const onMinutes = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) =>
+			setMinutes(event.target.value),
+		[]
+	);
+	const onSwitch = useCallback((checked: boolean) => setEnabled(checked), []);
+	const onSubmit = useCallback(
+		(event: React.FormEvent) => {
+			event.preventDefault();
+			if (valid && dirty) {
+				mutation.mutate({ autoHibernate: { enabled, idleMinutes: parsed } });
+			}
+		},
+		[dirty, enabled, mutation, parsed, valid]
+	);
+	return (
+		<Card>
+			<form onSubmit={onSubmit}>
+				<CardHeader>
+					<CardTitle>Scale to zero</CardTitle>
+					<CardDescription>
+						Hibernate automatically when nobody is online. The VM is destroyed
+						and only the volume is kept (
+						{formatRate(plan.priceHibernatedHourlyCents)}
+						/h instead of {formatRate(plan.priceHourlyCents)}/h). Wake it from
+						here, the dashboard or the app.
+					</CardDescription>
+				</CardHeader>
+				<CardContent className="grid gap-4 py-4">
+					<div className="flex items-center gap-3">
+						<Switch
+							checked={enabled}
+							id={switchId}
+							onCheckedChange={onSwitch}
+						/>
+						<Label htmlFor={switchId}>Auto-hibernate when idle</Label>
+					</div>
+					<div className="grid max-w-xs gap-1.5">
+						<Label htmlFor={minutesId}>Idle minutes before hibernating</Label>
+						<Input
+							aria-invalid={!valid}
+							disabled={!enabled}
+							id={minutesId}
+							inputMode="numeric"
+							max={MAX_IDLE}
+							min={MIN_IDLE}
+							onChange={onMinutes}
+							type="number"
+							value={minutes}
+						/>
+						{valid ? null : (
+							<p className="text-destructive text-xs">
+								Between {MIN_IDLE} and {MAX_IDLE} minutes.
+							</p>
+						)}
+					</div>
+				</CardContent>
+				<CardFooter className="justify-end">
+					<Button
+						disabled={!(valid && dirty) || mutation.isPending}
+						type="submit"
+					>
+						{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
+						Save
+					</Button>
+				</CardFooter>
+			</form>
+		</Card>
+	);
+}
+
+function BillingCard() {
+	const { server, plan } = usePanel();
+	const [opening, setOpening] = useState(false);
+	const openPortal = useCallback(async () => {
+		setOpening(true);
+		try {
+			const { error } = await authClient.customer.portal();
+			if (error) {
+				toast.error(error.message ?? "Could not open the billing portal");
+			}
+		} catch (error) {
+			toast.error(errorMessage(error, "Could not open the billing portal"));
+		} finally {
+			setOpening(false);
+		}
+	}, []);
+	let modeLabel = "Free";
+	if (server.billing.mode === "subscription") {
+		modeLabel = `${formatCents(plan.priceMonthlyCents)}/month subscription`;
+	} else if (server.billing.mode === "usage") {
+		modeLabel = `Usage based · ${formatRate(plan.priceHourlyCents)}/h running`;
+	}
+	return (
+		<Card>
+			<CardHeader>
+				<CardTitle>Billing</CardTitle>
+				<CardDescription>
+					{plan.name} plan · {modeLabel}
+					{server.billing.currentPeriodEnd
+						? ` · renews ${formatDateTime(server.billing.currentPeriodEnd)}`
+						: ""}
+				</CardDescription>
+			</CardHeader>
+			<CardFooter>
+				<Button disabled={opening} onClick={openPortal} variant="outline">
+					{opening ? <Loader2 className="animate-spin" /> : <CreditCard />}
+					Manage billing
+				</Button>
+			</CardFooter>
+		</Card>
+	);
+}
+
+function ReinstallAction() {
+	const { server } = usePanel();
+	const [open, setOpen] = useState(false);
+	const [wipe, setWipe] = useState(false);
+	const checkboxId = useId();
+	const mutation = useMutation({
+		mutationFn: () => api.reinstall(server.id, wipe),
+		onError: (error) => toast.error(`Reinstall failed: ${errorMessage(error)}`),
+		onSuccess: () => {
+			toast.success(
+				wipe ? "Reinstalling with a clean data folder" : "Reinstalling"
+			);
+			setOpen(false);
+			setWipe(false);
+		},
+	});
+	const onOpenChange = useCallback(
+		(next: boolean) => {
+			if (!mutation.isPending) {
+				setOpen(next);
+			}
+		},
+		[mutation.isPending]
+	);
+	const openDialog = useCallback(() => setOpen(true), []);
+	const onWipe = useCallback((checked: boolean) => setWipe(checked), []);
+	const confirm = useCallback(() => mutation.mutate(), [mutation]);
+	return (
+		<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+			<div>
+				<p className="font-medium text-sm">Reinstall game</p>
+				<p className="text-muted-foreground text-xs">
+					Recreates the container from a fresh image. Optionally wipes all game
+					data.
+				</p>
+			</div>
+			<Button
+				disabled={!server.agentConnected}
+				onClick={openDialog}
+				variant="outline"
+			>
+				<RefreshCcw /> Reinstall
+			</Button>
+			<AlertDialog onOpenChange={onOpenChange} open={open}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>Reinstall {server.name}?</AlertDialogTitle>
+						<AlertDialogDescription>
+							The server stops, the container is recreated and the game files
+							are installed again.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<div className="flex items-start gap-2">
+						<Checkbox checked={wipe} id={checkboxId} onCheckedChange={onWipe} />
+						<Label className="grid gap-0.5" htmlFor={checkboxId}>
+							<span>Wipe data</span>
+							<span className="font-normal text-muted-foreground text-xs">
+								Permanently deletes worlds, configs, plugins and maps.
+							</span>
+						</Label>
+					</div>
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={mutation.isPending}>
+							Cancel
+						</AlertDialogCancel>
+						<AlertDialogAction
+							disabled={mutation.isPending}
+							onClick={confirm}
+							variant={wipe ? "destructive" : "default"}
+						>
+							{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
+							{wipe ? "Wipe & reinstall" : "Reinstall"}
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</div>
+	);
+}
+
+function DeleteAction() {
+	const { server } = usePanel();
+	const router = useRouter();
+	const queryClient = useQueryClient();
+	const inputId = useId();
+	const [open, setOpen] = useState(false);
+	const [typed, setTyped] = useState("");
+	const mutation = useMutation({
+		mutationFn: () => api.deleteServer(server.id),
+		onError: (error) => toast.error(`Delete failed: ${errorMessage(error)}`),
+		onSuccess: (next) => {
+			queryClient.setQueryData(queryKeys.server(server.id), next);
+			queryClient.invalidateQueries({
+				exact: true,
+				queryKey: queryKeys.servers,
+			});
+			toast.success(`${server.name} is being deleted`);
+			setOpen(false);
+			router.push(routes.dashboard);
+		},
+	});
+	const matches = typed.trim() === server.name;
+	const onOpenChange = useCallback(
+		(next: boolean) => {
+			if (!mutation.isPending) {
+				setOpen(next);
+				setTyped("");
+			}
+		},
+		[mutation.isPending]
+	);
+	const openDialog = useCallback(() => setOpen(true), []);
+	const onTyped = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) =>
+			setTyped(event.target.value),
+		[]
+	);
+	const confirm = useCallback(() => {
+		if (matches) {
+			mutation.mutate();
+		}
+	}, [matches, mutation]);
+	const deleting = server.status === "deleting" || server.status === "deleted";
+	return (
+		<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+			<div>
+				<p className="font-medium text-sm">Delete server</p>
+				<p className="text-muted-foreground text-xs">
+					Cancels billing and destroys the VM, volume, IP and backups. This
+					cannot be undone.
+				</p>
+			</div>
+			<Button disabled={deleting} onClick={openDialog} variant="destructive">
+				<Trash2 /> Delete
+			</Button>
+			<AlertDialog onOpenChange={onOpenChange} open={open}>
+				<AlertDialogContent>
+					<AlertDialogHeader>
+						<AlertDialogTitle>Delete {server.name} forever?</AlertDialogTitle>
+						<AlertDialogDescription>
+							All Hetzner resources for this server are destroyed, including the
+							volume with your world data and backups.
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<div className="grid gap-1.5">
+						<Label htmlFor={inputId}>
+							Type{" "}
+							<span className="font-mono font-semibold">{server.name}</span> to
+							confirm
+						</Label>
+						<Input
+							autoComplete="off"
+							id={inputId}
+							onChange={onTyped}
+							value={typed}
+						/>
+					</div>
+					<AlertDialogFooter>
+						<AlertDialogCancel disabled={mutation.isPending}>
+							Cancel
+						</AlertDialogCancel>
+						<AlertDialogAction
+							disabled={!matches || mutation.isPending}
+							onClick={confirm}
+							variant="destructive"
+						>
+							{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
+							Delete server
+						</AlertDialogAction>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
+		</div>
+	);
+}
+
+function DangerZone() {
+	return (
+		<Card className="ring-destructive/30">
+			<CardHeader>
+				<CardTitle className="text-destructive">Danger zone</CardTitle>
+			</CardHeader>
+			<CardContent className="grid gap-6 py-4">
+				<ReinstallAction />
+				<DeleteAction />
+			</CardContent>
+		</Card>
+	);
+}
+
+export function SettingsTab() {
+	const { server } = usePanel();
+	return (
+		<div className="grid gap-4">
+			<GeneralCard key={`general-${server.name}`} />
+			<VariablesCard />
+			<AutoHibernateCard
+				key={`hibernate-${server.autoHibernate.enabled}-${server.autoHibernate.idleMinutes}`}
+			/>
+			<BillingCard />
+			<DangerZone />
+		</div>
+	);
+}

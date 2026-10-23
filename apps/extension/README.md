@@ -1,3 +1,25 @@
-# WXT + React
+# Alchemy Game Cloud — browser extension
 
-This template should help get you started developing with React in WXT.
+WXT + React (MV3 for Chrome, MV2 for Firefox).
+
+- **Popup**: session-aware. Signed out → "Sign in on the web" opens `<webUrl>/login`.
+  Signed in → server list with status badges, copy connect address, Start / Stop /
+  Restart / Wake quick actions, deep links to `<webUrl>/servers/<id>`.
+- **Background**: `alarms` poll `GET /api/servers` every minute and set the toolbar
+  badge to the number of running servers (`status=active && powerState=running`).
+- **Options**: API and web URLs stored in `browser.storage.local`
+  (defaults `http://localhost:3000` / `http://localhost:3001`, overridable at build
+  time with `WXT_API_URL` / `WXT_WEB_URL`). Saving requests host permission for
+  custom origins.
+
+Requests use `credentials: "include"` and reuse the web app's Better Auth cookie.
+Add the extension origin (`chrome-extension://<id>`) to the API server's
+`CORS_EXTRA_ORIGINS`.
+
+```sh
+bun run dev           # Chrome with HMR
+bun run dev:firefox
+bun run build         # .output/chrome-mv3
+bun run build:firefox # .output/firefox-mv2
+bun run compile       # typecheck
+```

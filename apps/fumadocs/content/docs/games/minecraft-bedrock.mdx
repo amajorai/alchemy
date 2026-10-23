@@ -1,0 +1,56 @@
+---
+title: "Minecraft: Bedrock Edition"
+description: Cross-play server for console, mobile and Windows players, using the itzg/minecraft-bedrock-server image.
+icon: Smartphone
+---
+
+| | |
+| --- | --- |
+| Image | `itzg/minecraft-bedrock-server:latest` ([docs](https://github.com/itzg/docker-minecraft-bedrock-server)) |
+| Data path in container | `/data` |
+| Minimum RAM | 1 GB (any plan) |
+| Stop command | `stop` |
+| Player count | not reported, so auto-hibernate never triggers |
+
+## Ports
+
+| Name | Port | Protocol | Public |
+| --- | --- | --- | --- |
+| game | 19132 | UDP | yes |
+
+In the Bedrock client, open **Servers → Add Server**. Enter the host part of the
+connect address as **Server Address** and `19132` as **Port**.
+
+## Startup variables
+
+| Variable | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `VERSION` | Bedrock version | `LATEST` | Pin a version if your players' clients lag behind |
+| `SERVER_NAME` | Server name | `Alchemy Bedrock` | |
+| `GAMEMODE` | Game mode | `survival` | `survival`, `creative`, `adventure` |
+| `MAX_PLAYERS` | Max players | `10` | |
+
+The platform always sets `EULA=TRUE` and `TZ=UTC`.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.properties | `server.properties` |
+| Allowlist | `allowlist.json` |
+| Permissions | `permissions.json` |
+
+## Tips
+
+- **Console players:** Xbox, PlayStation and Switch can't add custom servers
+  directly. Players usually join through a Friends-list relay or a DNS-redirect
+  service. Mobile and Windows players can add the server normally.
+- **Allowlist:** set `allow-list=true` in `server.properties` and add players with
+  `allowlist add <gamertag>` in the console.
+- **Worlds:** worlds live in `worlds/<level-name>/`. Upload a `.mcworld` (it's a zip
+  file), rename it to `.zip`, extract it into `worlds/`, and set `level-name`.
+- **Behaviour and resource packs:** upload them to `behavior_packs/` and
+  `resource_packs/`, then reference them in the world's
+  `world_behavior_packs.json` and `world_resource_packs.json`.
+- **Hibernation:** Bedrock doesn't report player counts, so hibernate it by hand
+  from the panel, the mobile app or the API when you're done playing.

@@ -1,0 +1,123 @@
+---
+title: Billing
+description: Subscription and usage-based billing with Polar, including checkout, renewals, cancellation and suspension.
+icon: CreditCard
+---
+
+Payments are handled by [Polar](https://polar.sh) through the Better Auth Polar
+plugin. Each game server has its **own subscription**, so you can cancel one server
+without touching the others.
+
+## Billing modes
+
+The operator picks a platform-wide mode with `BILLING_MODE`:
+
+<Tabs items={["subscription", "usage", "disabled"]}>
+<Tab value="subscription">
+
+**One monthly subscription per server**, at the plan's monthly price:
+
+| Plan | Monthly |
+| --- | --- |
+| Spark | $7.99 |
+| Ember | $14.99 |
+| Blaze | $27.99 |
+| Inferno (dedicated vCPU) | $44.99 |
+| Titan (dedicated vCPU) | $84.99 |
+
+The price is the same whether the server runs all month or mostly hibernates.
+
+</Tab>
+<Tab value="usage">
+
+The subscription is combined with **metered runtime**. Every 5 minutes, the API
+server sends one Polar event per server:
+
+```json
+{
+  "name": "gameserver.runtime",
+  "externalCustomerId": "<user id>",
+  "metadata": { "serverId": "…", "planId": "ember", "minutes": 5, "state": "running" }
+}
+```
+
+- `state: "running"` covers every status in which a VM exists: provisioning,
+  installing, online, waking, unreachable and hibernating.
+- `state: "hibernated"` covers hibernated and suspended servers (Volume and IP
+  only).
+
+The operator turns these events into prices with Polar meters, for example
+filtering on `metadata.state` and summing `metadata.minutes`. The catalog's
+suggested rates are:
+
+| Plan | Running / hour | Hibernated / hour |
+| --- | --- | --- |
+| Spark | $0.012 | $0.002 |
+| Ember | $0.022 | $0.0035 |
+| Blaze | $0.040 | $0.008 |
+| Inferno | $0.065 | $0.008 |
+| Titan | $0.120 | $0.015 |
+
+Minutes are also stored in hourly buckets in MongoDB (`UsageRecord`) for auditing.
+
+</Tab>
+<Tab value="disabled">
+
+No payments. Servers are queued as soon as they're created, and the server shows
+`billing.mode = "free"`. Use this for self-hosted platforms, private communities and
+local development.
+
+</Tab>
+</Tabs>
+
+## Lifecycle
+
+<Steps>
+<Step>
+**Checkout.** Creating a server returns a Polar checkout URL for the plan's product.
+The checkout carries `metadata.serverId`, so the payment is linked to that server.
+</Step>
+<Step>
+**Paid.** Polar's `order.paid` or `subscription.active` webhook moves the server
+from _Awaiting payment_ to _Queued_ and starts provisioning. Duplicate webhooks
+are handled, so a server is never provisioned twice.
+</Step>
+<Step>
+**Renewals.** `subscription.updated` keeps `currentPeriodEnd` up to date.
+</Step>
+<Step>
+**Cancel at period end.** The server stays online until the end of the period. The
+Activity log shows the date.
+</Step>
+<Step>
+**Lapsed.** When a subscription is `past_due`, `unpaid`, `canceled`,
+`incomplete_expired` or revoked, the server is **suspended**: it's hibernated and
+locked. Paying again unlocks it, and it returns to _Hibernated_.
+</Step>
+<Step>
+**Delete.** Deleting a server revokes its subscription right away and destroys its
+infrastructure.
+</Step>
+</Steps>
+
+## Managing your subscriptions
+
+Open **Account → Manage billing** (web or mobile) to go to the Polar customer portal,
+where you can update your payment method, download invoices and cancel or resume
+subscriptions.
+
+## For operators
+
+| Variable | Purpose |
+| --- | --- |
+| `BILLING_MODE` | `subscription`, `usage` or `disabled` |
+| `POLAR_ACCESS_TOKEN` | Polar organization access token |
+| `POLAR_SERVER` | `sandbox` or `production` |
+| `POLAR_PRODUCTS` | JSON map from plan slug to Polar product id, e.g. `{"spark":"prod_…","ember":"prod_…"}` |
+| `POLAR_WEBHOOK_SECRET` | Enables the webhook endpoint at `/api/auth/polar/webhooks` |
+| `POLAR_SUCCESS_URL` | Where Polar sends customers after checkout; `?serverId=…` is appended |
+
+Create one **recurring product per plan** in Polar, using the slugs `spark`,
+`ember`, `blaze`, `inferno` and `titan`. Then point a Polar webhook at
+`https://<api-host>/api/auth/polar/webhooks` with at least the `order.paid` and
+`subscription.*` events.

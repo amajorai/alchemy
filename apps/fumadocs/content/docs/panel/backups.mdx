@@ -1,0 +1,52 @@
+---
+title: Backups
+description: Create, restore and delete snapshots of your server's data directory.
+icon: Archive
+---
+
+A backup is a `tar.gz` snapshot of your whole data directory. It is stored on your
+server's own Hetzner Volume (`/mnt/gamevol/backups`), next to the data and outside
+the game's reach.
+
+## Creating a backup
+
+Open **Backups → Create backup** and give it a name. The backup shows up as
+_Creating_ and turns _Ready_ when it's done; the panel updates live.
+
+- You can back up while the game is running. For **Minecraft**, the agent sends
+  `save-off` and `save-all flush` first, so the world on disk is consistent, and
+  then turns saving back on.
+- Temporary upload and extract files are excluded.
+- Each server keeps up to **20 backups**. Delete old ones to make room.
+- Backups count towards your Volume size. Check the **Disk** stat.
+
+## Restoring
+
+**Restore** replaces the contents of the data directory with the snapshot:
+
+1. The game is stopped gracefully.
+2. The current data directory is moved aside and the backup is unpacked in its place.
+   If unpacking fails, the original data is put back.
+3. If the game was running before, it starts again automatically.
+
+The backup itself is not used up. You can restore the same backup as many times as you like.
+
+<Callout type="warn">
+  Restoring overwrites everything changed since the backup was taken. If you're not
+  sure, create a fresh backup first.
+</Callout>
+
+## Hibernation and deletion
+
+- Backups live on the Volume, so they **survive hibernation**.
+- **Deleting a server deletes its Volume, including all backups.** To keep a copy,
+  download what you need first. Use **Compress** in the file manager on the folders
+  you care about, then download the archive.
+
+## Before risky changes
+
+Take a backup before you:
+
+- change the Minecraft `VERSION` or server `TYPE` (worlds can't be downgraded),
+- install or update a modpack or a plugin framework,
+- **Reinstall** with "wipe data".

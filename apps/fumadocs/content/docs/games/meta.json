@@ -1,0 +1,5 @@
+{
+  "title": "Games",
+  "defaultOpen": true,
+  "pages": ["index", "minecraft-java", "minecraft-bedrock", "tf2", "cs2"]
+}

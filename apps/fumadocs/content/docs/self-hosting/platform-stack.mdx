@@ -1,0 +1,107 @@
+---
+title: Deploying the platform
+description: Deploy the control plane (web, API, provisioner) to Hetzner with the root alchemy.run.ts stack.
+icon: CloudUpload
+---
+
+The **Platform** stack (root `alchemy.run.ts` → `packages/infra/src/platform.ts`)
+runs the whole control plane on one Hetzner VM:
+
+| Resource | Details |
+| --- | --- |
+| `Firewall "ControlFirewall"` | 80/443 tcp, 443 udp (HTTP/3), ICMP, 22 tcp from `PLATFORM_SSH_ALLOWED_CIDRS` |
+| `Volume "State"` | ext4, mounted at `/mnt/platform`; holds the repo checkout and `.alchemy/` game-server state. **Kept on destroy** unless `PLATFORM_DESTROY_STATE=true` |
+| `Server "control"` | `PLATFORM_SERVER_TYPE` (default `cpx31`), delete protection on; cloud-init installs git, build tools, Bun and Caddy |
+| `Website.Nextjs "Web"` | `apps/web`, built on the deploying machine, served on :3000 with `NEXT_PUBLIC_SERVER_URL=https://api.<domain>` |
+| `PlatformSupervisor` | Writes the Caddyfile (automatic HTTPS), checks out the repo, runs `bun install`, runs the API on :3001 and restarts it with backoff |
+| `RecordSet app` / `api` | `A` records, only when `PLATFORM_DNS_ZONE` is set |
+
+The API runs `PROVISIONER_DRIVER=alchemy` from the checkout on the state Volume. So
+`.alchemy/` (the state of every `gs-<slug>` stage) survives replacing the control VM.
+
+## Prerequisites
+
+- A Hetzner token (see [Hetzner & Alchemy setup](/docs/self-hosting/hetzner-and-alchemy))
+- A domain. Use `app.<domain>` and `api.<domain>`, ideally in a Hetzner DNS zone
+- MongoDB reachable from the control VM, for example MongoDB Atlas
+- Polar products and a webhook secret, if billing is on (see [Billing](/docs/billing))
+- A Git URL the control VM can clone. Use `PLATFORM_GIT_TOKEN` for private https repos
+
+## Deploy
+
+```bash
+export CI=true
+export HCLOUD_TOKEN=…
+export PLATFORM_DOMAIN=example.com
+export PLATFORM_DNS_ZONE=example.com          # optional: creates app/api A records
+export PLATFORM_REPO_URL=https://github.com/you/alchemy.git
+export PLATFORM_REPO_REF=main                 # use a commit SHA in CI
+export PLATFORM_ACME_EMAIL=ops@example.com
+export DATABASE_URL='mongodb+srv://…'
+export BETTER_AUTH_SECRET=$(openssl rand -hex 32)
+export BILLING_MODE=subscription
+export POLAR_ACCESS_TOKEN=… POLAR_WEBHOOK_SECRET=… POLAR_SERVER=production
+export POLAR_PRODUCTS='{"spark":"prod_…","ember":"prod_…","blaze":"prod_…","inferno":"prod_…","titan":"prod_…"}'
+export GS_DNS_ZONE=play.example.com           # optional: <slug>.play.example.com game addresses
+export GOOGLE_GENERATIVE_AI_API_KEY=…         # optional: AI assistant
+
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
+```
+
+After it finishes, `https://app.example.com` serves the web app and
+`https://api.example.com` serves the API. Caddy gets the certificates automatically.
+
+### Platform variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PLATFORM_DOMAIN` | required | Gives `app.<d>` and `api.<d>`; override with `PLATFORM_APP_HOST` / `PLATFORM_API_HOST` |
+| `PLATFORM_REPO_URL`, `PLATFORM_REPO_REF` | required, `main` | What the API runs |
+| `PLATFORM_GIT_TOKEN` | – | For private repos |
+| `PLATFORM_LOCATION` | `nbg1` | |
+| `PLATFORM_SERVER_TYPE` | `cpx31` | |
+| `PLATFORM_STATE_VOLUME_GB` | `20` | |
+| `PLATFORM_SSH_KEYS`, `PLATFORM_SSH_ALLOWED_CIDRS` | –, anywhere | |
+| `PLATFORM_DNS_ZONE`, `PLATFORM_DNS_ZONE_ID` | – | Existing Hetzner zone for the `app` and `api` records |
+| `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |
+| `PLATFORM_RELEASE` | `GITHUB_SHA` or deploy time | Changing it makes the supervisor pull again |
+| `PLATFORM_API_ENV_<NAME>` | – | Sets `<NAME>` in the API environment explicitly |
+| `PROVISIONER_HCLOUD_TOKEN` | `HCLOUD_TOKEN` | A separate token for game servers, such as another project |
+
+### How the API environment is built
+
+1. Computed defaults: `BETTER_AUTH_URL`, `PUBLIC_API_URL` = `https://api.<d>`;
+   `CORS_ORIGIN` = `https://app.<d>`; `POLAR_SUCCESS_URL`;
+   `PROVISIONER_DRIVER=alchemy`; `GS_SSH_ALLOWED_CIDRS=<control-ip>/32`.
+2. Copied from your deploy environment: `DATABASE_URL`, `BETTER_AUTH_SECRET`,
+   `GOOGLE_GENERATIVE_AI_API_KEY`, `ALCHEMY_STATE*`, and every `POLAR_*`,
+   `BETTER_AUTH_*`, `BILLING_*`, `PROVISIONER_*`, `GS_*`, `AI_*` and `EVLOG_*` variable.
+3. `PLATFORM_API_ENV_<NAME>` overrides.
+4. Fixed values: `PORT=3001`, `NODE_ENV=production`, `HCLOUD_TOKEN`,
+   `ALCHEMY_REPO_ROOT=/mnt/platform/repo`.
+
+## CI/CD with GitHub Actions
+
+`.github/workflows/platform.yml` typechecks, tests and lints `packages/infra` on
+every change. It deploys or destroys the platform on `workflow_dispatch`, with inputs
+`action` and `stage`, and runs with `ALCHEMY_STATE=postgres`.
+
+Add these repository or environment secrets: `HCLOUD_TOKEN`, `ALCHEMY_STATE_URL`,
+`DATABASE_URL`, `BETTER_AUTH_SECRET`, `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`,
+`POLAR_PRODUCTS`, `GOOGLE_GENERATIVE_AI_API_KEY` and `PLATFORM_GIT_TOKEN`, plus
+variables for `PLATFORM_DOMAIN`, `PLATFORM_REPO_URL` and similar.
+
+<Callout type="warn" title="State must be shared">
+  If the platform is deployed from CI with Postgres state, set the same
+  `ALCHEMY_STATE=postgres` and `ALCHEMY_STATE_URL` for the API (they're passed
+  through automatically). That way the provisioner's `gs-*` stages and the platform
+  share one store.
+</Callout>
+
+## Upgrades
+
+Push to the branch or SHA in `PLATFORM_REPO_REF` and run the deploy again. The new
+`PLATFORM_RELEASE` makes the supervisor fetch, `bun install` and restart the API. To
+roll new agent code out to game servers, call `POST /api/servers/:id/redeploy`, or
+wait for each server's next wake. The agent unit restarts only when its bundle hash
+changes.

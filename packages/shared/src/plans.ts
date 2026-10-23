@@ -74,7 +74,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		priceHibernatedHourlyCents: 0.35,
 		priceHourlyCents: 2.2,
 		priceMonthlyCents: 1499,
-		recommendedFor: ["minecraft-java", "tf2", "cs2"],
+		recommendedFor: ["minecraft-java", "tf2"],
 		vcpu: 4,
 		volumeGb: 40,
 	},

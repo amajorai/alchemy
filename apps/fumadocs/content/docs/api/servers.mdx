@@ -1,0 +1,149 @@
+---
+title: Servers
+description: Catalog, create, read, update and delete servers, plus power, hibernation, console, stats and jobs.
+icon: Server
+---
+
+## Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/catalog` (public) | | `{ billingMode, games, plans, locations }` |
+| GET | `/api/servers` | | `{ servers: GameServerDto[] }` |
+| POST | `/api/servers` | `CreateServerInput` | `CreateServerResponse` |
+| GET | `/api/servers/:id` | | `GameServerDto` |
+| PATCH | `/api/servers/:id` | `UpdateServerInput` | `GameServerDto` |
+| DELETE | `/api/servers/:id` | | `GameServerDto` (cancels billing, destroys infrastructure) |
+| POST | `/api/servers/:id/power` | `{ action: "start" \| "stop" \| "restart" \| "kill" }` | `{ ok: true }` |
+| POST | `/api/servers/:id/hibernate` | | `GameServerDto` |
+| POST | `/api/servers/:id/wake` | | `GameServerDto` |
+| POST | `/api/servers/:id/reinstall` | `{ wipeData: boolean }` | `{ ok: true }` |
+| POST | `/api/servers/:id/redeploy` | | `GameServerDto` (re-runs the infrastructure deploy) |
+| POST | `/api/servers/:id/command` | `{ command: string }` | `{ ok: true }` |
+| GET | `/api/servers/:id/console?lines=500` | | `{ lines: string[] }` |
+| GET | `/api/servers/:id/stats` | | `{ state: PowerState \| null, stats: Stats \| null }` |
+| GET | `/api/servers/:id/jobs` | | `{ jobs: ProvisionJobDto[] }` |
+| GET | `/api/servers/:id/activity?limit=100` | | `{ activity: ActivityEntry[] }` |
+
+## GameServerDto
+
+```ts
+interface GameServerDto {
+  id: string;
+  slug: string;                 // DNS-safe short id; Alchemy stage is `gs-<slug>`
+  name: string;
+  gameId: "minecraft-java" | "minecraft-bedrock" | "tf2" | "cs2";
+  planId: "spark" | "ember" | "blaze" | "inferno" | "titan";
+  location: "fsn1" | "nbg1" | "hel1" | "ash" | "hil" | "sin";
+  status: ServerStatus;
+  statusMessage: string | null;
+  powerState: "installing" | "starting" | "running" | "stopping" | "stopped" | "crashed" | null;
+  agentConnected: boolean;
+  connectAddress: string | null; // "mc-abc123.play.example.com:25565" or "1.2.3.4:25565"
+  hostname: string | null;
+  ipv4: string | null;
+  ipv6: string | null;
+  lastSeenAt: string | null;
+  autoHibernate: { enabled: boolean; idleMinutes: number }; // 5..1440
+  billing: {
+    mode: "subscription" | "usage" | "free";
+    subscriptionId: string | null;
+    currentPeriodEnd: string | null;
+  };
+  variables: Record<string, string>; // secrets are masked as "••••••"
+  createdAt: string;
+  updatedAt: string;
+}
+
+type ServerStatus =
+  | "pending_payment" | "queued" | "provisioning" | "installing" | "active"
+  | "hibernating" | "hibernated" | "waking" | "unreachable" | "suspended"
+  | "deleting" | "deleted" | "error";
+```
+
+## Create a server
+
+```bash
+curl -X POST https://api.example.com/api/servers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Friends SMP",
+    "gameId": "minecraft-java",
+    "planId": "ember",
+    "location": "fsn1",
+    "variables": { "TYPE": "PAPER", "VERSION": "1.21.4" }
+  }'
+```
+
+```json
+{
+  "checkoutUrl": "https://sandbox.polar.sh/checkout/…",
+  "server": { "id": "…", "status": "pending_payment", "…": "…" }
+}
+```
+
+Redirect the user to `checkoutUrl`. When billing is disabled, `checkoutUrl` is
+`null` and the server is already `queued`. Validation rules:
+
+- `name` is 2–48 characters.
+- The plan must support the game (enough RAM and Volume space). For example, CS2
+  needs Blaze or larger.
+- Variables must be defined by the game and editable.
+- A user can have at most `MAX_SERVERS_PER_USER` servers (default 5).
+
+## Update a server
+
+```json
+PATCH /api/servers/:id
+{
+  "name": "Friends SMP (season 2)",
+  "autoHibernate": { "enabled": true, "idleMinutes": 30 },
+  "variables": { "MOTD": "Season 2!", "DIFFICULTY": "" }
+}
+```
+
+Variables you send are merged into the existing overrides:
+
+- An empty string resets a variable to the game's default.
+- Sending the masked value `••••••` for a secret keeps the stored secret.
+- Unknown keys, read-only variables, enum values outside `options`, non-numeric
+  numbers, non-boolean booleans, multi-line values and values longer than 1024
+  characters are rejected with `400 bad_request` (see `error.details`).
+- Changes are applied the next time the game starts.
+
+## ProvisionJobDto
+
+```ts
+interface ProvisionJobDto {
+  id: string;
+  serverId: string;
+  action: "deploy" | "hibernate" | "wake" | "destroy" | "redeploy";
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled";
+  attempts: number;
+  log: string;          // output of `alchemy deploy | destroy`
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+```
+
+Jobs for one server run strictly one after another. A newer hibernate or wake
+request cancels any queued (not yet running) job that it replaces.
+
+## Stats
+
+```ts
+interface Stats {
+  cpuPercent: number;        // 0..100 * vcpu (250 = 2.5 cores)
+  memoryBytes: number;
+  memoryLimitBytes: number;
+  diskUsedBytes: number;
+  diskTotalBytes: number;
+  netRxBytes: number;
+  netTxBytes: number;
+  players: { online: number; max: number } | null;
+  uptimeSeconds: number;
+  timestamp: number;         // ms since epoch
+}
+```

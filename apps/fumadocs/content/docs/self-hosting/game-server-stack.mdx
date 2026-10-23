@@ -1,0 +1,116 @@
+---
+title: Game server stack
+description: The per-customer Alchemy stack (gs-<slug>) covering its inputs, Hetzner resources, hibernation semantics and the agent unit.
+icon: Boxes
+---
+
+`packages/infra/src/game-server.ts` defines one Alchemy stack. Each customer server is
+a **stage** of it, named `gs-<slug>`. The API server's provisioner runs it like this:
+
+```bash
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy \
+  --config packages/infra/src/game-server.ts --stage gs-<slug> --yes --no-input
+```
+
+`destroy` takes the same arguments. Both must receive the same `GS_*` environment.
+
+## Inputs
+
+Validated with `GameServerStackEnvSchema` from `@alchemy/shared/api`:
+
+| Variable | Description |
+| --- | --- |
+| `GS_SERVER_ID` | Control-plane server id |
+| `GS_SLUG` | `^[a-z0-9-]{3,40}$`, also used as the DNS label |
+| `GS_GAME_ID` | `minecraft-java`, `minecraft-bedrock`, `tf2`, `cs2` |
+| `GS_PLAN_ID` | `spark` … `titan`, mapped to the Hetzner server type and Volume size |
+| `GS_LOCATION` | `fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin` |
+| `GS_AGENT_TOKEN` | Plain agent token (32+ chars); the control plane keeps only its SHA-256 |
+| `GS_CONTROL_PLANE_URL` | Base URL the agent dials (`wss://…/agent/v1/connect` is derived from it) |
+| `GS_RUNNING` | `"true"` keeps the VM running, `"false"` hibernates it |
+| `GS_DNS_ZONE` | Optional. Creates `A <slug>.<zone>`; may be a subdomain of an existing Hetzner zone |
+| `GS_SSH_KEYS` | Optional. Comma-separated operator public keys for break-glass access |
+
+Optional platform-wide settings, forwarded from the API server's environment:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GS_SSH_ALLOWED_CIDRS` | `0.0.0.0/0,::/0` | Allowed sources for SSH (tcp/22). The Platform stack sets this to the control VM's `/32` |
+| `GS_STABLE_IP` | `true` | `false` skips the Floating IP; the IPv4 then changes on wake (pair with DNS) |
+| `GS_VOLUME_GB` | – | Volume size floor |
+| `GS_RETAIN_VOLUME` | `false` | `true` makes `destroy` keep the Volume (Alchemy forgets it) |
+| `GS_DNS_ZONE_ID` | – | Pin the zone id instead of looking it up |
+
+## Resources
+
+**Always present (they survive hibernation):**
+
+- `Hetzner.Firewall`: inbound game ports from the catalog (deduplicated tcp/udp),
+  ICMP, and SSH from `GS_SSH_ALLOWED_CIDRS`.
+- `Hetzner.SshKey` × n, from `GS_SSH_KEYS`.
+- `Hetzner.Volume "Data"`: ext4, `max(plan.volumeGb, GS_VOLUME_GB, 10)` GB. Mounted
+  at `/mnt/gamevol`, with game data in `/data` and backups in `/backups`.
+- `Hetzner.FloatingIp "Ip"`: the stable IPv4 address.
+- `Hetzner.RecordSet "Dns"`: `A <slug>.<zone>` pointing at the Floating IP, TTL 60
+  (only with `GS_DNS_ZONE`).
+
+**Only when `GS_RUNNING=true`:**
+
+- `Hetzner.Server "Vm"`: the plan's server type, `ubuntu-24.04`, the Firewall, keys
+  and Volume, labels `alchemy-game-cloud/{server-id,game,plan,slug}`, and cloud-init
+  that hardens sshd, installs Docker (log rotation, `live-restore`) and Bun, tunes
+  UDP buffers, configures the Floating IP and pre-pulls the game image.
+- `Hetzner.FloatingIpAssignment`, which routes the Floating IP to the VM.
+- The **agent** `Hetzner.Service` (`apps/agent/src/service.ts`): a systemd unit with
+  `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
+  `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
+  `AGENT_RUNTIME=docker`, `AGENT_STATE_DIR=/var/lib/alchemy-agent` and
+  `AGENT_LOG_LEVEL=info`.
+
+## Outputs
+
+`address`, `hostname`, `ipv4`, `ipv6`, `serverId`, `volumeId`, `firewallId`,
+`floatingIpId`, `unitName` and `running`. The provisioner copies them into the
+`GameServer` document; that is where `connectAddress` comes from.
+
+## Hibernation semantics
+
+- **`GS_RUNNING=false`:** Alchemy removes the agent unit over SSH (the agent gets
+  SIGTERM), unassigns the Floating IP and deletes the VM. The Volume is detached.
+  Everything else stays. The provisioner asks the agent to stop the game gracefully
+  **before** it deploys.
+- **`GS_RUNNING=true`:** a new VM is created with the Volume attached, cloud-init
+  runs, and the agent unit is installed and mounts the Volume. The data is exactly as
+  it was.
+- **Redeploying** a running server does nothing unless something changed. The agent
+  unit only restarts when its environment or code hash changes.
+- **Volumes only grow.** Shrinking would replace the Volume with an empty one. If a
+  server moves to a plan with a smaller `volumeGb`, pass `GS_VOLUME_GB=<current>`.
+- **`destroy` deletes the Volume and its data**, unless `GS_RETAIN_VOLUME=true`.
+
+## The agent unit
+
+`Hetzner.Service` units run under Node, but the agent uses Bun APIs. So at plan
+time, `packages/infra/src/agent-bundle.ts` bundles the agent into a single file with
+`Bun.build`, and `service.ts` acts as a launcher that runs `bun agent/agent.js`. It
+forwards signals and exits with the agent's exit code, so systemd restarts it after
+5 seconds.
+
+```bash
+ssh root@<vm-ip> journalctl -u <unitName> -f
+```
+
+## Running it by hand
+
+```bash
+export CI=true HCLOUD_TOKEN=… \
+  GS_SERVER_ID=manual-1 GS_SLUG=test-mc GS_GAME_ID=minecraft-java GS_PLAN_ID=spark \
+  GS_LOCATION=fsn1 GS_AGENT_TOKEN=$(openssl rand -hex 32) \
+  GS_CONTROL_PLANE_URL=https://api.example.com GS_RUNNING=true
+
+bun packages/infra/node_modules/alchemy/bin/cli.js plan   --config packages/infra/src/game-server.ts --stage gs-test-mc
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config packages/infra/src/game-server.ts --stage gs-test-mc --yes
+```
+
+An agent deployed by hand can't authenticate unless the control plane knows its
+token. Use this to debug infrastructure, not to onboard customers.

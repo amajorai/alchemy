@@ -1,0 +1,46 @@
+---
+title: Games overview
+description: How games run on Alchemy Game Cloud, and what every game page covers.
+icon: Gamepad2
+---
+
+Each game runs in a **Docker container** on your server's VM. The agent pulls the
+image, bind-mounts your persistent data directory from the Hetzner Volume into the
+container, passes your startup variables as environment variables, and keeps the
+container's stdin and stdout attached so the console works.
+
+| Game | Image | Default ports | Min. RAM | Install size | Player count |
+| --- | --- | --- | --- | --- | --- |
+| [Minecraft: Java](/docs/games/minecraft-java) | `itzg/minecraft-server` | 25565/tcp | 2 GB | ~1 GB | Server List Ping |
+| [Minecraft: Bedrock](/docs/games/minecraft-bedrock) | `itzg/minecraft-bedrock-server` | 19132/udp | 1 GB | ~0.2 GB | not reported |
+| [Team Fortress 2](/docs/games/tf2) | `cm2network/tf2` | 27015/udp+tcp, 27020/udp | 2 GB | ~12 GB | Steam A2S query |
+| [Counter-Strike 2](/docs/games/cs2) | `joedwards32/cs2` | 27015/udp+tcp, 27020/udp | 4 GB | ~60 GB | Steam A2S query |
+
+## Shared concepts
+
+- **Data directory.** Every path in the file manager is relative to your data root on
+  the Volume. That root is mounted into the container at the game's data path, for
+  example `/data` for Minecraft and `/home/steam/tf-dedicated` for TF2. Uploads,
+  backups and the editor all work inside it, and the agent rejects absolute paths,
+  `..` escapes and symlinks that point outside it.
+- **Startup variables** are environment variables passed to the container. Changing
+  one recreates the container on the next start. See
+  [Startup variables](/docs/panel/startup-variables).
+- **Quick config files.** Each game lists its important config files as shortcuts in
+  the panel. They open straight in the editor.
+- **"Started" detection.** The agent watches the console for a game-specific line,
+  such as `Done (…)! For help, type "help"`, and then switches the power state from
+  _Starting_ to _Running_.
+- **Graceful stop.** **Stop** first sends the game's stop command (`stop` for
+  Minecraft, `quit` for Source games). If the game doesn't exit in time, the agent
+  sends SIGTERM. **Kill** stops the container right away.
+- **Firewall.** Only the game's public ports are opened on the Hetzner Firewall. RCON
+  for Minecraft Java is internal-only. For Source games the RCON port is the same
+  as the game port (27015/tcp), so set a strong RCON password.
+
+<Callout type="warn" title="Player counts and auto-hibernate">
+  Auto-hibernate needs a player count. Minecraft Java reports one through Server
+  List Ping, and TF2 and CS2 through the Steam A2S query. Bedrock doesn't report
+  players, so a Bedrock server never auto-hibernates. You can still hibernate it by
+  hand.
+</Callout>

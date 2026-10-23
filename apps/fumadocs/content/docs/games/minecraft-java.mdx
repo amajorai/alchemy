@@ -1,0 +1,69 @@
+---
+title: "Minecraft: Java Edition"
+description: Vanilla, Paper, Purpur, Fabric, Forge, NeoForge or Quilt on any version, using the itzg/minecraft-server image.
+icon: Pickaxe
+---
+
+| | |
+| --- | --- |
+| Image | `itzg/minecraft-server:latest` ([docs](https://docker-minecraft-server.readthedocs.io)) |
+| Data path in container | `/data` |
+| Minimum RAM | 2 GB (any plan) |
+| Stop command | `stop` |
+| Player count | Server List Ping (used by auto-hibernate) |
+
+## Ports
+
+| Name | Port | Protocol | Public |
+| --- | --- | --- | --- |
+| game | 25565 | TCP | yes |
+| rcon | 25575 | TCP | no (internal only) |
+
+Players connect to your connect address. On the default port, Minecraft lets them
+leave out `:25565`.
+
+## Startup variables
+
+| Variable | Label | Default | Notes |
+| --- | --- | --- | --- |
+| `TYPE` | Server type | `PAPER` | `VANILLA`, `PAPER`, `PURPUR`, `FABRIC`, `FORGE`, `NEOFORGE`, `QUILT` |
+| `VERSION` | Minecraft version | `LATEST` | `LATEST`, `SNAPSHOT` or an exact version such as `1.21.4` |
+| `MOTD` | Message of the day | `An Alchemy server` | |
+| `DIFFICULTY` | Difficulty | `normal` | `peaceful`, `easy`, `normal`, `hard` |
+| `MAX_PLAYERS` | Max players | `20` | |
+| `ONLINE_MODE` | Online mode | `true` | Set `false` only behind a proxy like Velocity or BungeeCord |
+
+The platform always sets `EULA=TRUE`, `ENABLE_RCON=true`, `CREATE_CONSOLE_IN_PIPE=true`
+and `TZ=UTC`. It also sets `MEMORY` to the plan's RAM minus the system reserve
+(about 768 MB), so the JVM heap matches your plan automatically.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.properties | `server.properties` |
+| Operators | `ops.json` |
+| Whitelist | `whitelist.json` |
+
+<Callout type="info">
+  The image regenerates some `server.properties` keys from environment variables
+  when it starts, including `motd`, `difficulty` and `max-players`. Change those
+  through **startup variables**, not the file, or your edit gets overwritten on the
+  next start.
+</Callout>
+
+## Tips
+
+- **Plugins (Paper or Purpur):** upload `.jar` files to `plugins/` and restart.
+- **Mods (Fabric, Forge, NeoForge or Quilt):** set `TYPE`, start once so the loader
+  installs, then upload mods to `mods/`.
+- **Bring your own world:** stop the server, upload a `.zip` of your world, use
+  **Extract** in the file manager, and rename the folder to `world` (or set
+  `level-name` in `server.properties`).
+- **Modpacks:** use **Pull from URL** to fetch a server pack straight onto the
+  Volume, then extract it. Large files never pass through your browser.
+- **Op yourself:** run `op <your-name>` in the console.
+- **Backups** run `save-off` and `save-all flush` first, so the world on disk is
+  consistent while the server keeps running.
+- **Version changes:** take a backup before you change `VERSION`. Worlds can't be
+  downgraded.

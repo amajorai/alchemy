@@ -1,0 +1,88 @@
+---
+title: Configuration reference
+description: Every environment variable for the API server, web app, mobile app, extension and agent.
+icon: Settings
+---
+
+Environment variables are declared with [varlock](https://varlock.dev) in each app's
+`.env.schema`. Typed `src/env.ts` files are generated on install
+(`bun run env:generate`).
+
+## API server (`apps/server`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP port |
+| `BETTER_AUTH_SECRET` | required | 32 or more random characters |
+| `BETTER_AUTH_URL` | required | Public base URL of the API |
+| `CORS_ORIGIN` | required | Web app origin |
+| `CORS_EXTRA_ORIGINS` | – | Comma-separated extra origins, e.g. `chrome-extension://<id>` |
+| `DATABASE_URL` | required | MongoDB connection string |
+| `PUBLIC_API_URL` | `$BETTER_AUTH_URL` | URL agents dial; must be reachable from Hetzner |
+| `PROVISIONER_DRIVER` | `local` | `local` (child processes) or `alchemy` (Hetzner) |
+| `MAX_SERVERS_PER_USER` | `5` | |
+| `REPO_ROOT` | `../..` of `apps/server` | Monorepo root (cwd for the Alchemy CLI and local agents) |
+| `HCLOUD_TOKEN` | – | Required with `PROVISIONER_DRIVER=alchemy` |
+| `GS_DNS_ZONE` | – | Hetzner DNS zone for `<slug>.<zone>` game addresses |
+| `GS_SSH_KEYS` | – | Operator public keys for break-glass SSH |
+| `GS_SSH_ALLOWED_CIDRS`, `GS_STABLE_IP`, `GS_RETAIN_VOLUME`, … | | Forwarded to the game-server stack (see [Game server stack](/docs/self-hosting/game-server-stack)) |
+| `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | Alchemy state store |
+| `BILLING_MODE` | `disabled` | `subscription`, `usage` or `disabled` |
+| `POLAR_ACCESS_TOKEN` | – | |
+| `POLAR_SERVER` | `sandbox` | `sandbox` or `production` |
+| `POLAR_PRODUCTS` | `{}` | JSON plan slug → product id |
+| `POLAR_WEBHOOK_SECRET` | – | Enables `/api/auth/polar/webhooks` |
+| `POLAR_SUCCESS_URL` | required | Post-checkout redirect (`?serverId=` is appended) |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | – | Enables the AI assistant |
+| `AI_MODEL` | `gemini-2.5-flash` | |
+
+## Web app (`apps/web`)
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_SERVER_URL` | API base URL, e.g. `https://api.example.com` |
+
+## Mobile app (`apps/native`)
+
+| Variable | Description |
+| --- | --- |
+| `EXPO_PUBLIC_SERVER_URL` | API base URL. Use a LAN IP or HTTPS URL on devices |
+
+The app signs in with Better Auth, stores the session cookie in SecureStore, and
+sends it as a `Cookie` header on REST calls and on the console WebSocket. Its
+scheme `alchemy://` is already a trusted origin.
+
+## Browser extension (`apps/extension`)
+
+| Build-time variable | Default | Description |
+| --- | --- | --- |
+| `WXT_API_URL` | `http://localhost:3000` | Default API URL, also added to `host_permissions` |
+| `WXT_WEB_URL` | `http://localhost:3001` | Default web URL (sign-in page and panel deep links) |
+
+Users can change both on the extension's options page, which asks for the matching
+host permission. The extension reads the session with `credentials: "include"`, so
+add its origin to `CORS_EXTRA_ORIGINS`. A background alarm polls `/api/servers`
+every minute and shows the number of running servers on the toolbar badge.
+
+## Docs (`apps/fumadocs`)
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_DOCS_GITHUB_REPO` | Optional `owner/repo` for GitHub links |
+| `NEXT_PUBLIC_DOCS_GITHUB_BRANCH` | Branch for edit links (default `main`) |
+
+## Agent (`apps/agent`)
+
+Set by the game-server stack (or the local driver). You don't normally change these.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AGENT_SERVER_ID` | required | Game server id |
+| `AGENT_TOKEN` | required | Per-server token |
+| `AGENT_CONTROL_PLANE_URL` | required | `http(s)` base URL; the agent dials `ws(s)://…/agent/v1/connect` with `Authorization: Bearer <token>` and `X-Server-Id` |
+| `AGENT_DATA_DIR` | `/mnt/gamevol/data` | Game data root |
+| `AGENT_BACKUP_DIR` | `/mnt/gamevol/backups` | Backup archives |
+| `AGENT_STATE_DIR` | `/var/lib/alchemy-agent` | Agent state (config, intent) |
+| `AGENT_RUNTIME` | `docker` | `docker` or `process` |
+| `AGENT_PROCESS_COMMAND` | – | Shell command for the `process` runtime |
+| `AGENT_LOG_LEVEL` | `info` | |

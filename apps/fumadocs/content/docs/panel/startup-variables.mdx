@@ -1,0 +1,60 @@
+---
+title: Startup variables & settings
+description: Game variables, secrets, auto-hibernate, reinstall and deleting a server.
+icon: SlidersHorizontal
+---
+
+## Startup variables
+
+Startup variables are environment variables passed to the game container. Each game
+defines its own, such as the Minecraft `VERSION`, the TF2 `SRCDS_STARTMAP` or the
+CS2 `SRCDS_TOKEN`. See the [game pages](/docs/games) for the full lists.
+
+| Type | Editor | Notes |
+| --- | --- | --- |
+| string | text field | |
+| number | number field | |
+| boolean | toggle | stored as `"true"` / `"false"` |
+| enum | select | only the listed options |
+| secret | password field | shown as `••••••` after saving; leave unchanged to keep the stored value |
+
+Saving pushes the new configuration to the agent. **Changes apply on the next
+(re)start**, because the container is recreated with the new environment.
+
+Clearing a field resets the variable to the game's default. Variables whose value
+ends up empty, such as an unset GSLT, are not passed to the container at all. Values
+are limited to one line of 1024 characters.
+
+<Callout type="info">
+  Some images rewrite config files from environment variables on every start. The
+  Minecraft image does this for `motd`, `difficulty` and `max-players`. If an edit
+  in the file manager keeps getting reverted, change the matching startup variable
+  instead.
+</Callout>
+
+## Auto-hibernate
+
+Turn on **Auto-hibernate** and choose an idle time between **5 minutes and 24
+hours**. When the game reports zero players for that long, the server
+[hibernates](/docs/hibernation) automatically. Bedrock doesn't report a player
+count, so auto-hibernate never triggers for Bedrock servers.
+
+## Reinstall
+
+**Reinstall** stops the game, removes its container and starts it again from the
+image, which reruns the game's install and update step.
+
+- Without **wipe data**, your files are kept. This is useful to repair a broken
+  install.
+- With **wipe data**, the data directory is emptied first, so you start fresh. Take a
+  backup first.
+
+## Rename
+
+Rename the server at any time. The connect address doesn't change.
+
+## Delete
+
+**Delete** cancels the subscription in Polar and runs `alchemy destroy` for the
+server's stack. That removes the VM, Firewall, Floating IP, DNS record **and the
+Volume with all data and backups**. This can't be undone.

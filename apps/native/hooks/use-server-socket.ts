@@ -17,6 +17,16 @@ const MAX_BACKOFF_MS = 15_000;
 /** WebSocket close codes the server uses for auth/ownership failures. */
 const FATAL_CLOSE_CODES = new Set([1008, 4001, 4003, 4004]);
 
+/**
+ * React Native's WebSocket accepts a third `options` argument with request
+ * headers (used to send the Better Auth cookie); the DOM typings don't know it.
+ */
+type NativeWebSocketConstructor = new (
+	url: string,
+	protocols: string | string[] | null,
+	options: { headers: Record<string, string> }
+) => WebSocket;
+
 export type SocketConnection = "connecting" | "open" | "closed";
 
 export interface ConsoleLine {
@@ -169,7 +179,9 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 					if (disposed) {
 						return;
 					}
-					socket = new WebSocket(url, null, { headers });
+					const NativeWebSocket =
+						WebSocket as unknown as NativeWebSocketConstructor;
+					socket = new NativeWebSocket(url, null, { headers });
 				}
 			} catch (error) {
 				setState((prev) => ({
