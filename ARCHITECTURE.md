@@ -153,8 +153,9 @@ without Hetzner, Docker or Polar. To try wake-on-connect locally, set
 `WAKER_TOKEN` on the API and run `bun run dev` in `apps/waker` against it
 (`WAKER_CONTROL_PLANE_URL`, `WAKER_LOCATION`, `WAKER_SERVER_ID`, the derived
 `WAKER_TOKEN`, `WAKER_DEV_PORT_OFFSET=10000`): once that waker has polled, a
-local hibernate with auto-wake keeps `127.0.0.1` routed to it, and a Minecraft
-join on port 35565 wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
+local hibernate with auto-wake routes a per-server loopback address
+(`127.a.b.c`, listed in the waker's assignments) to it, and a Minecraft join
+on that address, port 35565, wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
 assignments without a control plane.
 
 The full v2 implementation spec is in `docs/v2-spec.md`.

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -51,7 +52,18 @@ export interface LocalDriverOptions {
 	resolveWakerServerId?: (location: string) => Promise<string | null>;
 }
 
-const LOCAL_IPV4 = "127.0.0.1";
+/**
+ * Loopback address a hibernated server is "routed" to the waker on: unique
+ * per server (127.0.0.0/8 is all local on Linux; on macOS add an alias), so
+ * several local servers never share a wake address. Running servers stay on
+ * 127.0.0.1.
+ */
+export function wakeLoopbackFor(serverId: string): string {
+	const digest = createHash("sha256").update(serverId).digest();
+	const [a = 0, b = 0, c = 0] = digest;
+	// Last octet 2..254 keeps clear of .0, .1 (127.0.0.1) and .255.
+	return `127.${a}.${b}.${2 + (c % 253)}`;
+}
 
 interface Child {
 	/** Forward output into the active job log while a job is running. */
@@ -156,12 +168,13 @@ export class LocalDriver implements ProvisionDriver {
 				? await this.options.resolveWakerServerId(ctx.server.location)
 				: null;
 		if (wakerServerId) {
+			const ipv4 = wakeLoopbackFor(ctx.server._id.toString());
 			ctx.log(
-				`Wake-on-connect: ${LOCAL_IPV4} is routed to waker ${wakerServerId} (simulated).`
+				`Wake-on-connect: ${ipv4} is routed to waker ${wakerServerId} (simulated).`
 			);
 			return {
 				hostname: null,
-				ipv4: LOCAL_IPV4,
+				ipv4,
 				ipv6: null,
 				wakerServerId,
 			};

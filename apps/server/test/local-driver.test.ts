@@ -6,11 +6,14 @@ import { join } from "node:path";
 import {
 	LocalDriver,
 	type LocalDriverOptions,
+	wakeLoopbackFor,
 } from "../src/provisioner/drivers/local";
 import type {
 	DriverContext,
 	DriverServer,
 } from "../src/provisioner/drivers/types";
+
+const LOOPBACK = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 async function hibernate(
 	autoWake: boolean,
@@ -46,6 +49,20 @@ async function hibernate(
 }
 
 describe("local driver wake-on-connect simulation", () => {
+	test("wake loopback addresses are stable, distinct and never 127.0.0.1", () => {
+		const a = wakeLoopbackFor("507f1f77bcf86cd799439011");
+		const b = wakeLoopbackFor("507f1f77bcf86cd799439012");
+		expect(a).toBe(wakeLoopbackFor("507f1f77bcf86cd799439011"));
+		expect(a).not.toBe(b);
+		for (const ip of [a, b]) {
+			expect(ip).toMatch(LOOPBACK);
+			expect(ip).not.toBe("127.0.0.1");
+			const last = Number(ip.split(".")[3]);
+			expect(last).toBeGreaterThanOrEqual(2);
+			expect(last).toBeLessThanOrEqual(254);
+		}
+	});
+
 	test("routes the loopback address to a registered waker", async () => {
 		const locations: string[] = [];
 		const { lines, result } = await hibernate(true, (location) => {
@@ -55,7 +72,7 @@ describe("local driver wake-on-connect simulation", () => {
 		expect(locations).toEqual(["fsn1"]);
 		expect(result).toEqual({
 			hostname: null,
-			ipv4: "127.0.0.1",
+			ipv4: wakeLoopbackFor("507f1f77bcf86cd799439011"),
 			ipv6: null,
 			wakerServerId: "4242",
 		});

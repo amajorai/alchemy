@@ -150,12 +150,18 @@ export async function handleWakeRequest(
 	request: WakeRequest,
 	inflight: Set<string> = new Set()
 ): Promise<WakeResponse> {
-	const server = await GameServer.findOne({
+	const byAddress = {
 		deletedAt: null,
 		ipv4: request.ip,
 		location,
-		status: { $ne: "deleted" },
-	}).exec();
+		status: { $ne: "deleted" as const },
+	};
+	// The server routed to this waker wins when an address is shared (the
+	// local driver's loopback; a Floating IP mid-reassignment), else any
+	// server on the address answers with its status.
+	const server =
+		(await GameServer.findOne({ ...byAddress, wakerServerId }).exec()) ??
+		(await GameServer.findOne(byAddress).exec());
 	if (!server) {
 		return { message: "Unknown address", status: "rejected" };
 	}

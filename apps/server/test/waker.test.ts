@@ -381,6 +381,28 @@ describe("waker routes (mongo)", () => {
 		expect(await ProvisionJob.countDocuments({}).exec()).toBe(0);
 	});
 
+	itMongo(
+		"a shared address resolves to the server routed to the waker",
+		async () => {
+			const t = createTestApp({ config: { wakerToken: TOKEN } });
+			// Created first, so a plain address lookup would find it.
+			await createGameServer("owner", { ipv4: "127.0.0.1", status: "active" });
+			const sleeping = await hibernated({ ipv4: "127.0.0.1" });
+			const response = await handleWakeRequest(t.deps, "fsn1", "4242", {
+				gameId: "minecraft-java",
+				ip: "127.0.0.1",
+				reason: "minecraft_login",
+			});
+			expect(response.status).toBe("queued");
+			expect(
+				await ProvisionJob.countDocuments({
+					action: "wake",
+					serverId: sleeping._id,
+				}).exec()
+			).toBe(1);
+		}
+	);
+
 	itMongo("waker id resolution: override, fresh node, stale node", async () => {
 		const config = { wakerServerIds: {}, wakerToken: TOKEN };
 		expect(await resolveWakerServerId(config, "fsn1")).toBeNull();
