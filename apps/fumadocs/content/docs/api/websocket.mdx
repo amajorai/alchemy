@@ -28,19 +28,41 @@ type ServerSocketMessage =
   | { type: "install"; message: string; progress: number }
   | { type: "job"; jobId: string; status: string; logAppend: string } // alchemy deploy output
   | { type: "backup"; backup: Backup }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | { type: "players"; players: PlayersSnapshot }        // player list changed
+  | { type: "schedule"; schedule: ScheduleDto }          // a schedule changed or its run progressed
+  | { type: "access"; access: ServerAccess | null };     // your permissions changed; null = removed
 ```
+
+### Permissions
+
+Any owner or member may open the socket. Frames are filtered per connection by
+the caller's [permissions](/docs/api#permissions):
+
+| Frame | Requires |
+| --- | --- |
+| `console`, `init.consoleLines` | `console.read` (otherwise `consoleLines` is `[]` and `console` frames aren't sent) |
+| `players` | `players` |
+| `schedule` | `schedules` |
+| `stats`, `power`, `server`, `install`, `job`, `backup`, `error`, `access` | any access |
+
+The `server` frame carries the DTO with that connection's own `access`. When the
+owner changes a member's permissions, the member's sockets get an `access` frame
+with the new access. When the membership is removed, the frame has
+`access: null` and the server closes the socket with code **4403**; don't
+reconnect.
 
 ## Client → server
 
 ```ts
 type ClientSocketMessage =
-  | { type: "command"; command: string }  // 1..4096 chars, rate limited
-  | { type: "power"; action: "start" | "stop" | "restart" | "kill" }
+  | { type: "command"; command: string }  // 1..4096 chars, rate limited; needs console.write
+  | { type: "power"; action: "start" | "stop" | "restart" | "kill" } // needs power
   | { type: "ping" };
 ```
 
-Frames larger than 16 KB are ignored. Invalid frames get an `error` frame back.
+Frames larger than 16 KB are ignored. Invalid frames, and frames the caller lacks
+the permission for, get an `error` frame back.
 
 ## Example (Bun / Node 22+)
 

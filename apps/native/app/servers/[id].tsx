@@ -2,7 +2,8 @@ import type { GameServerDto } from "@alchemy/shared/api";
 import { getPlan } from "@alchemy/shared/plans";
 import type { PowerState } from "@alchemy/shared/protocol";
 import { Ionicons } from "@expo/vector-icons";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { router, Stack, useLocalSearchParams } from "expo-router";
+import { openBrowserAsync } from "expo-web-browser";
 import {
 	Button,
 	Card,
@@ -26,14 +27,25 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionButton } from "@/components/action-button";
 import { ConsoleView } from "@/components/console-view";
 import { CopyAddress } from "@/components/copy-address";
+import { PlayersView } from "@/components/players-view";
 import { StatsGrid } from "@/components/stats-grid";
-import { PowerChip, StatusChip } from "@/components/status-chip";
+import { PowerChip, SharedChip, StatusChip } from "@/components/status-chip";
 import {
 	type ServerAction,
 	useServerActions,
 } from "@/hooks/use-server-actions";
 import { useServerSocket } from "@/hooks/use-server-socket";
-import { api, canHibernate, canWake, errorMessage } from "@/lib/api";
+import { useWakerLocations } from "@/hooks/use-waker-locations";
+import {
+	api,
+	autoWakeAvailable,
+	can,
+	canHibernate,
+	canWake,
+	errorMessage,
+	isShared,
+	wakesOnConnect,
+} from "@/lib/api";
 import {
 	formatRelative,
 	gameName,
@@ -42,7 +54,25 @@ import {
 	planName,
 } from "@/lib/format";
 
-type Tab = "overview" | "console";
+type Tab = "overview" | "console" | "players";
+
+const TAB_LABELS: Record<Tab, string> = {
+	console: "Console",
+	overview: "Overview",
+	players: "Players",
+};
+
+/** Tabs the user may open: Console needs console.read, Players needs players. */
+function visibleTabs(server: GameServerDto): Tab[] {
+	const tabs: Tab[] = ["overview"];
+	if (can(server, "console.read")) {
+		tabs.push("console");
+	}
+	if (can(server, "players")) {
+		tabs.push("players");
+	}
+	return tabs;
+}
 
 const POLL_MS = 8000;
 const scrollContentStyle = { gap: 16, padding: 16 };
@@ -65,12 +95,10 @@ function powerActionsFor(state: PowerState | null): ServerAction[] {
 
 function TabButton({
 	active,
-	label,
 	onSelect,
 	value,
 }: {
 	active: boolean;
-	label: string;
 	onSelect: (tab: Tab) => void;
 	value: Tab;
 }) {
@@ -91,7 +119,7 @@ function TabButton({
 					active ? "text-foreground" : "text-muted"
 				)}
 			>
-				{label}
+				{TAB_LABELS[value]}
 			</Text>
 		</Pressable>
 	);
@@ -137,8 +165,22 @@ function PowerSection({
 	powerState: PowerState | null;
 	server: GameServerDto;
 }) {
+	const wakerLocations = useWakerLocations();
+	const wakes = wakesOnConnect(server, wakerLocations);
 	const active = server.status === "active";
 	const powerActions = active ? powerActionsFor(powerState) : [];
+	if (!can(server, "power")) {
+		return (
+			<View className="gap-2">
+				<Text className="font-semibold text-foreground">Power</Text>
+				<Text className="text-muted text-sm">
+					{wakes
+						? "This server wakes automatically when a player joins. Ask the owner for the Power permission to control it here."
+						: "Ask the owner for the Power permission to start, stop, hibernate or wake this server."}
+				</Text>
+			</View>
+		);
+	}
 	return (
 		<View className="gap-2">
 			<Text className="font-semibold text-foreground">Power</Text>
@@ -169,6 +211,7 @@ function PowerSection({
 			) : null}
 			{server.status === "hibernated" ? (
 				<Text className="text-muted text-xs">
+					{wakes ? "Wakes automatically when a player joins. " : ""}
 					Hibernated servers keep their files and address. Waking recreates the
 					VM in about a minute.
 				</Text>
@@ -220,6 +263,7 @@ function Overview({
 				<View className="flex-row flex-wrap items-center gap-2">
 					<StatusChip status={server.status} />
 					{active && powerState ? <PowerChip state={powerState} /> : null}
+					{isShared(server) ? <SharedChip /> : null}
 					{active && !server.agentConnected ? (
 						<Text className="text-danger text-xs">Agent offline</Text>
 					) : null}
@@ -229,6 +273,17 @@ function Overview({
 				) : null}
 				{socket.install && powerState === "installing" ? (
 					<InstallProgress install={socket.install} />
+				) : null}
+				{server.pendingPlanId ? (
+					<View className="rounded-md border border-warning/40 p-3">
+						<Text className="text-sm text-warning">
+							Changing plan to {planName(server.pendingPlanId)}… The server
+							restarts on the new plan in a few minutes.
+						</Text>
+					</View>
+				) : null}
+				{server.status === "pending_payment" && can(server, "billing") ? (
+					<CompletePayment onReturn={onRefresh} server={server} />
 				) : null}
 				<View className="gap-1">
 					<Text className="text-muted text-xs uppercase">Connect address</Text>
@@ -256,8 +311,62 @@ function Overview({
 	);
 }
 
+/** Reopens the Polar checkout of a server awaiting payment (F7c). */
+function CompletePayment({
+	onReturn,
+	server,
+}: {
+	onReturn: () => void;
+	server: GameServerDto;
+}) {
+	const { toast } = useToast();
+	const [opening, setOpening] = useState(false);
+	const open = useCallback(async () => {
+		setOpening(true);
+		try {
+			const { checkoutUrl } = await api.checkout(server.id);
+			await openBrowserAsync(checkoutUrl);
+			onReturn();
+		} catch (error) {
+			toast.show({
+				description: errorMessage(error),
+				label: "Couldn't open checkout",
+				variant: "danger",
+			});
+		} finally {
+			setOpening(false);
+		}
+	}, [onReturn, server.id, toast]);
+	return (
+		<Button isDisabled={opening} onPress={open} size="sm" variant="primary">
+			{opening ? (
+				<Spinner color="default" size="sm" />
+			) : (
+				<Button.Label>Complete payment</Button.Label>
+			)}
+		</Button>
+	);
+}
+
+/** Auto-wake row: only promise a wake where the location runs a waker (F1). */
+function autoWakeLabel(
+	server: GameServerDto,
+	wakerLocations: readonly string[] | undefined
+): string {
+	if (!server.autoWake?.enabled) {
+		return "off";
+	}
+	if (autoWakeAvailable(server, wakerLocations)) {
+		return "when a player joins";
+	}
+	return wakerLocations === undefined
+		? "checking…"
+		: "unavailable in this region";
+}
+
 function ServerDetails({ server }: { server: GameServerDto }) {
 	const plan = getPlan(server.planId);
+	const wakerLocations = useWakerLocations();
 	return (
 		<Surface className="rounded-lg p-4" variant="secondary">
 			<DetailRow label="Plan" value={planName(server.planId)} />
@@ -276,10 +385,142 @@ function ServerDetails({ server }: { server: GameServerDto }) {
 						: "off"
 				}
 			/>
-			<DetailRow label="Billing" value={server.billing.mode} />
+			<DetailRow
+				label="Auto-wake"
+				value={autoWakeLabel(server, wakerLocations)}
+			/>
+			{can(server, "billing") ? (
+				<DetailRow label="Billing" value={server.billing.mode} />
+			) : null}
+			<DetailRow
+				label="Your access"
+				value={isShared(server) ? "Shared with you" : "Owner"}
+			/>
 			<DetailRow label="Last seen" value={formatRelative(server.lastSeenAt)} />
 			{server.ipv4 ? <DetailRow label="IPv4" value={server.ipv4} /> : null}
 		</Surface>
+	);
+}
+
+function LoadingScreen({
+	error,
+	onRetry,
+	title,
+}: {
+	error: string | null;
+	onRetry: () => void;
+	title: string;
+}) {
+	const muted = useThemeColor("muted");
+	return (
+		<View className="flex-1 items-center justify-center gap-3 bg-background p-8">
+			<Stack.Screen options={{ title }} />
+			{error ? (
+				<>
+					<Ionicons color={muted} name="alert-circle-outline" size={40} />
+					<Text className="text-center font-medium text-foreground">
+						Couldn't load this server
+					</Text>
+					<Text className="text-center text-muted text-sm">{error}</Text>
+					<Button onPress={onRetry} size="sm" variant="secondary">
+						<Button.Label>Try again</Button.Label>
+					</Button>
+				</>
+			) : (
+				<Spinner />
+			)}
+		</View>
+	);
+}
+
+/** Live console; the input needs `console.write`, the power fallbacks `power`. */
+function ConsoleTab({
+	onRun,
+	pending,
+	powerState,
+	server,
+	socket,
+}: {
+	onRun: (action: ServerAction) => void;
+	pending: ServerAction | null;
+	powerState: PowerState | null;
+	server: GameServerDto;
+	socket: ReturnType<typeof useServerSocket>;
+}) {
+	const { toast } = useToast();
+	const mayWrite = can(server, "console.write");
+	const active = server.status === "active";
+	const canSend =
+		mayWrite &&
+		active &&
+		server.agentConnected &&
+		(powerState === "running" || powerState === "starting");
+	const fallbackActions =
+		active && can(server, "power") ? powerActionsFor(powerState) : [];
+
+	const { appendLocal, sendCommand } = socket;
+	const serverId = server.id;
+	const submitCommand = useCallback(
+		async (command: string) => {
+			appendLocal(`> ${command}`);
+			if (sendCommand(command)) {
+				return true;
+			}
+			try {
+				await api.sendCommand(serverId, command);
+				return true;
+			} catch (error) {
+				toast.show({
+					description: errorMessage(error),
+					label: "Command failed",
+					variant: "danger",
+				});
+				return false;
+			}
+		},
+		[appendLocal, sendCommand, serverId, toast]
+	);
+
+	return (
+		<KeyboardAvoidingView
+			behavior="padding"
+			keyboardVerticalOffset={100}
+			style={flexOne}
+		>
+			<View className="flex-1 gap-3 p-4">
+				{active ? null : (
+					<Text className="text-muted text-sm">
+						The console is live while the server is online. Current status:{" "}
+						{server.status.replaceAll("_", " ")}.
+					</Text>
+				)}
+				<ConsoleView
+					canSend={canSend}
+					connection={socket.connection}
+					disabledPlaceholder={
+						mayWrite
+							? "Server is not running"
+							: "You can view the console but not run commands"
+					}
+					lines={socket.consoleLines}
+					onClear={socket.clearConsole}
+					onSubmit={submitCommand}
+				/>
+				{canSend || fallbackActions.length === 0 ? null : (
+					<View className="flex-row flex-wrap gap-2">
+						{fallbackActions.map((action) => (
+							<ActionButton
+								action={action}
+								disabled={!server.agentConnected}
+								key={action}
+								onRun={onRun}
+								pending={pending}
+							/>
+						))}
+					</View>
+				)}
+			</View>
+		</KeyboardAvoidingView>
 	);
 }
 
@@ -288,7 +529,6 @@ export default function ServerDetailScreen() {
 	const id = typeof params.id === "string" ? params.id : "";
 	const insets = useSafeAreaInsets();
 	const { toast } = useToast();
-	const muted = useThemeColor("muted");
 
 	const [server, setServer] = useState<GameServerDto | null>(null);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -357,6 +597,19 @@ export default function ServerDetailScreen() {
 		}
 	}, [socket.lastError, toast]);
 
+	// The owner removed our membership: leave the screen (F5).
+	useEffect(() => {
+		if (!socket.accessRevoked) {
+			return;
+		}
+		toast.show({ label: "Your access was removed", variant: "danger" });
+		if (router.canGoBack()) {
+			router.back();
+		} else {
+			router.replace("/");
+		}
+	}, [socket.accessRevoked, toast]);
+
 	const reloadSilently = useCallback(() => load("silent"), [load]);
 	const { pending, run } = useServerActions(setServer, reloadSilently);
 	const onRun = useCallback(
@@ -371,56 +624,15 @@ export default function ServerDetailScreen() {
 	const retry = useCallback(() => load("initial"), [load]);
 
 	const powerState = socket.powerState ?? server?.powerState ?? null;
-	const canSend =
-		server?.status === "active" &&
-		server.agentConnected &&
-		(powerState === "running" || powerState === "starting");
-
-	const { appendLocal, sendCommand } = socket;
-	const submitCommand = useCallback(
-		async (command: string) => {
-			appendLocal(`> ${command}`);
-			if (sendCommand(command)) {
-				return true;
-			}
-			try {
-				await api.sendCommand(id, command);
-				return true;
-			} catch (error) {
-				toast.show({
-					description: errorMessage(error),
-					label: "Command failed",
-					variant: "danger",
-				});
-				return false;
-			}
-		},
-		[appendLocal, sendCommand, id, toast]
-	);
-
 	const title = server?.name ?? params.name ?? "Server";
 
 	if (!server) {
-		return (
-			<View className="flex-1 items-center justify-center gap-3 bg-background p-8">
-				<Stack.Screen options={{ title }} />
-				{loadError ? (
-					<>
-						<Ionicons color={muted} name="alert-circle-outline" size={40} />
-						<Text className="text-center font-medium text-foreground">
-							Couldn't load this server
-						</Text>
-						<Text className="text-center text-muted text-sm">{loadError}</Text>
-						<Button onPress={retry} size="sm" variant="secondary">
-							<Button.Label>Try again</Button.Label>
-						</Button>
-					</>
-				) : (
-					<Spinner />
-				)}
-			</View>
-		);
+		return <LoadingScreen error={loadError} onRetry={retry} title={title} />;
 	}
+
+	const tabs = visibleTabs(server);
+	// A tab can disappear when the owner changes our permissions.
+	const currentTab = tabs.includes(tab) ? tab : "overview";
 
 	return (
 		<View
@@ -428,21 +640,22 @@ export default function ServerDetailScreen() {
 			style={{ paddingBottom: insets.bottom }}
 		>
 			<Stack.Screen options={{ title }} />
-			<View className="mx-4 mt-3 flex-row rounded-lg bg-surface-secondary p-1">
-				<TabButton
-					active={tab === "overview"}
-					label="Overview"
-					onSelect={setTab}
-					value="overview"
-				/>
-				<TabButton
-					active={tab === "console"}
-					label="Console"
-					onSelect={setTab}
-					value="console"
-				/>
-			</View>
-			{tab === "overview" ? (
+			{tabs.length > 1 ? (
+				<View className="mx-4 mt-3 flex-row rounded-lg bg-surface-secondary p-1">
+					{tabs.map((value) => (
+						<TabButton
+							active={currentTab === value}
+							key={value}
+							onSelect={setTab}
+							value={value}
+						/>
+					))}
+				</View>
+			) : null}
+			{currentTab === "players" ? (
+				<PlayersView pushed={socket.players} server={server} />
+			) : null}
+			{currentTab === "overview" ? (
 				<Overview
 					onRefresh={onRefresh}
 					onRun={onRun}
@@ -452,45 +665,16 @@ export default function ServerDetailScreen() {
 					server={server}
 					socket={socket}
 				/>
-			) : (
-				<KeyboardAvoidingView
-					behavior="padding"
-					keyboardVerticalOffset={100}
-					style={flexOne}
-				>
-					<View className="flex-1 gap-3 p-4">
-						{server.status === "active" ? null : (
-							<Text className="text-muted text-sm">
-								The console is live while the server is online. Current status:{" "}
-								{server.status.replaceAll("_", " ")}.
-							</Text>
-						)}
-						<ConsoleView
-							canSend={canSend}
-							connection={socket.connection}
-							lines={socket.consoleLines}
-							onClear={socket.clearConsole}
-							onSubmit={submitCommand}
-						/>
-						{canSend ? null : (
-							<View className="flex-row flex-wrap gap-2">
-								{(server.status === "active"
-									? powerActionsFor(powerState)
-									: []
-								).map((action) => (
-									<ActionButton
-										action={action}
-										disabled={!server.agentConnected}
-										key={action}
-										onRun={onRun}
-										pending={pending}
-									/>
-								))}
-							</View>
-						)}
-					</View>
-				</KeyboardAvoidingView>
-			)}
+			) : null}
+			{currentTab === "console" ? (
+				<ConsoleTab
+					onRun={onRun}
+					pending={pending}
+					powerState={powerState}
+					server={server}
+					socket={socket}
+				/>
+			) : null}
 		</View>
 	);
 }

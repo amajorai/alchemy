@@ -1,20 +1,56 @@
 import type {
 	ApiError,
+	ChangePlanResponse,
+	CheckoutResponse,
 	CreateServerInput,
 	CreateServerResponse,
 	GameServerDto,
+	PlayerListsResponse,
 	PowerAction,
 	ProvisionJobDto,
 	UpdateServerInput,
 } from "@alchemy/shared/api";
 import type { GameDefinition } from "@alchemy/shared/games";
-import type { LOCATION_LIST, Plan } from "@alchemy/shared/plans";
+import type {
+	InstalledModsResponse,
+	InstallModInput,
+	InstallModResponse,
+	ModSearchQuery,
+	ModSearchResponse,
+	ModVersionsResponse,
+} from "@alchemy/shared/mods";
+import type {
+	AcceptInviteResponse,
+	CreateInviteInput,
+	CreateInviteResponse,
+	GrantablePermission,
+	InvitePreview,
+	MemberDto,
+	MembersResponse,
+} from "@alchemy/shared/permissions";
+import type {
+	LOCATION_LIST,
+	LocationId,
+	Plan,
+	PlanId,
+} from "@alchemy/shared/plans";
+import type {
+	PlayerActionInput,
+	PlayerActionResponse,
+	PlayersSnapshot,
+} from "@alchemy/shared/players";
 import type {
 	Backup,
 	FileEntry,
 	PowerState,
 	Stats,
 } from "@alchemy/shared/protocol";
+import type {
+	CreateScheduleInput,
+	ScheduleDto,
+	SchedulesResponse,
+	UpdateScheduleInput,
+} from "@alchemy/shared/schedules";
 
 export const SERVER_URL =
 	process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:3000";
@@ -81,6 +117,29 @@ export interface CatalogResponse {
 	games: GameDefinition[];
 	locations: typeof LOCATION_LIST;
 	plans: Plan[];
+	/**
+	 * Locations with a live wake-on-connect responder (F1). Optional: older
+	 * APIs omit it, which hides the auto-wake setting.
+	 */
+	wakerLocations?: LocationId[];
+}
+
+function modSearchParams(query: ModSearchQuery): string {
+	const params = new URLSearchParams();
+	if (query.query) {
+		params.set("query", query.query);
+	}
+	if (query.offset !== undefined) {
+		params.set("offset", String(query.offset));
+	}
+	if (query.limit !== undefined) {
+		params.set("limit", String(query.limit));
+	}
+	if (query.sort) {
+		params.set("sort", query.sort);
+	}
+	const qs = params.toString();
+	return qs ? `?${qs}` : "";
 }
 
 export const api = {
@@ -100,6 +159,12 @@ export const api = {
 			),
 	},
 	catalog: () => request<CatalogResponse>("GET", "/catalog"),
+	/** Plan change (F6, owner only). */
+	changePlan: (id: string, planId: PlanId) =>
+		request<ChangePlanResponse>("POST", `/servers/${id}/plan`, { planId }),
+	/** Reopen or refresh the Polar checkout of a pending_payment server (F7c). */
+	checkout: (id: string) =>
+		request<CheckoutResponse>("POST", `/servers/${id}/checkout`),
 	command: (id: string, command: string) =>
 		request<{ ok: true }>("POST", `/servers/${id}/command`, { command }),
 	consoleHistory: (id: string, lines = 500) =>
@@ -211,11 +276,86 @@ export const api = {
 	getServer: (id: string) => request<GameServerDto>("GET", `/servers/${id}`),
 	hibernate: (id: string) =>
 		request<GameServerDto>("POST", `/servers/${id}/hibernate`),
+
+	/** Invitation accept page (F5). */
+	invites: {
+		accept: (token: string) =>
+			request<AcceptInviteResponse>("POST", `/invites/${enc(token)}/accept`),
+		preview: (token: string) =>
+			request<InvitePreview>("GET", `/invites/${enc(token)}`),
+	},
 	jobs: (id: string) =>
 		request<{ jobs: ProvisionJobDto[] }>("GET", `/servers/${id}/jobs`),
 
 	listServers: () => request<{ servers: GameServerDto[] }>("GET", "/servers"),
 
+	/** Sub-users (F5). */
+	members: {
+		invite: (id: string, input: CreateInviteInput) =>
+			request<CreateInviteResponse>(
+				"POST",
+				`/servers/${id}/members/invites`,
+				input
+			),
+		list: (id: string) =>
+			request<MembersResponse>("GET", `/servers/${id}/members`),
+		/** Remove a member; a member removing their own row leaves the server. */
+		remove: (id: string, memberId: string) =>
+			request<{ ok: true }>("DELETE", `/servers/${id}/members/${memberId}`),
+		revokeInvite: (id: string, inviteId: string) =>
+			request<{ ok: true }>(
+				"DELETE",
+				`/servers/${id}/members/invites/${inviteId}`
+			),
+		update: (
+			id: string,
+			memberId: string,
+			permissions: GrantablePermission[]
+		) =>
+			request<MemberDto>("PATCH", `/servers/${id}/members/${memberId}`, {
+				permissions,
+			}),
+	},
+
+	/** Mods & plugins, Minecraft Java (F4). */
+	mods: {
+		install: (id: string, input: InstallModInput) =>
+			request<InstallModResponse>(
+				"POST",
+				`/servers/${id}/mods/install`,
+				input as Json
+			),
+		list: (id: string) =>
+			request<InstalledModsResponse>("GET", `/servers/${id}/mods`),
+		remove: (id: string, fileName: string) =>
+			request<{ ok: true }>("POST", `/servers/${id}/mods/remove`, {
+				fileName,
+			}),
+		search: (id: string, query: ModSearchQuery) =>
+			request<ModSearchResponse>(
+				"GET",
+				`/servers/${id}/mods/search${modSearchParams(query)}`
+			),
+		versions: (id: string, projectId: string) =>
+			request<ModVersionsResponse>(
+				"GET",
+				`/servers/${id}/mods/projects/${enc(projectId)}/versions`
+			),
+	},
+
+	/** Online players and player list files (F3). */
+	players: {
+		action: (id: string, input: PlayerActionInput) =>
+			request<PlayerActionResponse>(
+				"POST",
+				`/servers/${id}/players/action`,
+				input as Json
+			),
+		list: (id: string) =>
+			request<PlayersSnapshot>("GET", `/servers/${id}/players`),
+		lists: (id: string) =>
+			request<PlayerListsResponse>("GET", `/servers/${id}/players/lists`),
+	},
 	power: (id: string, action: PowerAction) =>
 		request<{ ok: true }>("POST", `/servers/${id}/power`, { action }),
 	/** Re-run provisioning for a server whose deploy failed or whose agent is gone. */
@@ -223,6 +363,27 @@ export const api = {
 		request<GameServerDto>("POST", `/servers/${id}/redeploy`),
 	reinstall: (id: string, wipeData: boolean) =>
 		request<{ ok: true }>("POST", `/servers/${id}/reinstall`, { wipeData }),
+
+	/** Scheduled tasks (F2). */
+	schedules: {
+		create: (id: string, input: CreateScheduleInput) =>
+			request<ScheduleDto>("POST", `/servers/${id}/schedules`, input as Json),
+		delete: (id: string, scheduleId: string) =>
+			request<{ ok: true }>("DELETE", `/servers/${id}/schedules/${scheduleId}`),
+		list: (id: string) =>
+			request<SchedulesResponse>("GET", `/servers/${id}/schedules`),
+		run: (id: string, scheduleId: string) =>
+			request<ScheduleDto>(
+				"POST",
+				`/servers/${id}/schedules/${scheduleId}/run`
+			),
+		update: (id: string, scheduleId: string, input: UpdateScheduleInput) =>
+			request<ScheduleDto>(
+				"PATCH",
+				`/servers/${id}/schedules/${scheduleId}`,
+				input as Json
+			),
+	},
 
 	/** WebSocket URL for the live panel channel. */
 	socketUrl: (id: string) =>

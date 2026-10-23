@@ -1,0 +1,16 @@
+hostname: Alchemy TF2 | 2Fort 24/7
+version : 8835751/24 8835751 secure
+udp/ip  : 0.0.0.0:27015  (public ip: 203.0.113.7)
+steamid : [A:1:3165421576:23510] (90190372361764872)
+account : not logged in  (No account specified)
+map     : ctf_2fort at: 0 x, 0 y, 0 z
+tags    : alchemy,ctf,increased_maxplayers
+sourcetv:  port 27020, delay 30.0s  (local: 0.0.0.0:27020)
+players : 3 humans, 2 bots (32 max)
+edicts  : 807 used of 2048 max
+# userid name                uniqueid            connected ping loss state  adr
+#      2 "SourceTV"          BOT                                     active
+#      3 "Heavy Weapons Guy" [U:1:12345678]      1:05:32     45    0 active 198.51.100.4:27005
+#      5 "pyro_main"         [U:1:87654321]       03:07     112    2 spawning 198.51.100.9:27005
+#      6 "Bot01"             BOT                                     active
+#      7 "ünïcode ☃"         [U:1:5]              00:12      33    0 active 198.51.100.10:27005

@@ -30,6 +30,7 @@ Validated with `GameServerStackEnvSchema` from `@alchemy/shared/api`:
 | `GS_RUNNING` | `"true"` keeps the VM running, `"false"` hibernates it |
 | `GS_DNS_ZONE` | Optional. Creates `A <slug>.<zone>`; may be a subdomain of an existing Hetzner zone |
 | `GS_SSH_KEYS` | Optional. Comma-separated operator public keys for break-glass access |
+| `GS_WAKER_SERVER_ID` | Optional, hibernate only. Hetzner id of the [waker](/docs/self-hosting/wakers) VM of **this server's location**. The Floating IP is routed to it while `GS_RUNNING=false`. Ignored while running and without a Floating IP |
 
 Optional platform-wide settings, forwarded from the API server's environment:
 
@@ -51,6 +52,11 @@ Optional platform-wide settings, forwarded from the API server's environment:
 - `Hetzner.Volume "Data"`: ext4, `max(plan.volumeGb, GS_VOLUME_GB, 10)` GB. Mounted
   at `/mnt/gamevol`, with game data in `/data` and backups in `/backups`.
 - `Hetzner.FloatingIp "Ip"`: the stable IPv4 address.
+- `Hetzner.FloatingIpAssignment "IpAssignment"`: routes the Floating IP to the VM
+  while running, or to the waker (a plain `{ serverId: GS_WAKER_SERVER_ID }`
+  reference) while hibernated with a waker. It's absent (IP unassigned) while
+  hibernated without one. Keeping one logical id in both modes makes wake and
+  hibernate an in-place update rather than a delete and create.
 - `Hetzner.RecordSet "Dns"`: `A <slug>.<zone>` pointing at the Floating IP, TTL 60
   (only with `GS_DNS_ZONE`).
 
@@ -60,7 +66,6 @@ Optional platform-wide settings, forwarded from the API server's environment:
   and Volume, labels `alchemy-game-cloud/{server-id,game,plan,slug}`, and cloud-init
   that hardens sshd, installs Docker (log rotation, `live-restore`) and Bun, tunes
   UDP buffers, configures the Floating IP and pre-pulls the game image.
-- `Hetzner.FloatingIpAssignment`, which routes the Floating IP to the VM.
 - The **agent** `Hetzner.Service` (`apps/agent/src/service.ts`): a systemd unit with
   `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
   `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
@@ -69,8 +74,9 @@ Optional platform-wide settings, forwarded from the API server's environment:
 
 ## Outputs
 
-`address`, `hostname`, `ipv4`, `ipv6`, `serverId`, `volumeId`, `firewallId`,
-`floatingIpId`, `unitName` and `running`. The provisioner copies them into the
+`address`, `hostname`, `ipv4`, `ipv6`, `serverId`, `volumeId`, `volumeGb`,
+`firewallId`, `floatingIpId`, `unitName`, `running` and `wakerServerId` (the waker
+the Floating IP points at while hibernated, otherwise `null`). The provisioner copies them into the
 `GameServer` document; that is where `connectAddress` comes from.
 
 ## Hibernation semantics
@@ -86,6 +92,14 @@ Optional platform-wide settings, forwarded from the API server's environment:
   unit only restarts when its environment or code hash changes.
 - **Volumes only grow.** Shrinking would replace the Volume with an empty one. If a
   server moves to a plan with a smaller `volumeGb`, pass `GS_VOLUME_GB=<current>`.
+- **Plan changes** are never applied to a running stack, because the VM would be
+  replaced create-first while the Volume is still attached to the old one. The
+  control plane hibernates with the new `GS_PLAN_ID` (the Volume is grown while
+  detached), then wakes on the new server type; the agent grows the ext4
+  filesystem with `resize2fs` on boot.
+- **Wake-on-connect:** a hibernate deploy with `GS_WAKER_SERVER_ID` moves the IP to
+  the waker. Re-applying a hibernated stack with or without it is cheap and moves
+  the IP to or from the waker, which is what toggling auto-wake does.
 - **`destroy` deletes the Volume and its data**, unless `GS_RETAIN_VOLUME=true`.
 
 ## The agent unit

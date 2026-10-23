@@ -28,12 +28,30 @@ const HOST_ENV = [
 	"TERM",
 	"BUN_INSTALL",
 	"TZ",
+	// Outbound proxy / CA settings, so mod downloads work behind a proxy.
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"NO_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"no_proxy",
+	"NODE_EXTRA_CA_CERTS",
+	"SSL_CERT_FILE",
 ] as const;
 
 export interface LocalDriverOptions {
 	controlPlaneUrl: string;
 	repoRoot: string;
+	/**
+	 * Waker serving a location (same lookup as the alchemy driver). When it
+	 * yields an id, a hibernate with auto-wake keeps the server's loopback
+	 * address "routed" to that waker, so `apps/waker` (or a direct call to
+	 * the waker API) can wake it locally.
+	 */
+	resolveWakerServerId?: (location: string) => Promise<string | null>;
 }
+
+const LOCAL_IPV4 = "127.0.0.1";
 
 interface Child {
 	/** Forward output into the active job log while a job is running. */
@@ -131,6 +149,31 @@ export class LocalDriver implements ProvisionDriver {
 		this.options = options;
 	}
 
+	/** Result of a local hibernate: simulated waker routing when available. */
+	private async hibernated(ctx: DriverContext): Promise<DriverResult> {
+		const wakerServerId =
+			ctx.server.autoWake?.enabled && this.options.resolveWakerServerId
+				? await this.options.resolveWakerServerId(ctx.server.location)
+				: null;
+		if (wakerServerId) {
+			ctx.log(
+				`Wake-on-connect: ${LOCAL_IPV4} is routed to waker ${wakerServerId} (simulated).`
+			);
+			return {
+				hostname: null,
+				ipv4: LOCAL_IPV4,
+				ipv6: null,
+				wakerServerId,
+			};
+		}
+		if (ctx.server.autoWake?.enabled) {
+			ctx.log(
+				"No waker is registered for this location; use Wake or Start to resume (or run apps/waker against this API)."
+			);
+		}
+		return { hostname: null, ipv4: null, ipv6: null, wakerServerId: null };
+	}
+
 	dirs(slug: string) {
 		const base = join(this.options.repoRoot, ".alchemy-local", slug);
 		return {
@@ -149,7 +192,7 @@ export class LocalDriver implements ProvisionDriver {
 				return await this.start(ctx);
 			case "hibernate":
 				await this.stopAgent(ctx.server, ctx.log);
-				return { hostname: null, ipv4: null, ipv6: null };
+				return await this.hibernated(ctx);
 			case "destroy": {
 				await this.stopAgent(ctx.server, ctx.log);
 				const { base } = this.dirs(ctx.server.slug);

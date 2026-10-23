@@ -13,7 +13,13 @@ import { ProvisionJob } from "@alchemy/db/models/provision-job.model";
 import { UsageRecord } from "@alchemy/db/models/usage-record.model";
 
 import { BillingService } from "../src/billing/service";
-import { USAGE_EVENT_NAME, UsageMeter } from "../src/billing/usage";
+import {
+	hourBucket,
+	MAX_REJECTED_ATTEMPTS,
+	USAGE_EVENT_NAME,
+	UsageMeter,
+	usageBackoffMs,
+} from "../src/billing/usage";
 import { JobQueue } from "../src/provisioner/queue";
 import { ServerBus } from "../src/realtime/bus";
 import { ServerStore } from "../src/services/server-store";
@@ -49,6 +55,14 @@ beforeEach(async () => {
 const calls: { method: string; args: unknown }[] = [];
 let liveStatus = "active";
 let failIngest = false;
+/** Per-test ingest behaviour (outbox tests); runs before the call is recorded. */
+let ingestHook: ((args: { events: IngestEvent[] }) => Promise<void>) | null =
+	null;
+
+interface IngestEvent {
+	externalId: string;
+	metadata: { minutes: number; serverId: string; state: string };
+}
 const fakePolar = {
 	checkouts: {
 		create: (args: unknown) => {
@@ -60,10 +74,11 @@ const fakePolar = {
 		},
 	},
 	events: {
-		ingest: (args: unknown) => {
+		ingest: async (args: { events: IngestEvent[] }) => {
 			if (failIngest) {
-				return Promise.reject(new Error("polar down"));
+				throw new Error("polar down");
 			}
+			await ingestHook?.(args);
 			calls.push({ args, method: "events.ingest" });
 			return Promise.resolve({ inserted: 1 });
 		},
@@ -381,8 +396,9 @@ describe("billing (mongo)", () => {
 	itMongo("usage meter retries minutes after a failed ingest", async () => {
 		calls.length = 0;
 		await pendingServer({ billing: { mode: "usage" }, status: "active" });
-		const meter = new UsageMeter(fakePolar);
-		const start = Date.now();
+		// Pinned to the top of the hour so every tick lands in one bucket.
+		const start = hourBucket(new Date()).getTime();
+		const meter = new UsageMeter(fakePolar, start);
 		failIngest = true;
 		try {
 			expect(await meter.tick(new Date(start + 5 * 60_000))).toBe(0);
@@ -397,10 +413,184 @@ describe("billing (mongo)", () => {
 		const ingest = calls[0] as {
 			args: { events: { externalId: string; metadata: { minutes: number } }[] };
 		};
-		expect(ingest.args.events[0]?.metadata.minutes).toBe(10);
-		expect(ingest.args.events[0]?.externalId).toContain(":running:10");
+		// The retry resends exactly the frozen segment (same id, same minutes),
+		// so Polar dedupes it if the failed attempt was stored after all.
+		expect(ingest.args.events[0]?.metadata.minutes).toBe(5);
+		expect(ingest.args.events[0]?.externalId).toEndWith(":ember:running:5");
 		record = await UsageRecord.findOne().lean();
-		expect(record?.reportedMinutesRunning).toBe(10);
+		expect(record?.reportedMinutesRunning).toBe(5);
+		expect(record?.inflightMinutesRunning ?? null).toBeNull();
+		expect(record?.status).toBe("pending");
 		expect(record?.reportedAt).toBeInstanceOf(Date);
+
+		// Minutes that accrued meanwhile go out as the next segment.
+		calls.length = 0;
+		expect(await meter.tick(new Date(start + 15 * 60_000))).toBe(1);
+		const next = calls[0] as {
+			args: { events: { externalId: string; metadata: { minutes: number } }[] };
+		};
+		expect(next.args.events[0]?.metadata.minutes).toBe(10);
+		expect(next.args.events[0]?.externalId).toEndWith(":running:15");
+		record = await UsageRecord.findOne().lean();
+		expect(record?.reportedMinutesRunning).toBe(15);
+		expect(record?.status).toBe("sent");
+	});
+
+	itMongo("syncIndexes replaces the per-hour unique bucket index", async () => {
+		await UsageRecord.collection.dropIndex("periodStart_1_planId_1_serverId_1");
+		await UsageRecord.collection.createIndex(
+			{ periodStart: 1, serverId: 1 },
+			{ unique: true }
+		);
+		await syncIndexes();
+		const names = (await UsageRecord.collection.indexes()).map((i) => i.name);
+		expect(names).not.toContain("periodStart_1_serverId_1");
+		expect(names).toContain("periodStart_1_planId_1_serverId_1");
+	});
+
+	itMongo(
+		"usage meter opens a new bucket on a mid-hour plan change",
+		async () => {
+			calls.length = 0;
+			const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
+			const server = await pendingServer({
+				billing: { mode: "usage" },
+				status: "active",
+			});
+			const meter = new UsageMeter(fakePolar);
+			await meter.tick(new Date(hour.getTime() + 5 * 60_000));
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $set: { planId: "blaze" } }
+			).exec();
+			await meter.tick(new Date(hour.getTime() + 10 * 60_000));
+			const records = await UsageRecord.find({ serverId: server._id })
+				.sort({ planId: 1 })
+				.lean();
+			expect(records.map((r) => r.planId)).toEqual(["blaze", "ember"]);
+			expect(records.every((r) => r.minutesRunning > 0)).toBe(true);
+			expect(
+				records.every(
+					(r) => r.periodStart.getTime() === records[0]?.periodStart.getTime()
+				)
+			).toBe(true);
+			const ids = calls.flatMap((c) =>
+				(c.args as { events: IngestEvent[] }).events.map((e) => e.externalId)
+			);
+			expect(new Set(ids).size).toBe(ids.length);
+			expect(ids.some((id) => id.includes(":blaze:running:"))).toBe(true);
+		}
+	);
+
+	itMongo(
+		"outbox: ingest failure backs off, then success marks sent",
+		async () => {
+			calls.length = 0;
+			await pendingServer({ billing: { mode: "usage" }, status: "active" });
+			// Pinned to the top of the hour so every tick lands in one bucket.
+			const start = hourBucket(new Date()).getTime();
+			const meter = new UsageMeter(fakePolar, start);
+			failIngest = true;
+			try {
+				await meter.tick(new Date(start + 5 * 60_000));
+			} finally {
+				failIngest = false;
+			}
+			let record = await UsageRecord.findOne().lean();
+			expect(record?.status).toBe("pending");
+			expect(record?.attempts).toBe(1);
+			expect(record?.lastError).toBe("polar down");
+			expect(record?.nextAttemptAt?.getTime()).toBe(
+				start + 5 * 60_000 + usageBackoffMs(0)
+			);
+			expect(usageBackoffMs(20)).toBe(6 * 60 * 60_000);
+			// Before the backoff elapsed nothing is sent (the minutes still accrue).
+			expect(await meter.tick(new Date(start + 7 * 60_000))).toBe(0);
+			expect(calls.some((c) => c.method === "events.ingest")).toBe(false);
+			expect(await meter.tick(new Date(start + 11 * 60_000))).toBe(1);
+			record = await UsageRecord.findOne().lean();
+			// The frozen segment was acknowledged; newer minutes are still pending.
+			expect(record?.status).toBe("pending");
+			expect(record?.reportedMinutesRunning).toBe(5);
+			expect(await meter.tick(new Date(start + 16 * 60_000))).toBe(1);
+			record = await UsageRecord.findOne().lean();
+			expect(record?.status).toBe("sent");
+			expect(record?.attempts).toBe(0);
+			expect(record?.lastError).toBeNull();
+			expect(record?.reportedMinutesRunning).toBe(record?.minutesRunning);
+		}
+	);
+
+	itMongo("outbox: a poison record is isolated and dead-lettered", async () => {
+		calls.length = 0;
+		const good = await pendingServer({
+			billing: { mode: "usage" },
+			status: "active",
+		});
+		const poison = await pendingServer({
+			billing: { mode: "usage" },
+			status: "active",
+		});
+		const poisonId = poison._id.toString();
+		ingestHook = (args) => {
+			if (args.events.some((e) => e.metadata.serverId === poisonId)) {
+				const error = new Error("validation failed") as Error & {
+					statusCode: number;
+				};
+				error.statusCode = 422;
+				return Promise.reject(error);
+			}
+			return Promise.resolve();
+		};
+		try {
+			// Pinned to the top of the hour so every tick lands in one bucket.
+			const start = hourBucket(new Date()).getTime();
+			const meter = new UsageMeter(fakePolar, start);
+			expect(await meter.tick(new Date(start + 5 * 60_000))).toBe(1);
+			const goodRecord = await UsageRecord.findOne({
+				serverId: good._id,
+			}).lean();
+			expect(goodRecord?.status).toBe("sent");
+			let bad = await UsageRecord.findOne({ serverId: poison._id }).lean();
+			expect(bad?.status).toBe("pending");
+			expect(bad?.attempts).toBe(1);
+			// Keep failing alone until the dead-letter threshold.
+			await UsageRecord.updateOne(
+				{ serverId: poison._id },
+				{ $set: { attempts: MAX_REJECTED_ATTEMPTS - 1, nextAttemptAt: null } }
+			);
+			await meter.tick(new Date(start + 6 * 60_000));
+			bad = await UsageRecord.findOne({ serverId: poison._id }).lean();
+			expect(bad?.status).toBe("sent");
+			expect(bad?.lastError).toBe("validation failed");
+		} finally {
+			ingestHook = null;
+		}
+	});
+
+	itMongo("outbox: an increment during ingest stays pending", async () => {
+		calls.length = 0;
+		const server = await pendingServer({
+			billing: { mode: "usage" },
+			status: "active",
+		});
+		ingestHook = async () => {
+			// Another tick (or instance) adds minutes while the ingest is in flight.
+			await UsageRecord.updateOne(
+				{ serverId: server._id },
+				{ $inc: { minutesRunning: 5 }, $set: { status: "pending" } }
+			);
+		};
+		try {
+			const meter = new UsageMeter(fakePolar);
+			await meter.tick(new Date(Date.now() + 5 * 60_000));
+		} finally {
+			ingestHook = null;
+		}
+		const record = await UsageRecord.findOne().lean();
+		expect(record?.status).toBe("pending");
+		expect(record?.minutesRunning).toBe(10);
+		// Only what was actually sent counts as reported.
+		expect(record?.reportedMinutesRunning).toBe(5);
 	});
 });

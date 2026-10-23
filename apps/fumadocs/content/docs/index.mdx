@@ -17,8 +17,15 @@ or the browser extension.
   drag-and-drop uploads, archive extraction and pull-from-URL, a code editor,
   backups, startup variables, live stats and an activity log.
 - **Serverless hibernation.** When nobody is playing, the server can scale to zero.
-  The VM is deleted, but the data Volume and the public IP are kept. Waking it takes
-  about a minute and players connect to the same address.
+  The VM is deleted, but the data Volume and the public IP are kept. With
+  [wake-on-connect](/docs/hibernation#wake-on-connect), players see the server as
+  "sleeping" and simply joining wakes it in about a minute, at the same address.
+- **Automation and moderation.** [Scheduled tasks](/docs/panel/schedules) for
+  restarts, backups and sleep times, a [Players](/docs/panel/players) tab with
+  kick, ban, op and whitelist, and one-click [Modrinth plugins, mods and
+  modpacks](/docs/panel/mods) plus Steam Workshop maps.
+- **Teams.** [Invite friends or staff](/docs/panel/members) with fine-grained
+  permissions, and [change plans](/docs/billing#changing-plans) as you grow.
 - **Infrastructure as code.** Every server is an
   [Alchemy](https://alchemy.run/hetzner/) stack (`gs-<slug>`) made of Hetzner
   resources: Firewall, Volume, Floating IP, an optional DNS record, the Server, and

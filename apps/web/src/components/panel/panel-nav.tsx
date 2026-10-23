@@ -4,25 +4,32 @@ import { cn } from "@alchemy/ui/lib/utils";
 import {
 	Archive,
 	Bot,
+	CalendarClock,
 	FolderOpen,
 	History,
 	LayoutDashboard,
+	Puzzle,
 	Settings,
 	SquareTerminal,
+	Users,
 } from "lucide-react";
-import type { Route } from "next";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { canSeeTab } from "@/lib/panel/access";
+
+import { GuardedLink } from "./navigation-guard";
 import { usePanel } from "./panel-context";
 
 const TABS = [
 	{ icon: LayoutDashboard, label: "Overview", segment: "" },
 	{ icon: SquareTerminal, label: "Console", segment: "console" },
 	{ icon: FolderOpen, label: "Files", segment: "files" },
-	{ icon: Settings, label: "Settings", segment: "settings" },
+	{ icon: Users, label: "Players", segment: "players" },
+	{ icon: Puzzle, label: "Mods", segment: "mods" },
+	{ icon: CalendarClock, label: "Schedules", segment: "schedules" },
 	{ icon: Archive, label: "Backups", segment: "backups" },
+	{ icon: Settings, label: "Settings", segment: "settings" },
 	{ icon: History, label: "Activity", segment: "activity" },
 	{ icon: Bot, label: "Assistant", segment: "assistant" },
 ] as const;
@@ -55,11 +62,15 @@ function useEdgeFades(ref: React.RefObject<HTMLElement | null>) {
 }
 
 export function PanelNav() {
-	const { basePath } = usePanel();
+	const { access, basePath } = usePanel();
 	const pathname = usePathname();
 	const scrollerRef = useRef<HTMLElement>(null);
 	const { edges, update } = useEdgeFades(scrollerRef);
-	const tabs = TABS.map((tab) => {
+	const allowed = useMemo(
+		() => TABS.filter((tab) => canSeeTab(access, tab.segment)),
+		[access]
+	);
+	const tabs = allowed.map((tab) => {
 		const href = tab.segment ? `${basePath}/${tab.segment}` : basePath;
 		const active = tab.segment
 			? pathname === href || pathname.startsWith(`${href}/`)
@@ -95,20 +106,20 @@ export function PanelNav() {
 						const Icon = tab.icon;
 						return (
 							<li key={tab.label}>
-								<Link
+								<GuardedLink
 									aria-current={active ? "page" : undefined}
 									className={cn(
 										"group relative flex h-11 items-center px-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground",
 										active &&
 											"text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground"
 									)}
-									href={href as Route}
+									href={href}
 								>
 									<span className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 transition-colors group-hover:bg-foreground/[0.06]">
 										<Icon className="size-3.5 opacity-70" />
 										{tab.label}
 									</span>
-								</Link>
+								</GuardedLink>
 							</li>
 						);
 					})}

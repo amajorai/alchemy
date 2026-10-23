@@ -15,6 +15,7 @@ runs the whole control plane on one Hetzner VM:
 | `Website.Nextjs "Web"` | `apps/web`, built on the deploying machine, served on :3000 with `NEXT_PUBLIC_SERVER_URL=https://api.<domain>` |
 | `PlatformSupervisor` | Writes the Caddyfile (automatic HTTPS), checks out the repo, runs `bun install`, runs the API on :3001 and restarts it with backoff |
 | `RecordSet app` / `api` | `A` records, only when `PLATFORM_DNS_ZONE` is set |
+| `Firewall "WakerFirewall-<loc>"`, `Server "Waker-<loc>"`, `Waker-<loc>` service | One small waker VM per `PLATFORM_WAKER_LOCATIONS` entry, for [wake-on-connect](/docs/self-hosting/wakers) |
 
 The API runs `PROVISIONER_DRIVER=alchemy` from the checkout on the state Volume. So
 `.alchemy/` (the state of every `gs-<slug>` stage) survives replacing the control VM.
@@ -44,6 +45,10 @@ export POLAR_ACCESS_TOKEN=… POLAR_WEBHOOK_SECRET=… POLAR_SERVER=production
 export POLAR_PRODUCTS='{"spark":"prod_…","ember":"prod_…","blaze":"prod_…","inferno":"prod_…","titan":"prod_…"}'
 export GS_DNS_ZONE=play.example.com           # optional: <slug>.play.example.com game addresses
 export GOOGLE_GENERATIVE_AI_API_KEY=…         # optional: AI assistant
+export PLATFORM_WAKER_LOCATIONS=fsn1,nbg1     # optional: wake-on-connect wakers
+export WAKER_TOKEN=$(openssl rand -hex 32)    # required with wakers
+export PLATFORM_API_ENV_RESEND_API_KEY=re_…   # optional: invitation emails
+export PLATFORM_API_ENV_EMAIL_FROM='Alchemy Game Cloud <noreply@example.com>'
 
 bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
 ```
@@ -67,16 +72,20 @@ After it finishes, `https://app.example.com` serves the web app and
 | `PLATFORM_RELEASE` | `GITHUB_SHA` or deploy time | Changing it makes the supervisor pull again |
 | `PLATFORM_API_ENV_<NAME>` | – | Sets `<NAME>` in the API environment explicitly |
 | `PROVISIONER_HCLOUD_TOKEN` | `HCLOUD_TOKEN` | A separate token for game servers, such as another project |
+| `PLATFORM_WAKER_LOCATIONS` | – | Comma-separated locations that get a waker VM, e.g. `fsn1,nbg1,ash` |
+| `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in the EU, `cpx11` elsewhere | One type for all wakers, or per location (`fsn1=cx23,ash=cpx21`) |
+| `WAKER_TOKEN` | – | Required with wakers; 32+ characters. Written to every waker and passed through to the API |
 
 ### How the API environment is built
 
 1. Computed defaults: `BETTER_AUTH_URL`, `PUBLIC_API_URL` = `https://api.<d>`;
-   `CORS_ORIGIN` = `https://app.<d>`; `POLAR_SUCCESS_URL`;
+   `CORS_ORIGIN`, `PUBLIC_WEB_URL` = `https://app.<d>`; `POLAR_SUCCESS_URL`;
    `PROVISIONER_DRIVER=alchemy`; `GS_SSH_ALLOWED_CIDRS=<control-ip>/32`.
 2. Copied from your deploy environment: `DATABASE_URL`, `BETTER_AUTH_SECRET`,
-   `GOOGLE_GENERATIVE_AI_API_KEY`, `ALCHEMY_STATE*`, and every `POLAR_*`,
+   `GOOGLE_GENERATIVE_AI_API_KEY`, `ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`,
    `BETTER_AUTH_*`, `BILLING_*`, `PROVISIONER_*`, `GS_*`, `AI_*` and `EVLOG_*` variable.
-3. `PLATFORM_API_ENV_<NAME>` overrides.
+3. `PLATFORM_API_ENV_<NAME>` overrides. Use these for `RESEND_API_KEY`,
+   `EMAIL_FROM` and `WAKER_SERVER_IDS`.
 4. Fixed values: `PORT=3001`, `NODE_ENV=production`, `HCLOUD_TOKEN`,
    `ALCHEMY_REPO_ROOT=/mnt/platform/repo`.
 

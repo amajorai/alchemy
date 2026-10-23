@@ -1,6 +1,6 @@
 ---
 title: Startup variables & settings
-description: Game variables, secrets, auto-hibernate, reinstall and deleting a server.
+description: Game variables, secrets, auto-hibernate, auto-wake, plan, members, reinstall and deleting a server.
 icon: SlidersHorizontal
 ---
 
@@ -38,6 +38,25 @@ Turn on **Auto-hibernate** and choose an idle time between **5 minutes and 24
 hours**. When the game reports zero players for that long, the server
 [hibernates](/docs/hibernation) automatically. Bedrock doesn't report a player
 count, so auto-hibernate never triggers for Bedrock servers.
+
+## Auto-wake on connect
+
+When the operator runs a waker in your server's location, the Auto-hibernate card
+also has an **Auto-wake on connect** switch (on by default for new servers). While
+hibernated, players see "Sleeping — join to wake", and joining starts the server
+in about a minute. See [Wake-on-connect](/docs/hibernation#wake-on-connect).
+
+## Other settings cards
+
+- **Plan** (owner only): move to a bigger or smaller plan. See
+  [Changing plans](/docs/billing#changing-plans).
+- **Members** (owner only): invite people and set their permissions. See
+  [Team members](/docs/panel/members). Members see **Leave server** instead.
+- Workshop and modpack variables live on the [Mods](/docs/panel/mods) tab instead
+  of the variables list.
+
+Changing anything on this tab needs the **Settings** permission. Deleting the
+server is owner only.
 
 ## Reinstall
 

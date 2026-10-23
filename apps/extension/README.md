@@ -4,7 +4,12 @@ WXT + React (MV3 for Chrome, MV2 for Firefox).
 
 - **Popup**: session-aware. Signed out → "Sign in on the web" opens `<webUrl>/login`.
   Signed in → server list with status badges, copy connect address, Start / Stop /
-  Restart / Wake quick actions, deep links to `<webUrl>/servers/<id>`.
+  Restart / Wake quick actions, deep links to `<webUrl>/servers/<id>`. Servers
+  shared with you by their owner carry a **Shared** badge; quick actions are only
+  shown with the `power` permission (`GameServerDto.access`, mirrored without zod
+  in `lib/api.ts` `canUse`). Hibernated servers with auto-wake say "Wakes when a
+  player joins"; servers awaiting payment get **Complete payment** (owners only,
+  `POST /api/servers/:id/checkout`).
 - **Background**: `alarms` poll `GET /api/servers` every minute and set the toolbar
   badge to the number of running servers (`status=active && powerState=running`).
 - **Options**: API and web URLs stored in `browser.storage.local`

@@ -49,8 +49,40 @@ curl https://api.example.com/api/servers -H "Authorization: Bearer $TOKEN"
 </Tab>
 </Tabs>
 
-Every `/api/servers/:id/*` route checks that the signed-in user owns the server. For
-servers that belong to someone else, the API answers `404 not_found`.
+## Permissions
+
+Every `/api/servers/:id/*` route checks that the signed-in user is the server's
+**owner** or a **member** holding the route's permission (see
+[Team members](/docs/panel/members) and `@alchemy/shared/permissions`):
+
+- Users who are neither owner nor member get `404 not_found`, so the API never
+  reveals that a server exists.
+- Members without the required permission get `403 forbidden`, e.g.
+  "You don't have the Edit files permission".
+- Owners hold every permission, including the owner-only `billing` and `delete`.
+
+Each `GameServerDto` carries the caller's `access`
+(`{ role: "owner" | "member", permissions: Permission[] }`). Use
+`serverAccess(dto)` and `hasPermission(access, permission)` from
+`@alchemy/shared/permissions` to hide UI; DTOs without `access` (older API
+versions) are the caller's own servers.
+
+| Permission | Routes |
+| --- | --- |
+| (any access) | `GET /:id`, `/jobs`, `/activity`, `/ai` (tools filtered), `/ws` (frames filtered) |
+| `console.read` | `GET /console`, `GET /stats` |
+| `console.write` | `POST /command` |
+| `power` | `/power`, `/hibernate`, `/wake`, `/reinstall`, `/redeploy` |
+| `files.read` | `GET /files`, `GET /files/content`, `GET /files/download` |
+| `files.write` | every other `/files/*` route |
+| `backups` | `/backups/*` |
+| `settings` | `PATCH /:id` (members with `mods` may change Workshop and modpack variables only) |
+| `schedules` | `/schedules/*` |
+| `players` | `/players/*` |
+| `mods` | `/mods/*` |
+| `billing` (owner) | `POST /plan`, `POST /checkout` |
+| `delete` (owner) | `DELETE /:id` |
+| owner | `/members/*` (members may `DELETE /members/me` to leave) |
 
 ## Errors
 
@@ -62,20 +94,25 @@ Non-2xx responses always have this body:
 
 | HTTP | Codes |
 | --- | --- |
-| 400 | `bad_request`, `invalid_params`, `invalid_path`, `unsupported` |
+| 400 | `bad_request`, `invalid_params`, `invalid_path`, `unsupported`, `plan_change_invalid` (`details.code`) |
 | 401 | `unauthorized` |
 | 402 | `payment_required` |
 | 403 | `forbidden` |
-| 404 | `not_found` |
-| 409 | `conflict`, `invalid_state`, `busy`, `already_exists`, `not_running` |
+| 404 | `not_found`, `invite_invalid` |
+| 409 | `conflict`, `invalid_state`, `busy`, `already_exists`, `not_running`, `agent_outdated`, `mods_unsupported` |
+| 410 | `invite_invalid` (revoked or expired invite) |
 | 413 | `too_large` |
-| 429 | `rate_limited` (see the `Retry-After` header) |
+| 429 | `rate_limited` (see the `Retry-After` header), `upload_limit` |
 | 502 | `internal` (agent error) |
 | 503 | `agent_offline`, `unavailable`, `billing_not_configured` |
 | 504 | `timeout` |
 
 `agent_offline` means the VM isn't connected. That happens when the server is
 hibernated, provisioning or unreachable. Wake the server or wait, then retry.
+
+`agent_outdated` means the server's agent predates a feature the route needs
+(players, streaming uploads, …). **Redeploy** the server, or wait for its next
+wake, to update the agent.
 
 ## Rate limits
 
@@ -86,6 +123,9 @@ Token buckets per user:
 | Console commands (REST, WebSocket and AI tools) | 20 | 2 / second |
 | File operations | 60 | 5 / second |
 | AI assistant messages | 10 | 1 every 5 seconds |
+| Concurrent file uploads | 3 per user | `429 upload_limit` beyond that |
+| Invitations | 20 per owner per hour | |
+| Checkout reopen | 10 per user per hour | |
 
 ## Reference
 
@@ -99,7 +139,19 @@ Token buckets per user:
   <Card title="Backups" href="/docs/api/backups">
     List, create, restore, delete
   </Card>
+  <Card title="Members" href="/docs/api/members">
+    Invites, permissions, accept, leave
+  </Card>
+  <Card title="Schedules" href="/docs/api/schedules">
+    Cron tasks, steps, run now
+  </Card>
+  <Card title="Players" href="/docs/api/players">
+    Online players, actions, list files
+  </Card>
+  <Card title="Mods" href="/docs/api/mods">
+    Modrinth search, install, remove
+  </Card>
   <Card title="WebSocket" href="/docs/api/websocket">
-    Live console, stats, power, provisioning jobs
+    Live console, stats, power, players, schedules, access changes
   </Card>
 </Cards>

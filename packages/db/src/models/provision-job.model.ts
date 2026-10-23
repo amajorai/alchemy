@@ -27,9 +27,21 @@ export const PROVISION_ACTIONS: readonly ProvisionAction[] = [
 /** Max size of the stored job log; older output is dropped from the head. */
 export const JOB_LOG_MAX_BYTES = 256 * 1024;
 
+export interface ProvisionJobContext {
+	from?: string;
+	reason: string;
+	to?: string;
+	[key: string]: unknown;
+}
+
 export interface ProvisionJobFields {
 	action: ProvisionAction;
 	attempts: number;
+	/**
+	 * Why the job exists, when it is part of a larger operation, e.g.
+	 * `{ reason: "plan_change", from, to }` (F6). Null for plain jobs.
+	 */
+	context: ProvisionJobContext | null;
 	createdAt: Date;
 	error: string | null;
 	finishedAt: Date | null;
@@ -48,6 +60,7 @@ const provisionJobSchema = new Schema<ProvisionJobFields>(
 	{
 		action: { enum: PROVISION_ACTIONS, required: true, type: String },
 		attempts: { default: 0, type: Number },
+		context: { default: null, type: Schema.Types.Mixed },
 		error: { default: null, type: String },
 		finishedAt: { default: null, type: Date },
 		lockedAt: { default: null, type: Date },

@@ -27,10 +27,13 @@ dependency and `bun x` would download whatever version npm serves.
 | `src/platform.ts` | `Platform` stack. |
 | `src/platform-supervisor.ts` | `Hetzner.Service` on the control VM: git checkout, `bun install`, Caddy, runs + restarts the API. |
 | `src/agent-bundle.ts`, `src/agent-entry.ts` | Builds the agent (`runAgent(loadAgentConfigFromEnv())`) into one Bun file at plan time. |
+| `src/waker-bundle.ts`, `src/waker-entry.ts` | Same for the waker daemon (`runWaker(loadWakerConfigFromEnv())`, `apps/waker`). |
+| `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles. |
 | `src/cloud-init.ts` | First-boot scripts (Docker, Bun, Floating IP, Caddy, …). |
 | `src/dns.ts` | Looks up an existing Hetzner DNS zone (apex) for a (sub)domain. |
 | `src/state.ts` | State store selection (local or Postgres). |
 | `../../apps/agent/src/service.ts` | The agent's `Hetzner.Service` class (launcher). |
+| `../../apps/waker/src/service.ts` | The waker's `Hetzner.Service` launcher (`wakerServiceFor(location)`). |
 
 ## GameServer stack
 
@@ -45,6 +48,7 @@ Validated with `GameServerStackEnvSchema` (`@alchemy/shared/api`) from
 | `GS_SERVER_ID`, `GS_SLUG`, `GS_GAME_ID`, `GS_PLAN_ID`, `GS_LOCATION` | identity, catalog game, plan (→ `hetznerServerType`, `volumeGb`), location |
 | `GS_AGENT_TOKEN`, `GS_CONTROL_PLANE_URL` | agent credentials / tunnel base URL |
 | `GS_RUNNING` | `"true"` = VM up, `"false"` = hibernated |
+| `GS_WAKER_SERVER_ID` | optional, hibernate only: Hetzner id of the waker VM of **this server's location**; the Floating IP is routed to it while hibernated (wake-on-connect, see below). Ignored while running and without a Floating IP. |
 | `GS_DNS_ZONE` | optional: creates `A <slug>.<GS_DNS_ZONE>`; may be a subdomain of a Hetzner zone (`play.example.com` in zone `example.com`). The zone must already exist in Hetzner DNS (same project as `HCLOUD_TOKEN`); it is looked up, never created/deleted. |
 | `GS_SSH_KEYS` | optional comma/newline separated operator public keys, appended to root's `authorized_keys` by cloud-init (not `Hetzner.SshKey`s: Hetzner keys are unique per fingerprint per project, so per-server stages cannot each own one) |
 
@@ -91,12 +95,20 @@ Only when `GS_RUNNING=true`:
   Floating IP on the primary interface (netplan), and a detached
   `systemd-run` pre-pull of the game image. Changing user data replaces the VM
   (harmless — data lives on the Volume).
-- `FloatingIpAssignment` — routes the Floating IP to the VM.
 - `Agent` Service (`apps/agent/src/service.ts`) — systemd unit `agent-…` with
   env `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
   `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
   `AGENT_RUNTIME=docker`, `AGENT_STATE_DIR=/var/lib/alchemy-agent`,
   `AGENT_LOG_LEVEL=info`.
+
+Depending on the mode:
+
+- `FloatingIpAssignment "IpAssignment"` — routes the Floating IP to the VM
+  while running, to the waker (`{ serverId: GS_WAKER_SERVER_ID }` stub)
+  while hibernated with a waker, and is absent (IP unassigned) while
+  hibernated without one. It is the same logical id in every mode, so
+  hibernate and wake retarget it **in place** (Alchemy unassigns, then
+  assigns) instead of deleting and recreating it.
 
 ### Why a Floating IP
 
@@ -119,8 +131,11 @@ Only when `GS_RUNNING=true`:
 `address` (hostname, else IPv4), `hostname` (`<slug>.<GS_DNS_ZONE>` or null),
 `ipv4` (Floating IP; the VM IPv4 without one; null when hibernated without
 one), `ipv6` (VM `/64`, null when hibernated), `serverId` (Hetzner id or null),
-`volumeId`, `firewallId`, `floatingIpId`, `unitName` (null when hibernated),
-`running`.
+`volumeId`, `volumeGb` (data Volume size; persist it and pass it back as
+`volumeGbFloor`, see "Plan changes"), `firewallId`, `floatingIpId`,
+`unitName` (null when hibernated), `running`, `wakerServerId` (the waker the
+Floating IP points at while hibernated, else null). The list is exported
+as `GAME_SERVER_OUTPUT_KEYS` from `@alchemy/infra/commands`.
 
 ### Hibernation semantics
 
@@ -137,13 +152,62 @@ one), `ipv6` (VM `/64`, null when hibernated), `serverId` (Hetzner id or null),
   the agent unit restarts only when its env or code hash (service bundle +
   agent Bun bundle, both deterministic) changes.
 - **Volume size**: Hetzner Volumes can only grow. A smaller `size` plans a
-  REPLACE (new empty Volume, old one deleted). Plans never shrink in the
-  catalog today; if a server moves to a plan with a smaller `volumeGb`, pass
-  `GS_VOLUME_GB=<current size>`. Growing happens in place and keeps the
-  attachment (the filesystem is not grown automatically: `resize2fs` it).
+  REPLACE (new empty Volume, old one deleted). `validatePlanChange` refuses
+  shrinking plan changes, and as a second line of defense the provisioner
+  passes the current size as `volumeGbFloor` (→ `GS_VOLUME_GB`) on every
+  deploy. Growing happens in place and keeps the attachment; the agent grows
+  the ext4 filesystem (`resize2fs`) after mounting.
 - **Destroy** (`alchemy destroy`): deletes everything, **including the Volume
   and its data** (`RemovalPolicy` = destroy). Set `GS_RETAIN_VOLUME=true` on the
   destroy run to keep the Volume (Alchemy forgets it; delete it manually later).
+
+### Wake-on-connect (F1)
+
+While a server is hibernated its Floating IP can be routed to the shared
+**waker** VM of its location (Platform stack, `apps/waker`), which answers
+status queries as a sleeping server and asks the control plane to wake it
+when a player joins:
+
+```
+hibernate job: GS_RUNNING=false GS_WAKER_SERVER_ID=<waker id>  → IpAssignment → waker
+waker: polls /internal/waker/v1/assignments, `ip addr add <fip>/32 dev eth0 label eth0:wk`
+player joins → POST /internal/waker/v1/wake → wake job: GS_RUNNING=true → IpAssignment → new VM
+```
+
+- **Network zone**: a Floating IP can only be assigned to a server in the
+  same network zone as its home location; always pass the waker of the
+  server's own location (`GS_LOCATION`). Hetzner rejects the assignment
+  otherwise and the hibernate deploy fails.
+- Re-applying a hibernated stack is cheap and idempotent: deploy again with
+  `GS_RUNNING=false` and/or without `GS_WAKER_SERVER_ID` to move the IP to
+  or from the waker (e.g. when the owner toggles auto-wake).
+- If a waker VM is **replaced** (server type change, rebuild), Hetzner
+  unassigns its Floating IPs and its id changes: re-run the hibernate deploy
+  for every server whose `wakerServerId` is not the new id.
+- Without a Floating IP (`GS_STABLE_IP=false`) there is nothing to route;
+  `GS_WAKER_SERVER_ID` is ignored.
+
+### Plan changes (F6)
+
+A plan change always differs in server type (a VM replacement) and may grow
+the Volume. Never apply it to a running stack: the VM would be replaced
+create-first while the Volume is still attached to the old one. Instead the
+control plane runs **hibernate, then wake**:
+
+1. `deploy` with `GS_RUNNING=false` and the **new** `GS_PLAN_ID` (plus
+   `volumeGbFloor` = the current `volumeGb`): the agent unit and the old VM
+   are removed, the Volume is detached and grown in place to the new
+   plan's `volumeGb` (never shrunk), the Floating IP moves to the waker (if
+   one is passed) or is unassigned.
+2. `deploy` with `GS_RUNNING=true` and the new `GS_PLAN_ID`: a VM of the new
+   server type is created, the Volume is attached and mounted, and the agent
+   grows the filesystem with `resize2fs` before starting the game.
+
+For a server that is already hibernated, step 1 alone applies the Volume
+growth (only needed when the Volume grows), and the next wake uses the new
+server type. A failure in either step leaves the data Volume intact; retry
+the same deploy. The plan must be available in `GS_LOCATION`
+(`readGameServerInputs` refuses otherwise).
 
 ### The agent unit
 
@@ -209,6 +273,8 @@ environment. Exit code 0 = success.
 
 ## Platform stack (root `alchemy.run.ts`)
 
+(Waker VMs: see "Wakers" below.)
+
 ```sh
 export HCLOUD_TOKEN=… PLATFORM_DOMAIN=example.com PLATFORM_REPO_URL=https://github.com/you/alchemy.git \
        DATABASE_URL=… BETTER_AUTH_SECRET=… POLAR_ACCESS_TOKEN=… POLAR_WEBHOOK_SECRET=… POLAR_PRODUCTS='{…}'
@@ -244,13 +310,16 @@ backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
 | `PLATFORM_DNS_ZONE`, `PLATFORM_DNS_ZONE_ID` | – | existing Hetzner zone for `app`/`api` records |
 | `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |
 | `HCLOUD_TOKEN` | required | deploys the platform; also the provisioner's token unless `PROVISIONER_HCLOUD_TOKEN` is set |
+| `PLATFORM_WAKER_LOCATIONS` | – (none) | comma list of locations that get a waker VM (wake-on-connect), e.g. `fsn1,nbg1,ash` |
+| `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | one type for all wakers (`cpx22`) or per location (`fsn1=cx23,ash=cpx21`) |
+| `WAKER_TOKEN` | required with wakers | ≥ 32 chars shared secret; written to every waker and passed through to the API |
 
 API process env: computed defaults (`BETTER_AUTH_URL`, `CONTROL_PLANE_URL`,
 `PUBLIC_API_URL` = `https://api.<d>`; `CORS_ORIGIN`, `PUBLIC_WEB_URL` =
 `https://app.<d>`; `POLAR_SUCCESS_URL`; `PROVISIONER_DRIVER=alchemy`;
 `GS_SSH_ALLOWED_CIDRS=<control ipv4>/32`), then pass-through from the deploy
 env (`DATABASE_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY`,
-`ALCHEMY_STATE*`, and every `POLAR_*`, `BETTER_AUTH_*`, `BILLING_*`,
+`ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`, `BETTER_AUTH_*`, `BILLING_*`,
 `PROVISIONER_*`, `GS_*`, `AI_*`, `EVLOG_*` var), then explicit
 `PLATFORM_API_ENV_<NAME>=…` overrides, then fixed values: `PORT=3001`,
 `NODE_ENV=production`, `HCLOUD_TOKEN`, `ALCHEMY_REPO_ROOT=/mnt/platform/repo`.
@@ -260,3 +329,24 @@ The API env is shipped base64-encoded in the supervisor's unit env file
 CI: `.github/workflows/platform.yml` typechecks/tests/lints this package on
 changes and deploys/destroys the platform on `workflow_dispatch` with
 `ALCHEMY_STATE=postgres`.
+
+### Wakers
+
+For each `PLATFORM_WAKER_LOCATIONS` entry: `Firewall "WakerFirewall-<loc>"`
+(every catalog game port from `wakerListenPorts()` from anywhere, ICMP, 22
+tcp from `PLATFORM_SSH_ALLOWED_CIDRS`), `Server "Waker-<loc>"`
+(`ubuntu-24.04`, labels `alchemy-game-cloud/role=waker` +
+`alchemy-game-cloud/location=<loc>`, the operator SSH keys, cloud-init
+`wakerUserData()`: Bun + `net.ipv4.ip_nonlocal_bind=1`), and the
+`WakerService-<loc>` Service (`apps/waker/src/service.ts`, a Node launcher that
+runs the Bun bundle `waker/waker.js`) with env `WAKER_CONTROL_PLANE_URL`
+(`https://api.<d>`), `WAKER_LOCATION`, `WAKER_TOKEN`, `WAKER_INTERFACE=eth0`,
+`WAKER_LOG_LEVEL=info` and `WAKER_SERVER_ID` (its own Hetzner id). Output:
+`wakers: { <loc>: { serverId, ipv4 } }`.
+
+The waker runs as root (it adds and removes the Floating IPs on `eth0` with
+the label `eth0:wk`; nothing else on the interface is touched). It listens
+on TCP `0.0.0.0:<port>` (destination address → assignment) and binds one UDP
+socket per Floating IP and port (Bun cannot read a datagram's destination
+address). Cost: one small VM per location (cx23 ≈ €3–4/month).
+Logs: `ssh root@<waker ipv4> journalctl -u <unit> -f`.

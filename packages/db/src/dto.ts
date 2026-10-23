@@ -1,8 +1,25 @@
 import type { GameServerDto, ProvisionJobDto } from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
+import {
+	type InviteDto,
+	type InviteStatus,
+	type MemberDto,
+	normalizePermissions,
+	OWNER_ACCESS,
+	type ServerAccess,
+} from "@alchemy/shared/permissions";
+import type { PlanId } from "@alchemy/shared/plans";
+import {
+	type ScheduleDto,
+	type ScheduleStep,
+	ScheduleStepSchema,
+} from "@alchemy/shared/schedules";
 
 import type { GameServerFields } from "./models/game-server.model";
 import type { ProvisionJobFields } from "./models/provision-job.model";
+import type { ScheduleFields } from "./models/schedule.model";
+import type { ServerInviteFields } from "./models/server-invite.model";
+import type { ServerMemberFields } from "./models/server-member.model";
 import { maskVariables } from "./variables";
 
 type WithId<T> = T & { _id: { toString: () => string } };
@@ -10,6 +27,11 @@ type WithId<T> = T & { _id: { toString: () => string } };
 export interface ConnectAddressOptions {
 	/** Hetzner DNS zone (GS_DNS_ZONE); when set the address is `<slug>.<zone>:<port>`. */
 	dnsZone?: string | null;
+}
+
+export interface GameServerDtoOptions extends ConnectAddressOptions {
+	/** The calling user's access (F5); defaults to the owner's. */
+	access?: ServerAccess;
 }
 
 /** Public address players connect to, or null when the server has no address yet. */
@@ -41,14 +63,16 @@ const iso = (d: Date | null | undefined): string | null =>
 /** Map a GameServer document (hydrated or lean) to the public DTO. Secrets are masked. */
 export function toGameServerDto(
 	server: WithId<GameServerFields>,
-	options: ConnectAddressOptions = {}
+	options: GameServerDtoOptions = {}
 ): GameServerDto {
 	return {
+		access: options.access ?? OWNER_ACCESS,
 		agentConnected: Boolean(server.agentConnected),
 		autoHibernate: {
 			enabled: server.autoHibernate?.enabled ?? true,
 			idleMinutes: server.autoHibernate?.idleMinutes ?? 15,
 		},
+		autoWake: { enabled: server.autoWake?.enabled ?? false },
 		billing: {
 			currentPeriodEnd: iso(server.billing?.currentPeriodEnd),
 			mode: server.billing?.mode ?? "free",
@@ -64,6 +88,7 @@ export function toGameServerDto(
 		lastSeenAt: iso(server.lastSeenAt),
 		location: server.location,
 		name: server.name,
+		pendingPlanId: (server.pendingPlanId as PlanId | null | undefined) ?? null,
 		planId: server.planId,
 		powerState: server.powerState ?? null,
 		slug: server.slug,
@@ -88,5 +113,114 @@ export function toProvisionJobDto(
 		serverId: job.serverId.toString(),
 		startedAt: iso(job.startedAt),
 		status: job.status,
+	};
+}
+
+/** User fields joined onto members / invites / activity. */
+export interface UserSummary {
+	email: string;
+	id: string;
+	image: string | null;
+	name: string;
+}
+
+export function toMemberDto(
+	member: WithId<ServerMemberFields>,
+	user: UserSummary | null
+): MemberDto {
+	return {
+		createdAt: iso(member.createdAt) ?? new Date(0).toISOString(),
+		email: user?.email ?? "",
+		id: member._id.toString(),
+		image: user?.image ?? null,
+		name: user?.name ?? "Unknown user",
+		permissions: normalizePermissions(member.permissions ?? []),
+		role: "member",
+		userId: member.userId,
+	};
+}
+
+/** The owner as the first entry of the members list. */
+export function ownerMemberDto(
+	server: WithId<Pick<GameServerFields, "createdAt" | "userId">>,
+	user: UserSummary | null
+): MemberDto {
+	return {
+		createdAt: iso(server.createdAt) ?? new Date(0).toISOString(),
+		email: user?.email ?? "",
+		id: `owner:${server._id.toString()}`,
+		image: user?.image ?? null,
+		name: user?.name ?? "Owner",
+		permissions: [],
+		role: "owner",
+		userId: server.userId,
+	};
+}
+
+/** Stored status plus the derived "expired" state. */
+export function inviteStatus(
+	invite: Pick<ServerInviteFields, "expiresAt" | "status">,
+	now = new Date()
+): InviteStatus {
+	if (invite.status === "pending" && new Date(invite.expiresAt) <= now) {
+		return "expired";
+	}
+	return invite.status;
+}
+
+export function toInviteDto(
+	invite: WithId<ServerInviteFields>,
+	invitedByName: string,
+	now = new Date()
+): InviteDto {
+	return {
+		createdAt: iso(invite.createdAt) ?? new Date(0).toISOString(),
+		email: invite.email,
+		expiresAt: iso(invite.expiresAt) ?? new Date(0).toISOString(),
+		id: invite._id.toString(),
+		invitedBy: invitedByName,
+		permissions: normalizePermissions(invite.permissions ?? []),
+		status: inviteStatus(invite, now),
+	};
+}
+
+/** Stored steps that no longer parse (contract drift) are dropped, never thrown. */
+function parseSteps(steps: unknown): ScheduleStep[] {
+	if (!Array.isArray(steps)) {
+		return [];
+	}
+	const out: ScheduleStep[] = [];
+	for (const step of steps) {
+		const parsed = ScheduleStepSchema.safeParse(step);
+		if (parsed.success) {
+			out.push(parsed.data);
+		}
+	}
+	return out;
+}
+
+export function toScheduleDto(schedule: WithId<ScheduleFields>): ScheduleDto {
+	const run = schedule.lastRun;
+	return {
+		createdAt: iso(schedule.createdAt) ?? new Date(0).toISOString(),
+		cron: schedule.cron,
+		enabled: Boolean(schedule.enabled),
+		id: schedule._id.toString(),
+		lastRun: run
+			? {
+					finishedAt: iso(run.finishedAt),
+					log: run.log ?? "",
+					startedAt: iso(run.startedAt) ?? new Date(0).toISOString(),
+					status: run.status,
+					trigger: run.trigger,
+				}
+			: null,
+		name: schedule.name,
+		nextRunAt: schedule.enabled ? iso(schedule.nextRunAt) : null,
+		onlyWhenEmpty: Boolean(schedule.onlyWhenEmpty),
+		serverId: schedule.serverId.toString(),
+		steps: parseSteps(schedule.steps),
+		timezone: schedule.timezone ?? "UTC",
+		updatedAt: iso(schedule.updatedAt) ?? new Date(0).toISOString(),
 	};
 }

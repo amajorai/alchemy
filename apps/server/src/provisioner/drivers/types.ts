@@ -27,6 +27,11 @@ export interface DriverResult {
 	hostname?: string | null;
 	ipv4?: string | null;
 	ipv6?: string | null;
+	/**
+	 * Waker VM the Floating IP was routed to by a hibernate (F1); null when
+	 * none. Undefined: leave the stored value unchanged.
+	 */
+	wakerServerId?: string | null;
 }
 
 export interface ProvisionDriver {

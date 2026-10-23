@@ -6,6 +6,7 @@ import {
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
 import type { GameServerDto } from "@alchemy/shared/api";
+import type { ServerAccess } from "@alchemy/shared/permissions";
 import type { QueryFilter, UpdateQuery } from "mongoose";
 
 import type { ServerBus } from "../realtime/bus";
@@ -23,12 +24,14 @@ export class ServerStore {
 		this.dnsZone = options.dnsZone;
 	}
 
+	/** Public DTO as seen with `access` (default: the owner's). */
 	toDto(
 		server:
 			| GameServerDoc
-			| (GameServerFields & { _id: { toString: () => string } })
+			| (GameServerFields & { _id: { toString: () => string } }),
+		access?: ServerAccess
 	): GameServerDto {
-		return toGameServerDto(server, { dnsZone: this.dnsZone });
+		return toGameServerDto(server, { access, dnsZone: this.dnsZone });
 	}
 
 	findById(id: string): Promise<GameServerDoc | null> {

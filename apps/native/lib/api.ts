@@ -1,9 +1,20 @@
 import type {
 	ApiError,
+	CheckoutResponse,
 	GameServerDto,
 	PowerAction,
 	ServerStatus,
 } from "@alchemy/shared/api";
+import {
+	hasPermission,
+	type Permission,
+	serverAccess,
+} from "@alchemy/shared/permissions";
+import type {
+	PlayerActionInput,
+	PlayerActionResponse,
+	PlayersSnapshot,
+} from "@alchemy/shared/players";
 import type { PowerState, Stats } from "@alchemy/shared/protocol";
 import { Platform } from "react-native";
 
@@ -129,6 +140,22 @@ export function errorMessage(error: unknown): string {
 }
 
 export const api = {
+	/** Reopen (or refresh) the Polar checkout of a server awaiting payment (owner only). */
+	checkout: (id: string) =>
+		apiFetch<CheckoutResponse>(
+			`/api/servers/${encodeURIComponent(id)}/checkout`,
+			{ method: "POST" }
+		),
+	/** Public catalog; only `wakerLocations` is read by the app (F1). */
+	getCatalog: (signal?: AbortSignal) =>
+		apiFetch<{ wakerLocations?: string[] } | null>("/api/catalog", {
+			signal,
+		}),
+	getPlayers: (id: string, signal?: AbortSignal) =>
+		apiFetch<PlayersSnapshot>(
+			`/api/servers/${encodeURIComponent(id)}/players`,
+			{ signal }
+		),
 	getServer: (id: string, signal?: AbortSignal) =>
 		apiFetch<GameServerDto>(`/api/servers/${encodeURIComponent(id)}`, {
 			signal,
@@ -144,6 +171,11 @@ export const api = {
 		),
 	listServers: (signal?: AbortSignal) =>
 		apiFetch<{ servers: GameServerDto[] }>("/api/servers", { signal }),
+	playerAction: (id: string, input: PlayerActionInput) =>
+		apiFetch<PlayerActionResponse>(
+			`/api/servers/${encodeURIComponent(id)}/players/action`,
+			{ body: input, method: "POST" }
+		),
 	power: (id: string, action: PowerAction) =>
 		apiFetch<{ ok: true }>(`/api/servers/${encodeURIComponent(id)}/power`, {
 			body: { action },
@@ -176,4 +208,44 @@ export function canHibernate(server: GameServerDto): boolean {
 
 export function canWake(server: GameServerDto): boolean {
 	return server.status === "hibernated";
+}
+
+/**
+ * Whether the signed-in user holds `permission` on `server` (F5). Owners hold
+ * everything; DTOs from pre-v2 APIs count as owned. This only hides UI — the
+ * API enforces the same permissions on every route.
+ */
+export function can(server: GameServerDto, permission: Permission): boolean {
+	return hasPermission(serverAccess(server), permission);
+}
+
+/** Server shared with the user by its owner (the user is a member). */
+export function isShared(server: GameServerDto): boolean {
+	return serverAccess(server).role === "member";
+}
+
+/**
+ * Whether auto-wake can work for `server`: it is enabled and the platform runs
+ * a waker VM in the server's location (`wakerLocations` from `GET
+ * /api/catalog`). An unknown list (catalog not loaded or unreachable) counts
+ * as no waker, so the app never promises a wake that cannot happen.
+ */
+export function autoWakeAvailable(
+	server: GameServerDto,
+	wakerLocations: readonly string[] | undefined
+): boolean {
+	return (
+		server.autoWake?.enabled === true &&
+		(wakerLocations?.includes(server.location) ?? false)
+	);
+}
+
+/** Hibernated server that wakes when a player tries to join (F1). */
+export function wakesOnConnect(
+	server: GameServerDto,
+	wakerLocations: readonly string[] | undefined
+): boolean {
+	return (
+		server.status === "hibernated" && autoWakeAvailable(server, wakerLocations)
+	);
 }

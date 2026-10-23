@@ -37,6 +37,25 @@ Check that the connect address uses the right port. Source games need UDP 27015.
 the VM, `ip addr` should list the Floating IP. If it doesn't, cloud-init didn't run
 correctly, so **Redeploy**.
 </Accordion>
+<Accordion title="Players see no sleeping server while it's hibernated">
+Check that the location has a waker (`PLATFORM_WAKER_LOCATIONS`), that the API has
+`WAKER_TOKEN`, and that the server has auto-wake on. The server's `wakerServerId`
+should match the waker's Hetzner id. On the waker,
+`ip -4 addr show dev eth0 label eth0:wk` must list the Floating IP, and
+`journalctl` shows assignment polls and wake requests. If the waker VM was replaced,
+hibernate the affected servers again. See [Wakers](/docs/self-hosting/wakers).
+</Accordion>
+<Accordion title="A schedule didn't run">
+Check that it is enabled and look at its next run and last run log on the Schedules
+tab. Runs missed while the API was down are skipped, not replayed. A run with
+"only when no players are online" is marked skipped when someone was playing.
+</Accordion>
+<Accordion title="Usage events aren't reaching Polar">
+`UsageRecord` documents stay `pending` with `attempts`, `nextAttemptAt` and
+`lastError` while Polar rejects or can't be reached. They're retried with
+exponential backoff (up to 6 hours apart), and resends are deduplicated by their
+external id.
+</Accordion>
 <Accordion title="Webhook not received; server stays in Awaiting payment">
 Check the Polar webhook URL (`https://api.<domain>/api/auth/polar/webhooks`), the
 secret (`POLAR_WEBHOOK_SECRET`) and that `order.paid` and `subscription.*` events are
@@ -47,14 +66,17 @@ enabled. Polar's dashboard shows delivery attempts.
 ## Costs (Hetzner)
 
 Each running server costs the Hetzner price of its server type plus its Volume and
-Floating IPv4. A hibernated server costs only the Volume and the Floating IP. Set
+Floating IPv4. A hibernated server costs only the Volume and the Floating IP. Each
+waker location adds one small VM (about €3–4 a month for a `cx23`), shared by every
+server in that location. Set
 `GS_STABLE_IP=false` to drop the Floating IP if you rely on DNS names. Every server
 VM is billed hourly by Hetzner, which is what makes scale-to-zero worthwhile.
 
 ## Finding orphaned resources
 
 Every game VM is labelled `alchemy-game-cloud/server-id`, `…/game`, `…/plan` and
-`…/slug`, so you can filter by label in the Hetzner console. To remove a server's
+`…/slug`, and waker VMs `alchemy-game-cloud/role=waker`, so you can filter by
+label in the Hetzner console. To remove a server's
 infrastructure by hand, run `destroy` with the same `GS_*` environment and stage the
 provisioner used. That way Alchemy's state stays consistent.
 

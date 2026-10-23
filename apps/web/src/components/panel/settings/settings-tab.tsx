@@ -25,7 +25,9 @@ import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import { Switch } from "@alchemy/ui/components/switch";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CreditCard, Loader2, RefreshCcw, Trash2 } from "lucide-react";
+import { CreditCard, Loader2, Puzzle, RefreshCcw, Trash2 } from "lucide-react";
+import type { Route } from "next";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useId, useState } from "react";
 import { toast } from "sonner";
@@ -34,10 +36,14 @@ import { authClient } from "@/lib/auth-client";
 import { errorMessage } from "@/lib/errors";
 import { formatRate } from "@/lib/format";
 import { formatDateTime } from "@/lib/panel/format";
+import { groupVariables } from "@/lib/panel/mods";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
+import { useWakerAvailable } from "@/lib/use-billing";
 
 import { usePanel } from "../panel-context";
+import { MembersCard, MembershipCard } from "./members-card";
+import { PlanCard } from "./plan-card";
 import { VariablesCard } from "./variables-card";
 
 const MIN_IDLE = 5;
@@ -121,32 +127,57 @@ function GeneralCard() {
 function AutoHibernateCard() {
 	const { server, plan } = usePanel();
 	const switchId = useId();
+	const wakeId = useId();
 	const minutesId = useId();
+	const wakerAvailable = useWakerAvailable(server.location);
+	const savedWake = server.autoWake?.enabled ?? false;
 	const [enabled, setEnabled] = useState(server.autoHibernate.enabled);
+	const [autoWake, setAutoWake] = useState(savedWake);
 	const [minutes, setMinutes] = useState(
 		String(server.autoHibernate.idleMinutes)
 	);
-	const mutation = useServerUpdate("Auto-hibernate updated");
+	const mutation = useServerUpdate("Hibernation settings updated");
 	const parsed = Number(minutes);
 	const valid =
 		Number.isInteger(parsed) && parsed >= MIN_IDLE && parsed <= MAX_IDLE;
-	const dirty =
+	const hibernateDirty =
 		enabled !== server.autoHibernate.enabled ||
 		parsed !== server.autoHibernate.idleMinutes;
+	const wakeDirty = wakerAvailable && autoWake !== savedWake;
+	const dirty = hibernateDirty || wakeDirty;
 	const onMinutes = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
 			setMinutes(event.target.value),
 		[]
 	);
 	const onSwitch = useCallback((checked: boolean) => setEnabled(checked), []);
+	const onWakeSwitch = useCallback(
+		(checked: boolean) => setAutoWake(checked),
+		[]
+	);
 	const onSubmit = useCallback(
 		(event: React.FormEvent) => {
 			event.preventDefault();
-			if (valid && dirty) {
-				mutation.mutate({ autoHibernate: { enabled, idleMinutes: parsed } });
+			if (!(valid && dirty)) {
+				return;
 			}
+			mutation.mutate({
+				...(hibernateDirty
+					? { autoHibernate: { enabled, idleMinutes: parsed } }
+					: {}),
+				...(wakeDirty ? { autoWake: { enabled: autoWake } } : {}),
+			});
 		},
-		[dirty, enabled, mutation, parsed, valid]
+		[
+			autoWake,
+			dirty,
+			enabled,
+			hibernateDirty,
+			mutation,
+			parsed,
+			valid,
+			wakeDirty,
+		]
 	);
 	return (
 		<Card>
@@ -189,6 +220,22 @@ function AutoHibernateCard() {
 							</p>
 						)}
 					</div>
+					{wakerAvailable ? (
+						<div className="flex items-start gap-3 border-t pt-4">
+							<Switch
+								checked={autoWake}
+								id={wakeId}
+								onCheckedChange={onWakeSwitch}
+							/>
+							<Label className="grid gap-0.5" htmlFor={wakeId}>
+								<span>Auto-wake on connect</span>
+								<span className="font-normal text-muted-foreground text-xs">
+									While hibernated, players see "Sleeping — join to wake".
+									Joining starts the server (~60s).
+								</span>
+							</Label>
+						</div>
+					) : null}
 				</CardContent>
 				<CardFooter className="justify-end">
 					<Button
@@ -432,29 +479,72 @@ function DeleteAction() {
 }
 
 function DangerZone() {
+	const { can } = usePanel();
+	const canReinstall = can("power");
+	const canDelete = can("delete");
+	if (!(canReinstall || canDelete)) {
+		return null;
+	}
 	return (
 		<Card className="ring-destructive/30">
 			<CardHeader>
 				<CardTitle className="text-destructive">Danger zone</CardTitle>
 			</CardHeader>
 			<CardContent className="grid gap-6 py-4">
-				<ReinstallAction />
-				<DeleteAction />
+				{canReinstall ? <ReinstallAction /> : null}
+				{canDelete ? <DeleteAction /> : null}
 			</CardContent>
 		</Card>
 	);
 }
 
+/** Pointer to the Mods tab for workshop / modpack variables (kept out of here). */
+function GroupedVariablesHint() {
+	const { game, basePath, can } = usePanel();
+	const workshop = groupVariables(game, "workshop").length > 0;
+	const modpack = groupVariables(game, "modpack").length > 0;
+	if (!((workshop || modpack) && can("mods"))) {
+		return null;
+	}
+	return (
+		<p className="flex items-center gap-1.5 px-1 text-muted-foreground text-xs">
+			<Puzzle className="size-3.5" />
+			{workshop ? "Steam Workshop maps" : "Modrinth modpacks"} are configured in
+			the{" "}
+			<Link
+				className="underline underline-offset-2 hover:text-foreground"
+				href={`${basePath}/mods` as Route}
+			>
+				Mods tab
+			</Link>
+			.
+		</p>
+	);
+}
+
 export function SettingsTab() {
-	const { server } = usePanel();
+	const { server, can, isOwner } = usePanel();
+	const canSettings = can("settings");
 	return (
 		<div className="grid gap-4">
-			<GeneralCard key={`general-${server.name}`} />
-			<VariablesCard />
-			<AutoHibernateCard
-				key={`hibernate-${server.autoHibernate.enabled}-${server.autoHibernate.idleMinutes}`}
-			/>
-			<BillingCard />
+			{isOwner ? null : <MembershipCard />}
+			{canSettings ? (
+				<>
+					<GeneralCard key={`general-${server.name}`} />
+					<VariablesCard />
+					<GroupedVariablesHint />
+					<AutoHibernateCard
+						key={`hibernate-${server.autoHibernate.enabled}-${server.autoHibernate.idleMinutes}-${server.autoWake?.enabled ?? false}`}
+					/>
+				</>
+			) : null}
+			{can("billing") ? (
+				<>
+					<PlanCard />
+					<BillingCard />
+				</>
+			) : null}
+			{isOwner ? <MembersCard /> : null}
 			<DangerZone />
 		</div>
 	);

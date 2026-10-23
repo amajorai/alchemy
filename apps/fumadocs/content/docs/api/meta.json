@@ -1,4 +1,14 @@
 {
   "title": "API reference",
-  "pages": ["index", "servers", "files", "backups", "websocket"]
+  "pages": [
+    "index",
+    "servers",
+    "files",
+    "backups",
+    "members",
+    "schedules",
+    "players",
+    "mods",
+    "websocket"
+  ]
 }

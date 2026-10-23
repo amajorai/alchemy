@@ -96,13 +96,24 @@ function QuickChip({
 	);
 }
 
+function consolePlaceholder(canWrite: boolean, running: boolean): string {
+	if (!canWrite) {
+		return "You don't have permission to run commands";
+	}
+	return running
+		? "Type a command… (↑/↓ for history)"
+		: "Start the server to send commands";
+}
+
 function ConsolePanel() {
-	const { server, game } = usePanel();
+	const { server, game, can } = usePanel();
 	const socket = useServerSocket();
 	const { subscribeConsole, getConsoleLines, clearConsole, sendCommand } =
 		socket;
 	const powerState = socket.powerState ?? server.powerState;
-	const canSend = powerState === "running" || powerState === "starting";
+	const canWrite = can("console.write");
+	const running = powerState === "running" || powerState === "starting";
+	const canSend = canWrite && running;
 
 	const [input, setInput] = useState("");
 	const [sending, setSending] = useState(false);
@@ -283,11 +294,7 @@ function ConsolePanel() {
 							maxLength={4096}
 							onChange={onChange}
 							onKeyDown={onKeyDown}
-							placeholder={
-								canSend
-									? "Type a command… (↑/↓ for history)"
-									: "Start the server to send commands"
-							}
+							placeholder={consolePlaceholder(canWrite, running)}
 							ref={inputRef}
 							spellCheck={false}
 							value={input}

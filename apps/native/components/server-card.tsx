@@ -4,7 +4,9 @@ import { Card, useThemeColor } from "heroui-native";
 import { Pressable, Text, View } from "react-native";
 
 import { CopyAddress } from "@/components/copy-address";
-import { PowerChip, StatusChip } from "@/components/status-chip";
+import { PowerChip, SharedChip, StatusChip } from "@/components/status-chip";
+import { useWakerLocations } from "@/hooks/use-waker-locations";
+import { isShared, wakesOnConnect } from "@/lib/api";
 import {
 	gameShortName,
 	locationLabel,
@@ -20,11 +22,14 @@ export function ServerCard({
 	server: GameServerDto;
 }) {
 	const mutedColor = useThemeColor("muted");
+	const wakerLocations = useWakerLocations();
 	const showPower = server.status === "active" && server.powerState !== null;
+	const shared = isShared(server);
+	const pendingPlan = server.pendingPlanId ?? null;
 
 	return (
 		<Pressable
-			accessibilityLabel={`${server.name}, ${statusMeta(server.status).label}`}
+			accessibilityLabel={`${server.name}, ${statusMeta(server.status).label}${shared ? ", shared with you" : ""}`}
 			accessibilityRole="button"
 			className="active:opacity-80"
 			onPress={onPress}
@@ -50,10 +55,21 @@ export function ServerCard({
 					{showPower && server.powerState ? (
 						<PowerChip state={server.powerState} />
 					) : null}
+					{shared ? <SharedChip /> : null}
 					{server.status === "active" && !server.agentConnected ? (
 						<Text className="text-danger text-xs">Agent offline</Text>
 					) : null}
 				</View>
+				{wakesOnConnect(server, wakerLocations) ? (
+					<Text className="text-muted text-xs">
+						Wakes automatically when a player joins
+					</Text>
+				) : null}
+				{pendingPlan ? (
+					<Text className="text-warning text-xs">
+						Changing plan to {planName(pendingPlan)}…
+					</Text>
+				) : null}
 				{server.statusMessage && server.status !== "active" ? (
 					<Text className="text-muted text-xs" numberOfLines={2}>
 						{server.statusMessage}

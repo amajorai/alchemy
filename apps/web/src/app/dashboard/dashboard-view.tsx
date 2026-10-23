@@ -2,7 +2,9 @@
 
 import type { GameServerDto } from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
+import { hasPermission, serverAccess } from "@alchemy/shared/permissions";
 import { getPlan, LOCATIONS } from "@alchemy/shared/plans";
+import { Badge } from "@alchemy/ui/components/badge";
 import { Button, buttonVariants } from "@alchemy/ui/components/button";
 import {
 	Empty,
@@ -19,6 +21,7 @@ import {
 	CreditCard,
 	LayoutGrid,
 	List,
+	Loader2,
 	Plus,
 	Server,
 	ServerCrash,
@@ -38,6 +41,7 @@ import { formatMemory, formatRelativeTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { useBillingEnabled } from "@/lib/use-billing";
+import { useCompleteCheckout } from "@/lib/use-checkout";
 
 const POLL_MS = 5000;
 const VIEW_KEY = "alchemy.dashboard.view";
@@ -281,8 +285,9 @@ function ServerCard({ server }: { server: GameServerDto }) {
 								{server.name}
 							</Link>
 						</h2>
-						<p className="truncate text-muted-foreground text-xs">
+						<p className="flex items-center gap-1.5 truncate text-muted-foreground text-xs">
 							{game?.name ?? server.gameId}
+							<SharedBadge server={server} />
 						</p>
 					</div>
 				</div>
@@ -319,15 +324,55 @@ function ServerCard({ server }: { server: GameServerDto }) {
 	);
 }
 
+/** "Shared" marker for servers the user is a member of, not the owner (F5). */
+function SharedBadge({ server }: { server: GameServerDto }) {
+	if (serverAccess(server).role !== "member") {
+		return null;
+	}
+	return (
+		<Badge title="Shared with you by the owner" variant="secondary">
+			Shared
+		</Badge>
+	);
+}
+
+function CompletePaymentButton({ server }: { server: GameServerDto }) {
+	const checkout = useCompleteCheckout(server.id);
+	const onClick = useCallback(
+		(event: React.MouseEvent) => {
+			event.preventDefault();
+			event.stopPropagation();
+			checkout.mutate();
+		},
+		[checkout]
+	);
+	return (
+		<Button disabled={checkout.isPending} onClick={onClick} size="sm">
+			{checkout.isPending ? (
+				<Loader2 className="animate-spin" />
+			) : (
+				<CreditCard />
+			)}
+			Complete payment
+		</Button>
+	);
+}
+
 function ServerActionsOrLink({ server }: { server: GameServerDto }) {
 	if (server.status === "pending_payment") {
+		if (!hasPermission(serverAccess(server), "billing")) {
+			return null;
+		}
 		return (
-			<Link
-				className={buttonVariants({ size: "sm", variant: "outline" })}
-				href={routes.success(server.id)}
-			>
-				Check payment
-			</Link>
+			<div className="flex items-center gap-1.5">
+				<Link
+					className={buttonVariants({ size: "sm", variant: "ghost" })}
+					href={routes.success(server.id)}
+				>
+					Check status
+				</Link>
+				<CompletePaymentButton server={server} />
+			</div>
 		);
 	}
 	return <ServerPowerActions server={server} />;
@@ -340,12 +385,15 @@ function ServerRow({ server }: { server: GameServerDto }) {
 			<div className="flex min-w-0 flex-1 items-center gap-3">
 				<GameIcon className="size-8" gameId={server.gameId} />
 				<div className="min-w-0">
-					<Link
-						className="truncate font-medium text-sm after:absolute after:inset-0"
-						href={routes.server(server.id)}
-					>
-						{server.name}
-					</Link>
+					<span className="flex min-w-0 items-center gap-1.5">
+						<Link
+							className="truncate font-medium text-sm after:absolute after:inset-0"
+							href={routes.server(server.id)}
+						>
+							{server.name}
+						</Link>
+						<SharedBadge server={server} />
+					</span>
 					<p className="truncate font-mono text-[11px] text-muted-foreground">
 						{game?.shortName} · {planLabel} · {location?.city}
 					</p>

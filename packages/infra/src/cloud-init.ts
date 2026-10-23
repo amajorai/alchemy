@@ -1,5 +1,6 @@
 /**
- * Cloud-init user data for game VMs and the control-plane VM.
+ * Cloud-init user data for game VMs, the control-plane VM and the
+ * per-location waker VMs.
  *
  * Alchemy composes `userData` with its own bootstrap (which installs Node 26
  * for `Hetzner.Service`) into a multipart document; the bootstrap runs first.
@@ -209,5 +210,34 @@ fi
 systemctl enable --now caddy || true
 
 log "control plane first-boot setup finished"
+`,
+	].join("");
+
+/**
+ * First-boot script for a waker VM (Bun only, no Docker). The waker adds
+ * the Floating IPs routed to it with `ip addr add` and binds one UDP socket
+ * per Floating IP, so `ip_nonlocal_bind` lets it bind an address a moment
+ * before it is on the interface. The UDP buffers absorb bursts of server
+ * browser queries.
+ */
+export const wakerUserData = (
+	options: { authorizedKeys?: readonly string[] } = {}
+): string =>
+	[
+		COMMON_HEADER,
+		authorizedKeysSection(options.authorizedKeys ?? []),
+		BUN_SECTION,
+		`
+# Wake-on-connect listener tuning.
+cat > /etc/sysctl.d/60-alchemy-waker.conf <<'SYSCTL'
+net.ipv4.ip_nonlocal_bind = 1
+net.core.rmem_max = 8388608
+net.core.rmem_default = 1048576
+net.core.netdev_max_backlog = 5000
+net.ipv4.tcp_syncookies = 1
+SYSCTL
+sysctl --system >/dev/null 2>&1 || true
+
+log "waker first-boot setup finished"
 `,
 	].join("");

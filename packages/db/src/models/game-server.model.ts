@@ -47,7 +47,11 @@ export interface GameServerBilling {
 
 export interface GameServerHetzner {
 	firewallId: string | null;
+	/** Floating IPv4 resource id (stack output `floatingIpId`). */
+	floatingIpId: string | null;
 	serverId: string | null;
+	/** Current data Volume size in GB (stack output `volumeGb`); only grows. */
+	volumeGb: number | null;
 	volumeId: string | null;
 }
 
@@ -62,6 +66,11 @@ export interface GameServerFields {
 	 */
 	agentTokenHashNext: string | null;
 	autoHibernate: { enabled: boolean; idleMinutes: number };
+	/**
+	 * Wake-on-connect (F1). The schema default is false so documents created
+	 * before v2 read as disabled; the create route sets true for new servers.
+	 */
+	autoWake: { enabled: boolean };
 	billing: GameServerBilling;
 	createdAt: Date;
 	deletedAt: Date | null;
@@ -76,6 +85,8 @@ export interface GameServerFields {
 	localPort: number | null;
 	location: LocationId;
 	name: string;
+	/** Target plan of an in-progress plan change (F6); cleared when applied. */
+	pendingPlanId: PlanId | null;
 	planId: PlanId;
 	powerState: PowerState | null;
 	slug: string;
@@ -86,6 +97,11 @@ export interface GameServerFields {
 	updatedAt: Date;
 	userId: string;
 	variables: Map<string, string>;
+	/**
+	 * Hetzner id of the waker VM the Floating IP was routed to by the last
+	 * successful hibernate (F1); null while running or without a waker.
+	 */
+	wakerServerId: string | null;
 }
 
 const gameServerSchema = new Schema<GameServerFields>(
@@ -96,6 +112,9 @@ const gameServerSchema = new Schema<GameServerFields>(
 		autoHibernate: {
 			enabled: { default: true, type: Boolean },
 			idleMinutes: { default: 15, max: 1440, min: 5, type: Number },
+		},
+		autoWake: {
+			enabled: { default: false, type: Boolean },
 		},
 		billing: {
 			checkoutId: { default: null, type: String },
@@ -109,7 +128,9 @@ const gameServerSchema = new Schema<GameServerFields>(
 		gameId: { required: true, type: String },
 		hetzner: {
 			firewallId: { default: null, type: String },
+			floatingIpId: { default: null, type: String },
 			serverId: { default: null, type: String },
+			volumeGb: { default: null, type: Number },
 			volumeId: { default: null, type: String },
 		},
 		hostname: { default: null, type: String },
@@ -125,6 +146,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 			trim: true,
 			type: String,
 		},
+		pendingPlanId: { default: null, type: String },
 		planId: { required: true, type: String },
 		powerState: { default: null, enum: [...POWER_STATES, null], type: String },
 		slug: { required: true, type: String, unique: true },
@@ -138,12 +160,14 @@ const gameServerSchema = new Schema<GameServerFields>(
 		suspendedAt: { default: null, type: Date },
 		userId: { required: true, type: String },
 		variables: { default: () => new Map(), of: String, type: Map },
+		wakerServerId: { default: null, type: String },
 	},
 	{ collection: "game_server", timestamps: true }
 );
 
 gameServerSchema.index({ createdAt: -1, userId: 1 });
 gameServerSchema.index({ status: 1 });
+gameServerSchema.index({ ipv4: 1, location: 1 });
 gameServerSchema.index({ "billing.subscriptionId": 1 }, { sparse: true });
 
 export type GameServerDoc = HydratedDocument<GameServerFields>;

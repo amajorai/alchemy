@@ -1,4 +1,10 @@
-import type { ApiError, GameServerDto, PowerAction } from "@alchemy/shared/api";
+import type {
+	ApiError,
+	CheckoutResponse,
+	GameServerDto,
+	PowerAction,
+} from "@alchemy/shared/api";
+import type { Permission } from "@alchemy/shared/permissions";
 
 import { getSettings } from "./settings";
 
@@ -93,6 +99,17 @@ export async function listServers(): Promise<GameServerDto[]> {
 		.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/**
+ * Locations with a live waker VM, from the public `GET /api/catalog`
+ * (`CatalogResponse.wakerLocations`). Empty when the platform has no wakers.
+ */
+export async function fetchWakerLocations(): Promise<string[]> {
+	const catalog = await apiFetch<{ wakerLocations?: string[] } | null>(
+		"/api/catalog"
+	);
+	return catalog?.wakerLocations ?? [];
+}
+
 export function powerServer(id: string, action: PowerAction) {
 	return apiFetch<{ ok: true }>(
 		`/api/servers/${encodeURIComponent(id)}/power`,
@@ -117,4 +134,48 @@ export function hibernateServer(id: string) {
 /** A server counts as "running" when its VM is up and the game process runs. */
 export function isRunning(server: GameServerDto): boolean {
 	return server.status === "active" && server.powerState === "running";
+}
+
+/** Reopen (or refresh) the Polar checkout of a server awaiting payment (owner only). */
+export function checkoutServer(id: string) {
+	return apiFetch<CheckoutResponse>(
+		`/api/servers/${encodeURIComponent(id)}/checkout`,
+		{ method: "POST" }
+	);
+}
+
+/**
+ * Whether the signed-in user holds `permission` on `server` (F5). Mirrors
+ * `hasPermission(serverAccess(dto), …)` from `@alchemy/shared/permissions`
+ * without bundling zod into the popup; DTOs without `access` (pre-v2 APIs)
+ * are the user's own. UI only: the API enforces permissions itself.
+ */
+export function canUse(server: GameServerDto, permission: Permission): boolean {
+	const { access } = server;
+	if (!access || access.role === "owner") {
+		return true;
+	}
+	return access.permissions.includes(permission);
+}
+
+/** Server another user shared with the signed-in user. */
+export function isShared(server: GameServerDto): boolean {
+	return server.access?.role === "member";
+}
+
+/**
+ * Hibernated server that wakes when a player tries to join (F1). Auto-wake
+ * only works where the platform runs a waker VM for the server's location, so
+ * `wakerLocations` (from `GET /api/catalog`) must list it; an unknown list
+ * (catalog not loaded or unreachable) counts as no waker.
+ */
+export function wakesOnConnect(
+	server: GameServerDto,
+	wakerLocations: readonly string[] | undefined
+): boolean {
+	return (
+		server.status === "hibernated" &&
+		server.autoWake?.enabled === true &&
+		(wakerLocations?.includes(server.location) ?? false)
+	);
 }

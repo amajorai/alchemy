@@ -393,4 +393,32 @@ describe("agent tunnel over a real WebSocket (mongo)", () => {
 			}
 		}
 	);
+
+	itMongo(
+		"plan change: a failed hibernate cancels the queued final wake",
+		async () => {
+			const { driver, queue, worker } = makeWorld();
+			const server = await createServer({
+				pendingPlanId: "blaze",
+				planId: "blaze",
+				status: "active",
+			});
+			const serverId = server._id.toString();
+			const context = { from: "ember", reason: "plan_change", to: "blaze" };
+			await queue.enqueue(serverId, "hibernate", { context, maxAttempts: 1 });
+			const wake = await queue.enqueue(serverId, "wake", {
+				context: { ...context, final: true },
+			});
+			driver.failuresLeft = 1;
+			await runQueue(worker);
+			expect(driver.calls.map((c) => c.action)).toEqual(["hibernate"]);
+			const wakeJob = await ProvisionJob.findById(wake._id).lean().exec();
+			expect(wakeJob?.status).toBe("canceled");
+			expect(wakeJob?.error).toBe("Plan change aborted: hibernate failed");
+			const fresh = await GameServer.findById(serverId).lean().exec();
+			expect(fresh?.status).toBe("error");
+			expect(fresh?.pendingPlanId ?? null).toBeNull();
+			expect(fresh?.statusMessage).toStartWith("Plan change failed:");
+		}
+	);
 });

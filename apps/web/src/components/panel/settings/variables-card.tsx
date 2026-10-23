@@ -28,6 +28,7 @@ import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import { generalVariables } from "@/lib/panel/mods";
 import { queryKeys } from "@/lib/query-keys";
 
 import { usePanel } from "../panel-context";
@@ -125,14 +126,16 @@ function VariableField({
 	value,
 	onChange,
 	error,
+	locked,
 }: {
 	variable: GameVariable;
 	value: string;
 	onChange: (key: string, value: string) => void;
 	error: string | null;
+	locked: boolean;
 }) {
 	const id = useId();
-	const disabled = !variable.userEditable;
+	const disabled = locked || !variable.userEditable;
 	const set = useCallback(
 		(next: string) => onChange(variable.key, next),
 		[onChange, variable.key]
@@ -210,7 +213,9 @@ function VariableField({
 				<code className="text-[10px] text-muted-foreground">
 					{variable.key}
 				</code>
-				{disabled ? <Badge variant="outline">read-only</Badge> : null}
+				{variable.userEditable ? null : (
+					<Badge variant="outline">read-only</Badge>
+				)}
 			</div>
 			{control}
 			{error ? <p className="text-destructive text-xs">{error}</p> : null}
@@ -221,13 +226,35 @@ function VariableField({
 	);
 }
 
-/** Startup variables form generated from the game catalog. */
-export function VariablesCard() {
+/**
+ * Startup variables form generated from the game catalog. Defaults to the
+ * general (ungrouped) variables; the Mods tab reuses it for the `workshop`
+ * and `modpack` groups.
+ */
+export function VariablesCard({
+	variables: variablesProp,
+	title = "Startup variables",
+	description,
+	disabled = false,
+	children,
+}: {
+	variables?: GameVariable[];
+	title?: string;
+	description?: React.ReactNode;
+	/** Render read-only (caller lacks the permission to change them). */
+	disabled?: boolean;
+	/** Extra content above the fields (hints, links). */
+	children?: React.ReactNode;
+}) {
 	const { server, game } = usePanel();
 	const queryClient = useQueryClient();
+	const variables = useMemo(
+		() => variablesProp ?? generalVariables(game),
+		[game, variablesProp]
+	);
 	const baseline = useMemo(
-		() => initialValues(game.variables, server.variables),
-		[game.variables, server.variables]
+		() => initialValues(variables, server.variables),
+		[variables, server.variables]
 	);
 	const [values, setValues] = useState(baseline);
 
@@ -236,31 +263,35 @@ export function VariablesCard() {
 	useEffect(() => {
 		if (baseline !== lastBaseline) {
 			setValues((current) => {
-				const dirty = game.variables.some(
+				const dirty = variables.some(
 					(v) => (current[v.key] ?? "") !== (lastBaseline[v.key] ?? "")
 				);
 				return dirty ? current : baseline;
 			});
 			setLastBaseline(baseline);
 		}
-	}, [baseline, game.variables, lastBaseline]);
+	}, [baseline, variables, lastBaseline]);
 
 	const changed = useMemo(() => {
 		const diff: Record<string, string> = {};
-		for (const variable of game.variables) {
+		for (const variable of variables) {
 			const next = values[variable.key] ?? "";
-			if (variable.userEditable && next !== (baseline[variable.key] ?? "")) {
+			if (
+				variable.userEditable &&
+				!disabled &&
+				next !== (baseline[variable.key] ?? "")
+			) {
 				diff[variable.key] = next;
 			}
 		}
 		return diff;
-	}, [baseline, game.variables, values]);
+	}, [baseline, disabled, variables, values]);
 	const errors = useMemo(
 		() =>
 			Object.fromEntries(
-				game.variables.map((v) => [v.key, validate(v, values[v.key] ?? "")])
+				variables.map((v) => [v.key, validate(v, values[v.key] ?? "")])
 			),
-		[game.variables, values]
+		[variables, values]
 	);
 	const hasErrors = Object.values(errors).some(Boolean);
 	const dirtyCount = Object.keys(changed).length;
@@ -299,18 +330,24 @@ export function VariablesCard() {
 		<Card>
 			<form onSubmit={onSubmit}>
 				<CardHeader>
-					<CardTitle>Startup variables</CardTitle>
+					<CardTitle>{title}</CardTitle>
 					<CardDescription>
-						Passed to the {game.shortName} container as environment variables.
-						Saving recreates the container; a running server restarts
-						automatically.
+						{description ?? (
+							<>
+								Passed to the {game.shortName} container as environment
+								variables. Saving recreates the container; a running server
+								restarts automatically.
+							</>
+						)}
 					</CardDescription>
 				</CardHeader>
 				<CardContent className="grid gap-4 py-4 md:grid-cols-2">
-					{game.variables.map((variable) => (
+					{children ? <div className="md:col-span-2">{children}</div> : null}
+					{variables.map((variable) => (
 						<VariableField
 							error={errors[variable.key] ?? null}
 							key={variable.key}
+							locked={disabled}
 							onChange={onChange}
 							value={values[variable.key] ?? ""}
 							variable={variable}

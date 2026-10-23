@@ -28,3 +28,12 @@ describe("routes", () => {
 		);
 	});
 });
+
+describe("invite route", () => {
+	test("encodes the token and survives safeNextPath", () => {
+		const path: string = routes.invite("abc_DEF-123");
+		expect(path).toBe("/invite/abc_DEF-123");
+		expect(String(safeNextPath(path))).toBe(path);
+		expect(String(routes.invite("a/b"))).toBe("/invite/a%2Fb");
+	});
+});

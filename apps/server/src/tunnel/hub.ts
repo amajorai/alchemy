@@ -1,6 +1,8 @@
 import {
+	AGENT_FEATURES,
 	AGENT_PROTOCOL_VERSION,
 	type AgentEvent,
+	type AgentFeature,
 	type AgentToControlMessage,
 	AgentToControlMessageSchema,
 	type GameRuntimeConfig,
@@ -27,8 +29,24 @@ export interface AgentSocket {
 export type HelloMessage = Extract<AgentToControlMessage, { type: "hello" }>;
 
 export interface ConnectionMeta {
+	/**
+	 * Capabilities from `hello.features` (unknown entries dropped). Empty for
+	 * pre-v2 agents and until the hello was processed.
+	 */
+	features?: AgentFeature[];
 	/** True when the agent authenticated with the freshly rotated (pending) token. */
 	usedNextToken: boolean;
+}
+
+const KNOWN_FEATURES = new Set<string>(AGENT_FEATURES);
+
+/** Keep only features this control plane knows. */
+export function parseFeatures(
+	features: readonly string[] | undefined
+): AgentFeature[] {
+	return (features ?? []).filter((feature): feature is AgentFeature =>
+		KNOWN_FEATURES.has(feature)
+	);
 }
 
 export interface AgentConnection {
@@ -114,6 +132,12 @@ export class TunnelHub {
 
 	isConnected(serverId: string): boolean {
 		return this.connections.get(serverId)?.ready === true;
+	}
+
+	/** Whether the connected agent advertised `feature` (false when offline). */
+	hasFeature(serverId: string, feature: AgentFeature): boolean {
+		const conn = this.connections.get(serverId);
+		return conn?.ready === true && (conn.meta.features ?? []).includes(feature);
 	}
 
 	/** Register a freshly upgraded socket, replacing any previous tunnel for the server. */
@@ -301,6 +325,7 @@ export class TunnelHub {
 				serverId: conn.serverId,
 			});
 		}
+		conn.meta.features = parseFeatures(hello.features);
 		let config: GameRuntimeConfig | null;
 		try {
 			config = await this.hooks.onHello(conn.serverId, hello, conn.meta);

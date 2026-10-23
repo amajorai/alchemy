@@ -26,6 +26,8 @@ import { Fragment, useCallback } from "react";
 
 import { isArchive } from "@/lib/panel/paths";
 
+import { usePanel } from "../panel-context";
+
 export type EntryActionKey =
 	| "open"
 	| "edit"
@@ -47,15 +49,23 @@ export interface EntryAction {
 	separator?: boolean;
 }
 
-export function entryActions(entry: FileEntry): EntryAction[] {
+/** Actions for an entry; without `canWrite` (files.write) only read actions. */
+export function entryActions(entry: FileEntry, canWrite = true): EntryAction[] {
 	const actions: EntryAction[] = [];
 	if (entry.type === "directory") {
 		actions.push({ icon: FolderOpen, key: "open", label: "Open" });
 	} else {
 		if (entry.editable) {
-			actions.push({ icon: SquarePen, key: "edit", label: "Edit" });
+			actions.push({
+				icon: SquarePen,
+				key: "edit",
+				label: canWrite ? "Edit" : "View",
+			});
 		}
 		actions.push({ icon: Download, key: "download", label: "Download" });
+	}
+	if (!canWrite) {
+		return actions;
 	}
 	actions.push(
 		{ icon: Pencil, key: "rename", label: "Rename…", separator: true },
@@ -117,11 +127,12 @@ export function EntryMenuItems({
 	onAction: (key: EntryActionKey, entry: FileEntry) => void;
 	variant: "dropdown" | "context";
 }) {
+	const { can } = usePanel();
 	const Separator =
 		variant === "dropdown" ? DropdownMenuSeparator : ContextMenuSeparator;
 	return (
 		<>
-			{entryActions(entry).map((action, index) => (
+			{entryActions(entry, can("files.write")).map((action, index) => (
 				<Fragment key={action.key}>
 					{action.separator && index > 0 ? <Separator /> : null}
 					<ActionItem

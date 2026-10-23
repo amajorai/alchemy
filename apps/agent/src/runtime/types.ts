@@ -23,12 +23,32 @@ export interface RuntimeUsage {
 	memoryLimitBytes: number;
 }
 
+export interface RuntimeExecResult {
+	code: number;
+	stderr: string;
+	stdout: string;
+}
+
+export interface RuntimeExecOptions {
+	/** Kill the command after this many ms (default 10 s). */
+	timeoutMs?: number;
+}
+
 export interface RuntimeDriver {
 	/** Re-attach to a game that survived an agent restart, or clean up orphans. */
 	attach: (
 		config: GameRuntimeConfig,
 		onLine: LineSink
 	) => Promise<GameHandle | null>;
+	/**
+	 * Run a command inside the running game environment (docker: `docker exec`
+	 * in the game container). Throws `unsupported` for runtimes without one
+	 * and `not_running` when the game is not running.
+	 */
+	exec: (
+		args: string[],
+		options?: RuntimeExecOptions
+	) => Promise<RuntimeExecResult>;
 	/** Download/prepare everything needed to launch (e.g. docker pull). */
 	install: (
 		config: GameRuntimeConfig,

@@ -4,7 +4,7 @@ import { Button } from "@alchemy/ui/components/button";
 import { useForm } from "@tanstack/react-form";
 import type { Route } from "next";
 import { useRouter } from "next/navigation";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
@@ -38,17 +38,31 @@ export default function SignUpForm({
 }) {
 	const router = useRouter();
 	const { isPending } = authClient.useSession();
+	/** Set when the API requires email verification before the first sign-in. */
+	const [verifyEmail, setVerifyEmail] = useState<string | null>(null);
 
 	const form = useForm({
 		defaultValues: { email: "", name: "", password: "" },
 		onSubmit: async ({ value }) => {
 			await authClient.signUp.email(
-				{ email: value.email, name: value.name, password: value.password },
+				{
+					// Where the verification link lands (signed in) when verification is on.
+					callbackURL: `${window.location.origin}${redirectTo}`,
+					email: value.email,
+					name: value.name,
+					password: value.password,
+				},
 				{
 					onError: (error) => {
 						toast.error(error.error.message || error.error.statusText);
 					},
-					onSuccess: () => {
+					onSuccess: (context) => {
+						const data = context.data as { token?: string | null } | null;
+						if (!data?.token) {
+							// No session yet: the account exists but must be verified first.
+							setVerifyEmail(value.email);
+							return;
+						}
 						router.push(redirectTo);
 						toast.success("Account created");
 					},
@@ -69,6 +83,31 @@ export default function SignUpForm({
 
 	if (isPending) {
 		return <Loader />;
+	}
+
+	if (verifyEmail) {
+		return (
+			<div className="mx-auto mt-16 w-full max-w-sm text-center">
+				<LogoMark className="mx-auto mb-8 size-7" />
+				<h1 className="mb-2 font-semibold text-2xl tracking-[-0.04em]">
+					Check your email
+				</h1>
+				<p className="mb-8 text-muted-foreground text-sm">
+					We sent a verification link to{" "}
+					<span className="text-foreground">{verifyEmail}</span>. Open it to
+					finish creating your account; you will be signed in automatically.
+				</p>
+				<div className="border-t pt-4">
+					<Button
+						className="text-muted-foreground hover:text-foreground"
+						onClick={onSwitchToSignIn}
+						variant="link"
+					>
+						Already verified? Sign in
+					</Button>
+				</div>
+			</div>
+		);
 	}
 
 	return (

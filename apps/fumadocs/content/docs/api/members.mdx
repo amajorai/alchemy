@@ -1,0 +1,108 @@
+---
+title: Members
+description: Invite collaborators, change their permissions, accept invitations and leave shared servers.
+icon: UserPlus
+---
+
+Types come from `@alchemy/shared/permissions`. See
+[Team members & permissions](/docs/panel/members) for the concepts.
+
+## Endpoints
+
+| Method | Path | Body | Response | Who |
+| --- | --- | --- | --- | --- |
+| GET | `/api/servers/:id/members` | | `MembersResponse` | owner |
+| POST | `/api/servers/:id/members/invites` | `CreateInviteInput` | `CreateInviteResponse` | owner |
+| DELETE | `/api/servers/:id/members/invites/:inviteId` | | `{ ok: true }` (revoke) | owner |
+| PATCH | `/api/servers/:id/members/:memberId` | `UpdateMemberInput` | `MemberDto` | owner |
+| DELETE | `/api/servers/:id/members/:memberId` | | `{ ok: true }` | owner, or that member |
+| DELETE | `/api/servers/:id/members/me` | | `{ ok: true }` (leave) | member |
+| GET | `/api/invites/:token` | | `InvitePreview` | any signed-in user |
+| POST | `/api/invites/:token/accept` | | `{ serverId }` | the invited email |
+
+## Types
+
+```ts
+type Permission =
+  | "console.read" | "console.write" | "power" | "files.read" | "files.write"
+  | "backups" | "settings" | "schedules" | "players" | "mods"
+  | "billing" | "delete";               // owner only, never grantable
+
+interface MemberDto {
+  id: string;            // membership id (not the user id)
+  userId: string;
+  name: string;
+  email: string;
+  image: string | null;
+  role: "owner" | "member";
+  permissions: GrantablePermission[];
+  createdAt: string;     // when the invite was accepted
+}
+
+interface InviteDto {
+  id: string;
+  email: string;
+  permissions: GrantablePermission[];
+  status: "pending" | "accepted" | "revoked" | "expired";
+  invitedBy: string;     // inviter's name
+  createdAt: string;
+  expiresAt: string;
+}
+
+interface MembersResponse {
+  members: MemberDto[];  // the owner first, then members by acceptance date
+  invites: InviteDto[];
+}
+
+interface CreateInviteInput { email: string; permissions: GrantablePermission[] } // 1+ permissions
+interface CreateInviteResponse { invite: InviteDto; inviteUrl: string }
+interface UpdateMemberInput { permissions: GrantablePermission[] }
+
+interface InvitePreview {
+  serverName: string;
+  gameId: GameId;
+  invitedBy: string;
+  email: string;
+  permissions: GrantablePermission[];
+  status: "pending" | "accepted" | "revoked" | "expired";
+  expiresAt: string;
+}
+```
+
+## Rules
+
+- Permissions are normalized: implied permissions are added
+  (`console.write` → `console.read`, `files.write` → `files.read`,
+  `mods` → `files.read`, `players` → `console.read`) and `billing` / `delete` are
+  dropped.
+- `inviteUrl` (`<web>/invite/<token>`) is returned **once**, to the owner. Only a
+  SHA-256 of the token is stored. When the platform has email configured, the
+  link is also emailed.
+- An invite can't target the owner or an existing member. A new invite to an
+  email with a pending invite revokes the old one. Members plus pending invites
+  are limited to 20 per server, and owners can send 20 invites per hour.
+- `GET /api/invites/:token` answers `404 invite_invalid` for an unknown token and
+  `410 invite_invalid` for a revoked or expired one.
+- Accepting requires the session's email to equal the invited email
+  (case-insensitive, verified if the platform requires verification). Otherwise
+  `403` "This invite was sent to a different email". Owners can't accept invites
+  to their own server.
+- Changing or removing a membership takes effect immediately, including on open
+  WebSockets (an [`access` frame](/docs/api/websocket)).
+- Deleting a server removes its members and invites.
+
+## Example
+
+```bash
+curl -X POST https://api.example.com/api/servers/$ID/members/invites \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "email": "friend@example.com", "permissions": ["console.write", "power", "players"] }'
+```
+
+```json
+{
+  "invite": { "id": "…", "email": "friend@example.com", "status": "pending",
+              "permissions": ["console.read", "console.write", "power", "players"], "…": "…" },
+  "inviteUrl": "https://app.example.com/invite/5yQ…"
+}
+```

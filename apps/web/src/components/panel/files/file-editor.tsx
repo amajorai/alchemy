@@ -36,6 +36,9 @@ import { formatBytes } from "@/lib/panel/format";
 import { basename, dirname, languageForPath } from "@/lib/panel/paths";
 import { panelKeys } from "@/lib/panel/queries";
 
+import { useUnsavedChangesGuard } from "../navigation-guard";
+import { usePanel } from "../panel-context";
+
 /** Pure-black dark theme (vs-dark base) and a clean white light theme. */
 const defineEditorThemes: BeforeMount = (monaco) => {
 	monaco.editor.defineTheme("alchemy-dark", {
@@ -162,16 +165,20 @@ function TextEditor({
 }) {
 	const queryClient = useQueryClient();
 	const { resolvedTheme } = useTheme();
+	const { can } = usePanel();
+	const canWrite = can("files.write");
 	const [original, setOriginal] = useState(initial);
 	const [content, setContent] = useState(initial);
 	const [saving, setSaving] = useState(false);
 	const [wrap, setWrap] = useState(false);
 	const [confirmClose, setConfirmClose] = useState(false);
 
-	const dirty = content !== original;
+	const dirty = canWrite && content !== original;
+	// Tab switches, breadcrumbs and back/forward ask before discarding (F7e).
+	useUnsavedChangesGuard(`file-editor:${path}`, dirty, basename(path));
 
 	const save = useCallback(async () => {
-		if (saving) {
+		if (saving || !canWrite) {
 			return;
 		}
 		setSaving(true);
@@ -192,7 +199,7 @@ function TextEditor({
 		} finally {
 			setSaving(false);
 		}
-	}, [content, path, queryClient, saving, serverId]);
+	}, [canWrite, content, path, queryClient, saving, serverId]);
 
 	const saveRef = useRef(save);
 	useEffect(() => {
@@ -281,18 +288,21 @@ function TextEditor({
 					>
 						<Download />
 					</Button>
-					<Button disabled={!dirty || saving} onClick={onSaveClick} size="sm">
-						{saving ? <Loader2 className="animate-spin" /> : <Save />}
-						Save
-						<kbd className="ml-1 hidden text-[10px] opacity-70 sm:inline">
-							⌘S
-						</kbd>
-					</Button>
+					{canWrite ? (
+						<Button disabled={!dirty || saving} onClick={onSaveClick} size="sm">
+							{saving ? <Loader2 className="animate-spin" /> : <Save />}
+							Save
+							<kbd className="ml-1 hidden text-[10px] opacity-70 sm:inline">
+								⌘S
+							</kbd>
+						</Button>
+					) : null}
 				</>
 			}
 			meta={
 				<div className="flex items-center gap-2">
 					<Badge variant="outline">{language}</Badge>
+					{canWrite ? null : <Badge variant="outline">read-only</Badge>}
 					{dirty ? <Badge variant="secondary">Unsaved</Badge> : null}
 				</div>
 			}
@@ -311,6 +321,7 @@ function TextEditor({
 					options={{
 						fontSize: 13,
 						minimap: { enabled: false },
+						readOnly: !canWrite,
 						scrollBeyondLastLine: false,
 						tabSize: 2,
 						wordWrap: wrap ? "on" : "off",
@@ -390,6 +401,7 @@ export function FileEditor({
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
+	const { can } = usePanel();
 	const readable =
 		entry === undefined || (entry.editable && entry.type !== "directory");
 	const query = useQuery({
@@ -469,10 +481,12 @@ export function FileEditor({
 			body = (
 				<FallbackView
 					action={
-						<Button disabled={creating} onClick={createFile} size="sm">
-							{creating ? <Loader2 className="animate-spin" /> : null}
-							Create empty file
-						</Button>
+						can("files.write") ? (
+							<Button disabled={creating} onClick={createFile} size="sm">
+								{creating ? <Loader2 className="animate-spin" /> : null}
+								Create empty file
+							</Button>
+						) : undefined
 					}
 					description="It may not have been generated yet — most games create their config files on first start."
 					icon={<FileQuestion className="size-5" />}

@@ -1,6 +1,7 @@
 "use client";
 
 import type { GameServerDto } from "@alchemy/shared/api";
+import { hasPermission, serverAccess } from "@alchemy/shared/permissions";
 import { Button } from "@alchemy/ui/components/button";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Play, Power, RotateCw, Sunrise } from "lucide-react";
@@ -21,8 +22,11 @@ const ACTIONS = {
 	wake: { icon: Sunrise, label: "Wake", variant: "default" },
 } as const;
 
-/** Which quick power actions make sense for a server right now. */
+/** Which quick power actions make sense for a server right now (and are permitted). */
 export function availableActions(server: GameServerDto): QuickAction[] {
+	if (!hasPermission(serverAccess(server), "power")) {
+		return [];
+	}
 	if (server.status === "hibernated") {
 		return ["wake"];
 	}

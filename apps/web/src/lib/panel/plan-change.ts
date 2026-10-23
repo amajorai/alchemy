@@ -1,0 +1,129 @@
+import type { GameServerDto } from "@alchemy/shared/api";
+import type { GameDefinition } from "@alchemy/shared/games";
+import {
+	formatCents,
+	type LocationId,
+	type Plan,
+	type PlanChangeCheck,
+	validatePlanChange,
+} from "@alchemy/shared/plans";
+
+import { formatMemory, formatRate } from "@/lib/format";
+
+/** Plan change helpers for the Settings → Plan card (F6). */
+
+export interface PlanOption {
+	check: PlanChangeCheck;
+	plan: Plan;
+}
+
+/** Every plan with its validation result against the current one. */
+export function planOptions(input: {
+	current: Plan;
+	game: GameDefinition;
+	location: LocationId;
+	plans: readonly Plan[];
+}): PlanOption[] {
+	return input.plans.map((plan) => ({
+		check: validatePlanChange({
+			current: input.current,
+			game: input.game,
+			location: input.location,
+			target: plan,
+		}),
+		plan,
+	}));
+}
+
+export type DiffDirection = "up" | "down" | "same";
+
+export interface PlanDiffRow {
+	direction: DiffDirection;
+	from: string;
+	label: string;
+	to: string;
+}
+
+function direction(from: number, to: number): DiffDirection {
+	if (to > from) {
+		return "up";
+	}
+	return to < from ? "down" : "same";
+}
+
+/** Side-by-side spec comparison; price per month or per hour by billing mode. */
+export function planDiff(
+	current: Plan,
+	target: Plan,
+	billingMode: GameServerDto["billing"]["mode"]
+): PlanDiffRow[] {
+	const rows: PlanDiffRow[] = [
+		{
+			direction: direction(current.vcpu, target.vcpu),
+			from: `${current.vcpu} vCPU`,
+			label: "CPU",
+			to: `${target.vcpu} vCPU`,
+		},
+		{
+			direction: direction(current.memoryMb, target.memoryMb),
+			from: formatMemory(current.memoryMb),
+			label: "Memory",
+			to: formatMemory(target.memoryMb),
+		},
+		{
+			direction: direction(current.diskGb, target.diskGb),
+			from: `${current.diskGb} GB`,
+			label: "System disk",
+			to: `${target.diskGb} GB`,
+		},
+		{
+			direction: direction(current.volumeGb, target.volumeGb),
+			from: `${current.volumeGb} GB`,
+			label: "Data volume",
+			to: `${target.volumeGb} GB`,
+		},
+	];
+	if (billingMode === "usage") {
+		rows.push({
+			direction: direction(current.priceHourlyCents, target.priceHourlyCents),
+			from: `${formatRate(current.priceHourlyCents)}/h`,
+			label: "Price running",
+			to: `${formatRate(target.priceHourlyCents)}/h`,
+		});
+	} else if (billingMode === "subscription") {
+		rows.push({
+			direction: direction(current.priceMonthlyCents, target.priceMonthlyCents),
+			from: `${formatCents(current.priceMonthlyCents)}/mo`,
+			label: "Price",
+			to: `${formatCents(target.priceMonthlyCents)}/mo`,
+		});
+	}
+	return rows;
+}
+
+/** Statuses in which the API accepts a plan change. */
+const CHANGEABLE = new Set<GameServerDto["status"]>([
+	"active",
+	"installing",
+	"hibernated",
+	"unreachable",
+	"error",
+]);
+
+export function canChangePlanNow(server: GameServerDto): boolean {
+	return CHANGEABLE.has(server.status) && !server.pendingPlanId;
+}
+
+/** Text of the confirmation dialog. */
+export function planChangeNotice(
+	server: GameServerDto,
+	target: Plan,
+	billingMode: GameServerDto["billing"]["mode"]
+): string {
+	const billing =
+		billingMode === "subscription" ? " Billing is prorated by Polar." : "";
+	if (server.status === "hibernated") {
+		return `The change applies on next wake: the server starts on ${target.name} the next time it wakes.${billing}`;
+	}
+	return `Your server will hibernate and restart on ${target.name} (about 2–4 minutes). Players are disconnected during the switch.${billing}`;
+}

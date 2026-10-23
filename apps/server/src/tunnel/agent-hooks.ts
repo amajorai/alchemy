@@ -216,6 +216,12 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 			case "idle":
 				await onIdle(serverId, event.idleSeconds);
 				return;
+			case "players":
+				bus.setPlayers(serverId, event.players);
+				if (event.players.online > 0) {
+					await touchLastSeen(serverId);
+				}
+				return;
 			default:
 				return;
 		}

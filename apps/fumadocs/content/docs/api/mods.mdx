@@ -1,0 +1,91 @@
+---
+title: Mods
+description: Search Modrinth, list versions, and install or remove plugins and mods on Minecraft Java servers.
+icon: Puzzle
+---
+
+Every route needs the `mods` permission and works only for Minecraft Java servers
+whose server type can load jars (otherwise `409 mods_unsupported` with the reason).
+Types come from `@alchemy/shared/mods`. See
+[Mods, plugins & Workshop](/docs/panel/mods) for the concepts.
+
+## Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/mods` | | `InstalledModsResponse` |
+| GET | `/api/servers/:id/mods/search?query=&offset=&limit=&sort=` | | `ModSearchResponse` |
+| GET | `/api/servers/:id/mods/projects/:projectId/versions` | | `{ versions: ModVersion[] }` |
+| POST | `/api/servers/:id/mods/install` | `{ projectId, versionId? }` | `{ mod: InstalledMod, restartRequired: boolean }` |
+| POST | `/api/servers/:id/mods/remove` | `{ fileName }` | `{ ok: true }` |
+
+`sort` is `relevance` (default), `downloads`, `follows`, `newest` or `updated`;
+`limit` is 1–50 (default 20).
+
+## Types
+
+```ts
+interface ModTarget {
+  kind: "plugin" | "mod";
+  directory: "plugins" | "mods";
+  loaders: string[];         // Modrinth loader categories, e.g. ["paper","spigot","bukkit"]
+  gameVersion: string | null; // exact Minecraft version filter
+  serverType: string;        // the TYPE variable
+}
+
+interface ModSearchResponse {
+  target: ModTarget;
+  hits: {
+    projectId: string; slug: string; title: string; description: string;
+    author: string; categories: string[]; downloads: number; follows: number;
+    iconUrl: string | null; projectType: string; dateModified: string;
+  }[];
+  offset: number;
+  limit: number;
+  totalHits: number;
+}
+
+interface ModVersion {
+  id: string;
+  projectId: string;
+  name: string;
+  versionNumber: string;
+  versionType: "release" | "beta" | "alpha";
+  gameVersions: string[];
+  loaders: string[];
+  datePublished: string;
+  downloads: number;
+  files: { url: string; filename: string; primary: boolean; size: number; sha1: string; sha512: string }[];
+  dependencies: { projectId: string | null; versionId: string | null;
+                  dependencyType: "required" | "optional" | "incompatible" | "embedded" }[];
+}
+
+interface InstalledMod {
+  fileName: string;
+  path: string;              // e.g. "plugins/worldedit-bukkit-7.4.6.jar"
+  sizeBytes: number;
+  modifiedAt: number;
+  disabled: boolean;         // ".jar.disabled"
+  modrinth: { projectId: string; versionId: string; versionNumber: string; title: string } | null;
+}
+
+interface InstalledModsResponse {
+  target: ModTarget | null;
+  reason: string | null;     // why target is null
+  mods: InstalledMod[];
+}
+```
+
+## Rules
+
+- Search and version lists are proxied to the Modrinth API v2 with the target's
+  loader, project type and game-version facets, and cached briefly.
+- Without `versionId`, install picks the newest compatible version (releases
+  before betas before alphas). Its primary file must come from
+  `https://cdn.modrinth.com`, have a safe `.jar` name and be at most 512 MB.
+  The agent then downloads it into `plugins/` or `mods/`.
+- Dependencies are never installed automatically; read them from the version's
+  `dependencies`.
+- Installs and removals are logged as `mods.install` and `mods.remove`.
+- Workshop (CS2, TF2) and Modrinth modpacks are plain startup variables in the
+  `workshop` / `modpack` groups, changed with `PATCH /api/servers/:id`.

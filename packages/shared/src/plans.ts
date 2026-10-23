@@ -198,3 +198,73 @@ export const LOCATION_LIST = Object.values(LOCATIONS);
 export function formatCents(cents: number): string {
 	return `$${(cents / 100).toFixed(2)}`;
 }
+
+export type PlanChangeErrorCode =
+	| "same_plan"
+	| "unsupported_game"
+	| "unavailable_in_location"
+	| "volume_shrink";
+
+export type PlanChangeCheck =
+	| {
+			ok: true;
+			/** The VM's server type changes (the VM is replaced on the next deploy). */
+			serverTypeChanges: boolean;
+			/** The Volume grows (in place; done while hibernated). */
+			volumeGrows: boolean;
+	  }
+	| { code: PlanChangeErrorCode; message: string; ok: false };
+
+/**
+ * Validate a plan change (F6): the target plan must run the game, be sold
+ * in the server's location, and must not shrink the data Volume (Hetzner
+ * Volumes can only grow; a smaller size would replace it and lose data).
+ * `currentVolumeGb` is the size actually provisioned (>= current plan's
+ * volumeGb when a GS_VOLUME_GB floor was used).
+ */
+export function validatePlanChange(input: {
+	current: Plan;
+	currentVolumeGb?: number;
+	game: GameDefinition;
+	location: LocationId;
+	target: Plan;
+}): PlanChangeCheck {
+	const { current, game, location, target } = input;
+	const currentVolumeGb = Math.max(
+		current.volumeGb,
+		input.currentVolumeGb ?? 0
+	);
+	if (current.id === target.id) {
+		return {
+			code: "same_plan",
+			message: `The server is already on ${target.name}`,
+			ok: false,
+		};
+	}
+	if (!planSupportsGame(target, game)) {
+		return {
+			code: "unsupported_game",
+			message: `${target.name} does not have enough memory or disk for ${game.name}`,
+			ok: false,
+		};
+	}
+	if (!planAvailableIn(target, location)) {
+		return {
+			code: "unavailable_in_location",
+			message: `${target.name} is not available in ${LOCATIONS[location].city}`,
+			ok: false,
+		};
+	}
+	if (target.volumeGb < currentVolumeGb) {
+		return {
+			code: "volume_shrink",
+			message: `${target.name} has a ${target.volumeGb} GB volume; your data volume is ${currentVolumeGb} GB and volumes cannot shrink`,
+			ok: false,
+		};
+	}
+	return {
+		ok: true,
+		serverTypeChanges: target.hetznerServerType !== current.hetznerServerType,
+		volumeGrows: target.volumeGb > currentVolumeGb,
+	};
+}

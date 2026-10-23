@@ -21,3 +21,12 @@ export function PowerChip({ state }: { state: PowerState }) {
 		</Chip>
 	);
 }
+
+/** Marks a server another user shared with the signed-in user (F5). */
+export function SharedChip() {
+	return (
+		<Chip color="default" size="sm" variant="secondary">
+			<Chip.Label>Shared</Chip.Label>
+		</Chip>
+	);
+}

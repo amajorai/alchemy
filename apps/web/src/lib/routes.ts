@@ -19,6 +19,8 @@ export const routes = {
 	},
 	game: (gameId: string) => `/games/${gameId}` as Route,
 	home: "/" as Route,
+	/** Invitation accept page (F5); the token is the last path segment. */
+	invite: (token: string) => `/invite/${encodeURIComponent(token)}` as Route,
 	login: (next?: string) =>
 		(next ? `/login?next=${encodeURIComponent(next)}` : "/login") as Route,
 	pricing: "/pricing" as Route,

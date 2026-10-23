@@ -84,6 +84,11 @@ export interface StatsCollectorOptions {
 	emit: (event: AgentEvent) => void;
 	game: GameManager;
 	intervalMs: number;
+	/**
+	 * Player counts for games without a query protocol (Bedrock), e.g. from
+	 * the PlayerTracker's latest snapshot. Null when unknown.
+	 */
+	playerCounts?: () => PlayerCount | null;
 	queryHost?: string;
 }
 
@@ -149,7 +154,7 @@ export class StatsCollector {
 		}
 		const port = queryTarget(config);
 		if (port === null) {
-			return Promise.resolve(null);
+			return Promise.resolve(this.options.playerCounts?.() ?? null);
 		}
 		const host = this.options.queryHost ?? "127.0.0.1";
 		return config.query === "minecraft"

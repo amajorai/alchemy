@@ -1,0 +1,105 @@
+---
+title: Mods, plugins & Workshop
+description: Install Modrinth plugins and mods on Minecraft Java, run Modrinth modpacks, and load Steam Workshop maps on CS2 and TF2.
+icon: Puzzle
+---
+
+The **Mods** tab is where you add content to a server: plugins and mods from
+[Modrinth](https://modrinth.com) for Minecraft Java, whole Modrinth modpacks, and
+Steam Workshop maps for CS2 and TF2. You need the **Mods** permission (it includes
+viewing files). Owners always have it; see [Team members](/docs/panel/members).
+
+## Plugins vs mods (Minecraft Java)
+
+What the server can load depends on its **Server type** startup variable (`TYPE`).
+The Mods tab picks the right Modrinth category and install folder for you:
+
+| Server type | Installs | Modrinth loaders searched | Folder |
+| --- | --- | --- | --- |
+| `PAPER` | Plugins | paper, spigot, bukkit | `plugins/` |
+| `PURPUR` | Plugins | purpur, paper, spigot, bukkit | `plugins/` |
+| `FABRIC` | Mods | fabric | `mods/` |
+| `QUILT` | Mods | quilt, fabric | `mods/` |
+| `FORGE` | Mods | forge | `mods/` |
+| `NEOFORGE` | Mods | neoforge | `mods/` |
+| `VANILLA` | — | Vanilla can't load plugins. Switch the server type to Paper or Fabric | |
+| `MODRINTH` | — | Mods come from the modpack (see below) | |
+
+Results are also filtered to your Minecraft version: the exact `VERSION` (for
+example `1.21.4`), or the newest release when `VERSION` is `LATEST`. With
+`SNAPSHOT` there's no version filter, so check compatibility yourself. Only
+projects that run on the server side are listed.
+
+## Installing
+
+1. Search, then sort by relevance, downloads, follows, newest or recently updated.
+2. Click **Install** for the newest compatible version, or pick a specific version.
+3. The agent downloads the jar straight from Modrinth's CDN onto the server.
+4. **Restart** the server to load it. The panel shows a restart banner.
+
+Dependencies are not installed automatically. When a project needs other projects,
+the panel lists them with an **Install dependency** button.
+
+The **Installed** list shows every `.jar` (and `.jar.disabled`) in the folder,
+including ones you uploaded yourself, which are identified through Modrinth when
+possible. An **Update available** badge appears when a newer compatible version
+exists. **Remove** deletes the jar; restart to unload it.
+
+<Callout type="info" title="Safety">
+  The control plane only installs files from `https://cdn.modrinth.com`, with a
+  plain `.jar` name and at most 512 MB. The search runs through the control plane,
+  so your browser never talks to Modrinth directly.
+</Callout>
+
+## Modpacks
+
+To run a whole [Modrinth modpack](https://modrinth.com/modpacks), set:
+
+| Variable | Value |
+| --- | --- |
+| Server type (`TYPE`) | `MODRINTH` |
+| Modrinth modpack (`MODRINTH_MODPACK`) | The pack's slug, project id or page URL, e.g. `cobblemon-fabric` |
+| Modpack version (`MODRINTH_VERSION`) | Optional version id or number; empty means the newest one for your Minecraft version |
+
+On the next start, the game image downloads the pack, its loader and every mod.
+The first start takes a few minutes longer.
+
+<Callout type="warn">
+  Switching the server type rebuilds the server's software files. Your world stays,
+  but take a [backup](/docs/panel/backups) first. Mods you installed by hand in
+  `mods/` may conflict with the pack.
+</Callout>
+
+## Steam Workshop
+
+<Tabs items={["CS2", "TF2"]}>
+<Tab value="CS2">
+
+| Variable | Description |
+| --- | --- |
+| Workshop map ID (`CS2_HOST_WORKSHOP_MAP`) | A [Workshop](https://steamcommunity.com/app/730/workshop/) map id loaded on start. It overrides the start map and map group |
+| Workshop collection ID (`CS2_HOST_WORKSHOP_COLLECTION`) | A collection id to download. Switch maps with `ds_workshop_listmaps` and `ds_workshop_changelevel <map>` on the console |
+
+The id is the number at the end of the Workshop page URL
+(`…/filedetails/?id=3070284539`). Workshop support in the CS2 image is marked
+experimental.
+
+</Tab>
+<Tab value="TF2">
+
+| Variable | Description |
+| --- | --- |
+| Workshop API key (`SRCDS_WORKSHOP_AUTHKEY`) | A Steam Web API key from [steamcommunity.com/dev/apikey](https://steamcommunity.com/dev/apikey), required to download [Workshop](https://steamcommunity.com/app/440/workshop/) maps |
+
+Then set **Start map** to `workshop/<id>`, for example `workshop/454139147`, or
+change level on the console with `changelevel workshop/<id>`.
+
+</Tab>
+</Tabs>
+
+Workshop and modpack variables are edited on the Mods tab rather than in
+**Settings → Startup variables**. Members with the **Mods** permission can change
+these variables (and only these) without the **Settings** permission. Like every
+startup variable, they apply on the next restart.
+
+See the [Mods API](/docs/api/mods) for the endpoints.

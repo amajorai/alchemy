@@ -3,6 +3,7 @@ import {
 	type GameServerDto,
 	ServerSocketMessageSchema,
 } from "@alchemy/shared/api";
+import type { PlayersSnapshot } from "@alchemy/shared/players";
 import type { PowerState, Stats } from "@alchemy/shared/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
@@ -14,8 +15,16 @@ import { stripAnsi } from "@/lib/format";
 const MAX_CONSOLE_LINES = 1000;
 const PING_INTERVAL_MS = 25_000;
 const MAX_BACKOFF_MS = 15_000;
-/** WebSocket close codes the server uses for auth/ownership failures. */
-const FATAL_CLOSE_CODES = new Set([1008, 4001, 4003, 4004]);
+/** WebSocket close code sent after the user's membership was removed (F5). */
+const ACCESS_REMOVED_CLOSE_CODE = 4403;
+/** WebSocket close codes the server uses for auth/access failures. */
+const FATAL_CLOSE_CODES = new Set([
+	1008,
+	4001,
+	4003,
+	4004,
+	ACCESS_REMOVED_CLOSE_CODE,
+]);
 
 /**
  * React Native's WebSocket accepts a third `options` argument with request
@@ -35,20 +44,26 @@ export interface ConsoleLine {
 }
 
 export interface ServerSocketState {
+	/** True once the server told us our membership was removed (`access: null`). */
+	accessRevoked: boolean;
 	connection: SocketConnection;
 	consoleLines: ConsoleLine[];
 	install: { message: string; progress: number } | null;
 	lastError: string | null;
+	/** Latest player list pushed by the server (only with the `players` permission). */
+	players: PlayersSnapshot | null;
 	powerState: PowerState | null;
 	server: GameServerDto | null;
 	stats: Stats | null;
 }
 
 const INITIAL_STATE: ServerSocketState = {
+	accessRevoked: false,
 	connection: "connecting",
 	consoleLines: [],
 	install: null,
 	lastError: null,
+	players: null,
 	powerState: null,
 	server: null,
 	stats: null,
@@ -158,6 +173,18 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 						};
 					case "error":
 						return { ...prev, lastError: message.message };
+					case "players":
+						return { ...prev, players: message.players };
+					case "access":
+						if (message.access === null) {
+							return { ...prev, accessRevoked: true };
+						}
+						return {
+							...prev,
+							server: prev.server
+								? { ...prev.server, access: message.access }
+								: prev.server,
+						};
 					default:
 						return prev;
 				}
@@ -222,10 +249,14 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 				}
 				if (FATAL_CLOSE_CODES.has(event.code)) {
 					fatal = true;
+					const revoked = event.code === ACCESS_REMOVED_CLOSE_CODE;
 					setState((prev) => ({
 						...prev,
+						accessRevoked: prev.accessRevoked || revoked,
 						connection: "closed",
-						lastError: event.reason || "Not allowed to open this console",
+						lastError: revoked
+							? null
+							: event.reason || "Not allowed to open this console",
 					}));
 					return;
 				}

@@ -13,6 +13,7 @@ import type { ProvisionDriver } from "./provisioner/drivers/types";
 import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
 import { createServices } from "./services";
+import { resolveWakerServerId } from "./services/wakers";
 
 initLogger({ env: { service: "alchemy-server" } });
 const log = createLogger("boot");
@@ -37,11 +38,16 @@ const driver: ProvisionDriver =
 				dnsZone: config.dnsZone,
 				hcloudToken: config.hcloudToken ?? "",
 				repoRoot: config.repoRoot,
+				resolveWakerServerId: (location) =>
+					resolveWakerServerId(config, location),
 				sshKeys: config.sshKeys,
+				stableIp: process.env.GS_STABLE_IP !== "false",
 			})
 		: new LocalDriver({
 				controlPlaneUrl: config.publicApiUrl,
 				repoRoot: config.repoRoot,
+				resolveWakerServerId: (location) =>
+					resolveWakerServerId(config, location),
 			});
 
 const worker = new ProvisionerWorker({
@@ -58,6 +64,7 @@ const usage =
 
 deps.hub.start();
 usage?.start();
+deps.scheduler.start();
 // The worker starts after the HTTP server is listening (local agents dial back immediately).
 setTimeout(() => {
 	worker
@@ -77,6 +84,7 @@ log.info("control plane ready", {
 const runtime: Runtime = {
 	async stop() {
 		usage?.stop();
+		await deps.scheduler.stop();
 		await worker.stop();
 		deps.hub.stop();
 		await driver.shutdown?.();

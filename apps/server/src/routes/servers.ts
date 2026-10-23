@@ -1,16 +1,23 @@
 import { toProvisionJobDto } from "@alchemy/db/dto";
+import { toObjectId } from "@alchemy/db/ids";
 import {
 	GameServer,
 	type GameServerDoc,
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
+import { InstalledModRecord } from "@alchemy/db/models/installed-mod.model";
+import { Schedule } from "@alchemy/db/models/schedule.model";
+import { ServerInvite } from "@alchemy/db/models/server-invite.model";
+import { ServerMember } from "@alchemy/db/models/server-member.model";
 import { mergeVariables, validateVariables } from "@alchemy/db/variables";
 import {
+	ChangePlanInputSchema,
 	CreateServerInputSchema,
 	PowerActionSchema,
 	UpdateServerInputSchema,
 } from "@alchemy/shared/api";
-import { getGame } from "@alchemy/shared/games";
+import { type GameDefinition, getGame } from "@alchemy/shared/games";
+import { hasPermission, type ServerAccess } from "@alchemy/shared/permissions";
 import {
 	getPlan,
 	LOCATIONS,
@@ -31,34 +38,66 @@ import { extendRequestTimeout } from "../lib/request-timeout";
 import { buildRuntimeConfig } from "../lib/runtime-config";
 import { generateSlug } from "../lib/slug";
 import { readJson, readQuery } from "../lib/validate";
+import type { JobQueue } from "../provisioner/queue";
+import {
+	listAccessibleServers,
+	missingPermissionMessage,
+	serverFor,
+} from "../services/access";
 import { listActivity, logActivity } from "../services/activity";
-import { loadOwnedServer } from "../services/ownership";
-import { performPower, queueWake } from "../services/power";
+import { changeServerPlan } from "../services/plan-change";
+import {
+	performPower,
+	queueHibernate,
+	queueWake,
+	STUCK_STARTING,
+} from "../services/power";
 import { requireUser } from "../services/session";
 import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
 
 const log = createLogger("routes.servers");
 
-const HIBERNATABLE = new Set(["active", "installing", "unreachable", "error"]);
 const REDEPLOYABLE = new Set(["active", "installing", "unreachable", "error"]);
-/** VM is up but the agent never said hello; recoverable once no job is pending. */
-const STUCK_STARTING = new Set(["provisioning", "waking"]);
 const MAX_SLUG_ATTEMPTS = 5;
+/** Variable groups a member with only `mods` may edit (workshop maps, modpacks). */
+const MOD_VARIABLE_GROUPS = new Set<string>(["workshop", "modpack"]);
+
+/**
+ * Whether an auto-wake flip must re-apply the hibernated stack. A hibernate
+ * that is already running snapshotted the old setting, so one re-apply is
+ * queued behind it (the queue runs one job per server at a time); never
+ * behind a queued job (a queued wake / redeploy would be re-hibernated, a
+ * queued hibernate reads the fresh setting itself).
+ */
+export async function needsAutoWakeReapply(
+	queue: Pick<JobQueue, "hasPendingJob" | "hasQueuedJob">,
+	server: Pick<GameServerDoc, "_id" | "status">
+): Promise<boolean> {
+	const serverId = server._id.toString();
+	if (server.status === "hibernated") {
+		return !(await queue.hasPendingJob(serverId));
+	}
+	if (server.status !== "hibernating") {
+		return false;
+	}
+	return (
+		(await queue.hasPendingJob(serverId, ["hibernate"])) &&
+		!(await queue.hasQueuedJob(serverId))
+	);
+}
 
 export function createServerRoutes(deps: AppDeps) {
 	const { billing, bus, config, hub, queue, store } = deps;
 	const app = new Hono<AppEnv>();
 	app.use("*", requireUser(deps));
 
+	/** Owned servers plus servers shared with the user (F5), newest first. */
 	app.get("/", async (c) => {
-		const servers = await GameServer.find({
-			status: { $ne: "deleted" },
-			userId: c.var.user.id,
-		})
-			.sort({ createdAt: -1 })
-			.exec();
-		return c.json({ servers: servers.map((s) => store.toDto(s)) });
+		const servers = await listAccessibleServers(c.var.user.id);
+		return c.json({
+			servers: servers.map(({ access, server }) => store.toDto(server, access)),
+		});
 	});
 
 	app.post("/", async (c) => {
@@ -75,6 +114,7 @@ export function createServerRoutes(deps: AppDeps) {
 			);
 		}
 		const server = await insertWithUniqueSlug({
+			autoWake: { enabled: true },
 			billing: { mode: billing.mode === "disabled" ? "free" : billing.mode },
 			desiredState: "running",
 			gameId: game.id,
@@ -118,18 +158,26 @@ export function createServerRoutes(deps: AppDeps) {
 	});
 
 	app.get("/:id", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		return c.json(store.toDto(server));
+		const { access, server } = await serverFor(c, null);
+		return c.json(store.toDto(server, access));
 	});
 
 	app.patch("/:id", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
+		const { access, server, serverId } = await serverFor(c, null);
 		const input = await readJson(c, UpdateServerInputSchema);
-		const serverId = server._id.toString();
-		const { changes, set, variablesChanged } = planServerUpdate(server, input);
+		const game = getGame(server.gameId);
+		if (!game) {
+			throw badRequest("Unknown game");
+		}
+		assertCanUpdate(access, game, input);
+		const { changes, set, variablesChanged } = planServerUpdate(
+			server,
+			game,
+			input
+		);
 		if (changes.length === 0) {
-			return c.json(store.toDto(server));
+			return c.json(store.toDto(server, access));
 		}
 		const updated = (await store.update(serverId, { $set: set })) ?? server;
 		await logActivity({
@@ -142,18 +190,27 @@ export function createServerRoutes(deps: AppDeps) {
 		if (variablesChanged && hub.isConnected(serverId)) {
 			await applyRuntimeConfig(deps, updated);
 		}
-		return c.json(store.toDto(updated));
+		const autoWakeFlipped =
+			input.autoWake !== undefined &&
+			input.autoWake.enabled !== (server.autoWake?.enabled ?? false);
+		if (autoWakeFlipped && (await needsAutoWakeReapply(queue, updated))) {
+			// Re-apply the hibernated stack: moves the Floating IP to / from the waker.
+			await queue.enqueue(serverId, "hibernate", {
+				context: { reason: "auto_wake_changed" },
+			});
+		}
+		return c.json(store.toDto(updated, access));
 	});
 
 	app.delete("/:id", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
-		const serverId = server._id.toString();
+		const { access, server, serverId } = await serverFor(c, "delete");
 		if (server.status === "deleting") {
-			return c.json(store.toDto(server));
+			return c.json(store.toDto(server, access));
 		}
 		await billing.cancel(server);
 		await queue.cancelQueued(serverId, "Server deleted");
+		await removeCollaboration(deps, serverId);
 		await logActivity({
 			message: "Server deletion requested",
 			serverId,
@@ -172,7 +229,7 @@ export function createServerRoutes(deps: AppDeps) {
 					statusMessage: null,
 				},
 			});
-			return c.json(store.toDto(deleted ?? server));
+			return c.json(store.toDto(deleted ?? server, access));
 		}
 		const updated = await store.update(serverId, {
 			$set: {
@@ -182,12 +239,12 @@ export function createServerRoutes(deps: AppDeps) {
 			},
 		});
 		await queue.enqueue(serverId, "destroy", { maxAttempts: 5 });
-		return c.json(store.toDto(updated ?? server));
+		return c.json(store.toDto(updated ?? server, access));
 	});
 
 	app.post("/:id/power", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
+		const { server } = await serverFor(c, "power");
 		const { action } = await readJson(
 			c,
 			z.object({ action: PowerActionSchema })
@@ -198,55 +255,25 @@ export function createServerRoutes(deps: AppDeps) {
 
 	app.post("/:id/hibernate", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
-		const serverId = server._id.toString();
-		if (server.status === "hibernated" || server.status === "hibernating") {
-			return c.json(store.toDto(server));
-		}
-		if (server.desiredState === "deleted") {
-			throw conflict(
-				"This server is being deleted; retry the deletion instead",
-				"invalid_state"
-			);
-		}
-		const stuck =
-			STUCK_STARTING.has(server.status) &&
-			!(await queue.hasPendingJob(serverId));
-		if (!(HIBERNATABLE.has(server.status) || stuck)) {
-			throw conflict(
-				`Cannot hibernate a server that is ${server.status}`,
-				"invalid_state"
-			);
-		}
-		await queue.cancelQueued(serverId, "Superseded by hibernate");
-		const updated = await store.update(serverId, {
-			$set: { desiredState: "hibernated", statusMessage: "Hibernation queued" },
-		});
-		await queue.enqueue(serverId, "hibernate");
-		await logActivity({
-			message: "Hibernation requested",
-			serverId,
-			type: "server.hibernate",
-			userId: user.id,
-		});
-		return c.json(store.toDto(updated ?? server));
+		const { access, server } = await serverFor(c, "power");
+		const { server: updated } = await queueHibernate(deps, server, user.id);
+		return c.json(store.toDto(updated, access));
 	});
 
 	app.post("/:id/wake", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
+		const { access, server } = await serverFor(c, "power");
 		if (["waking", "active", "installing"].includes(server.status)) {
-			return c.json(store.toDto(server));
+			return c.json(store.toDto(server, access));
 		}
 		const updated = await queueWake(deps, server, user.id);
-		return c.json(store.toDto(updated));
+		return c.json(store.toDto(updated, access));
 	});
 
 	/** Additive: re-run the infrastructure deploy (e.g. after an infra/agent update). */
 	app.post("/:id/redeploy", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
-		const serverId = server._id.toString();
+		const { access, server, serverId } = await serverFor(c, "power");
 		const stuck =
 			STUCK_STARTING.has(server.status) &&
 			!(await queue.hasPendingJob(serverId));
@@ -269,17 +296,16 @@ export function createServerRoutes(deps: AppDeps) {
 		const updated = await store.update(serverId, {
 			$set: { statusMessage: "Redeploy queued" },
 		});
-		return c.json(store.toDto(updated ?? server));
+		return c.json(store.toDto(updated ?? server, access));
 	});
 
 	app.post("/:id/reinstall", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
+		const { serverId } = await serverFor(c, "power");
 		const { wipeData } = await readJson(
 			c,
 			z.object({ wipeData: z.boolean().default(false) })
 		);
-		const serverId = server._id.toString();
 		extendRequestTimeout(c, rpcTimeoutFor("game.reinstall"));
 		await hub.call(serverId, "game.reinstall", { wipeData });
 		await logActivity({
@@ -294,7 +320,7 @@ export function createServerRoutes(deps: AppDeps) {
 
 	app.post("/:id/command", async (c) => {
 		const { user } = c.var;
-		const server = await loadOwnedServer(c.req.param("id"), user.id);
+		const { serverId } = await serverFor(c, "console.write");
 		const { command } = await readJson(
 			c,
 			z.object({ command: z.string().trim().min(1).max(4096) })
@@ -303,17 +329,16 @@ export function createServerRoutes(deps: AppDeps) {
 		if (wait > 0) {
 			throw tooManyRequests(wait);
 		}
-		await hub.call(server._id.toString(), "console.command", { command });
+		await hub.call(serverId, "console.command", { command });
 		return c.json({ ok: true });
 	});
 
 	app.get("/:id/console", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
+		const { serverId } = await serverFor(c, "console.read");
 		const { lines } = readQuery(
 			c,
 			z.object({ lines: z.coerce.number().int().min(1).max(5000).default(500) })
 		);
-		const serverId = server._id.toString();
 		const cached = bus.consoleTail(serverId, lines);
 		if (cached.length >= lines || !hub.isConnected(serverId)) {
 			return c.json({ lines: cached });
@@ -327,8 +352,7 @@ export function createServerRoutes(deps: AppDeps) {
 	});
 
 	app.get("/:id/stats", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		const serverId = server._id.toString();
+		const { server, serverId } = await serverFor(c, "console.read");
 		if (hub.isConnected(serverId)) {
 			try {
 				const status = await hub.call(
@@ -352,28 +376,121 @@ export function createServerRoutes(deps: AppDeps) {
 	});
 
 	app.get("/:id/jobs", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		const jobs = await queue.list(server._id.toString(), 20);
+		const { serverId } = await serverFor(c, null);
+		const jobs = await queue.list(serverId, 20);
 		return c.json({ jobs: jobs.map((j) => toProvisionJobDto(j)) });
 	});
 
-	/** Additive: activity feed. */
+	/** Additive: activity feed (with the acting user resolved, F5). */
 	app.get("/:id/activity", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
+		const { serverId } = await serverFor(c, null);
 		const { limit } = readQuery(
 			c,
 			z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) })
 		);
+		return c.json({ activity: await listActivity(serverId, limit) });
+	});
+
+	/** F6: change the plan (billing + hibernate/wake onto the new server type). */
+	app.post("/:id/plan", async (c) => {
+		const { user } = c.var;
+		const { access, server } = await serverFor(c, "billing");
+		const { planId } = await readJson(c, ChangePlanInputSchema);
+		const result = await changeServerPlan(deps, server, planId, user.id);
 		return c.json({
-			activity: await listActivity(server._id.toString(), limit),
+			apply: result.apply,
+			billingUpdated: result.billingUpdated,
+			server: store.toDto(result.server, access),
+		});
+	});
+
+	/** F7c: reopen (or refresh) the Polar checkout of an unpaid server. */
+	app.post("/:id/checkout", async (c) => {
+		const { user } = c.var;
+		const { access, server, serverId } = await serverFor(c, "billing");
+		if (!billing.enabled) {
+			throw conflict("Billing is disabled", "billing_disabled");
+		}
+		if (server.status !== "pending_payment") {
+			throw conflict(
+				"Only servers waiting for their first payment have a checkout",
+				"invalid_state"
+			);
+		}
+		const wait = deps.limits.checkout.take(user.id);
+		if (wait > 0) {
+			throw tooManyRequests(wait);
+		}
+		const checkout = await billing.reopenCheckout(server, {
+			email: user.email,
+			id: user.id,
+			name: user.name,
+		});
+		const fresh = (await store.findById(serverId)) ?? server;
+		return c.json({
+			checkoutUrl: checkout.url,
+			server: store.toDto(fresh, access),
 		});
 	});
 
 	return app;
 }
 
+/** Remove members, invites, schedules and mod records of a deleted server. */
+async function removeCollaboration(
+	deps: Pick<AppDeps, "bus">,
+	serverId: string
+): Promise<void> {
+	const id = toObjectId(serverId);
+	const members = await ServerMember.find({ serverId: id })
+		.select({ userId: 1 })
+		.lean()
+		.exec();
+	await Promise.all([
+		ServerMember.deleteMany({ serverId: id }).exec(),
+		ServerInvite.deleteMany({ serverId: id }).exec(),
+		Schedule.deleteMany({ serverId: id }).exec(),
+		InstalledModRecord.deleteMany({ serverId: id }).exec(),
+	]);
+	for (const member of members) {
+		deps.bus.publishAccess(serverId, member.userId, null);
+	}
+}
+
 type CreateInput = z.infer<typeof CreateServerInputSchema>;
 type UpdateInput = z.infer<typeof UpdateServerInputSchema>;
+
+/**
+ * PATCH needs `settings`; without it a member with `mods` may still change
+ * the workshop / modpack variable groups (F4), and nothing else.
+ */
+export function assertCanUpdate(
+	access: ServerAccess,
+	game: GameDefinition,
+	input: UpdateInput
+): void {
+	if (hasPermission(access, "settings")) {
+		return;
+	}
+	const onlyVariables =
+		input.name === undefined &&
+		input.autoHibernate === undefined &&
+		input.autoWake === undefined;
+	const groups = new Map(game.variables.map((v) => [v.key, v.group]));
+	const modKeysOnly = Object.keys(input.variables ?? {}).every((key) => {
+		const group = groups.get(key);
+		return group !== undefined && MOD_VARIABLE_GROUPS.has(group);
+	});
+	if (
+		onlyVariables &&
+		input.variables &&
+		modKeysOnly &&
+		hasPermission(access, "mods")
+	) {
+		return;
+	}
+	throw forbidden(missingPermissionMessage("settings"));
+}
 
 /** Validate game/plan/variables of a create request. */
 function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
@@ -406,7 +523,11 @@ function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
 
 /** Insert a server, retrying on (unlikely) slug collisions. */
 async function insertWithUniqueSlug(
-	fields: Omit<Partial<GameServerFields>, "billing" | "slug" | "variables"> & {
+	fields: Omit<
+		Partial<GameServerFields>,
+		"autoWake" | "billing" | "slug" | "variables"
+	> & {
+		autoWake: { enabled: boolean };
 		billing: { mode: GameServerFields["billing"]["mode"] };
 		gameId: GameServerFields["gameId"];
 		variables: Record<string, string>;
@@ -428,7 +549,11 @@ async function insertWithUniqueSlug(
 }
 
 /** Compute the `$set` for a PATCH (validating variables). */
-function planServerUpdate(server: GameServerDoc, input: UpdateInput) {
+function planServerUpdate(
+	server: GameServerDoc,
+	game: GameDefinition,
+	input: UpdateInput
+) {
 	const set: Record<string, unknown> = {};
 	const changes: string[] = [];
 	if (input.name !== undefined && input.name !== server.name) {
@@ -439,12 +564,15 @@ function planServerUpdate(server: GameServerDoc, input: UpdateInput) {
 		set.autoHibernate = input.autoHibernate;
 		changes.push("auto-hibernate");
 	}
+	if (
+		input.autoWake &&
+		input.autoWake.enabled !== (server.autoWake?.enabled ?? false)
+	) {
+		set["autoWake.enabled"] = input.autoWake.enabled;
+		changes.push("auto-wake");
+	}
 	let variablesChanged = false;
 	if (input.variables) {
-		const game = getGame(server.gameId);
-		if (!game) {
-			throw badRequest("Unknown game");
-		}
 		const issues = validateVariables(game, input.variables);
 		if (issues.length > 0) {
 			throw badRequest("Invalid variables", issues);

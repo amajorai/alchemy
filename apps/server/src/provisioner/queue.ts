@@ -1,6 +1,7 @@
 import { toObjectId } from "@alchemy/db/ids";
 import {
 	ProvisionJob,
+	type ProvisionJobContext,
 	type ProvisionJobDoc,
 } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
@@ -8,6 +9,8 @@ import type { ProvisionAction } from "@alchemy/shared/api";
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
 export interface EnqueueOptions {
+	/** Why the job exists (e.g. `{ reason: "plan_change", from, to }`). */
+	context?: ProvisionJobContext;
 	maxAttempts?: number;
 	runAfter?: Date;
 }
@@ -29,10 +32,15 @@ export class JobQueue {
 			status: "queued",
 		}).exec();
 		if (existing) {
+			if (options.context && !existing.context) {
+				existing.context = options.context;
+				await existing.save();
+			}
 			return existing;
 		}
 		return ProvisionJob.create({
 			action,
+			context: options.context ?? null,
 			maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
 			runAfter: options.runAfter ?? new Date(),
 			serverId: toObjectId(serverId),
@@ -61,6 +69,16 @@ export class JobQueue {
 			filter.action = { $in: actions };
 		}
 		return (await ProvisionJob.exists(filter).exec()) !== null;
+	}
+
+	/** Whether a not-yet-started (queued) job exists for the server. */
+	async hasQueuedJob(serverId: string): Promise<boolean> {
+		return (
+			(await ProvisionJob.exists({
+				serverId: toObjectId(serverId),
+				status: "queued",
+			}).exec()) !== null
+		);
 	}
 
 	countJobs(serverId: string): Promise<number> {

@@ -1,6 +1,6 @@
 ---
 title: Billing
-description: Subscription and usage-based billing with Polar, including checkout, renewals, cancellation and suspension.
+description: Subscription and usage-based billing with Polar, including checkout, plan changes, renewals, cancellation and suspension.
 icon: CreditCard
 ---
 
@@ -59,6 +59,11 @@ suggested rates are:
 | Titan | $0.120 | $0.015 |
 
 Minutes are also stored in hourly buckets in MongoDB (`UsageRecord`) for auditing.
+Each bucket is also an outbox: it stays `pending` until Polar accepts its events.
+Failed sends are retried with exponential backoff (5 minutes doubling up to 6
+hours), and every event carries an idempotent external id, so retries never
+double-bill. A record that Polar rejects as invalid 10 times in a row is set aside
+and logged at error level so it can't block the queue.
 
 </Tab>
 <Tab value="disabled">
@@ -99,6 +104,46 @@ locked. Paying again unlocks it, and it returns to _Hibernated_.
 infrastructure.
 </Step>
 </Steps>
+
+## Completing a payment
+
+If you closed the checkout before paying, the server stays in _Awaiting payment_.
+Click **Complete payment** on the dashboard card or the server panel (also in the
+mobile app and the browser extension). It reopens the same Polar checkout while it
+is still open, or creates a fresh one, and takes you there. Only the owner sees
+this button.
+
+## Changing plans
+
+Owners can move a server to another plan under **Settings → Plan**. The picker
+shows a side-by-side comparison (vCPU, RAM, disk, Volume and price) and disables
+plans that can't be used, with the reason:
+
+- The plan must support the game. CS2, for example, needs Blaze or larger.
+- The plan must be available in the server's location (dedicated-vCPU plans aren't
+  offered everywhere).
+- **Volumes can only grow.** You can't move to a plan with a smaller Volume than
+  the server's current one, because Hetzner can't shrink a Volume.
+
+What happens next depends on the server's state:
+
+| State | What happens |
+| --- | --- |
+| Hibernated or suspended | Applies immediately. If the Volume grows, it's resized while hibernated. The next wake starts on the new server type |
+| Running | Players get `say Server is restarting to change plan`, then the server hibernates and wakes again on the new plan, which takes about 2–4 minutes. The Volume is resized while detached, and the filesystem is grown on boot |
+
+While the change is in progress the panel shows **Changing plan…**. If a step
+fails, the server shows _Error_ with the job log; retry with **Wake** or
+**Redeploy**. The new plan is kept.
+
+| Billing mode | Billing change |
+| --- | --- |
+| Subscription | The Polar subscription switches to the new plan's product. Polar prorates the difference using the organization's default proration |
+| Usage | Minutes are metered at the new plan's rates from the next hourly bucket. Up to one hour may still be billed at the old rate |
+| Disabled | None |
+
+If Polar rejects the change (for example because of a payment problem), nothing
+changes and the panel shows the error.
 
 ## Managing your subscriptions
 

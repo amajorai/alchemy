@@ -46,6 +46,14 @@ export const tooManyRequests = (retryAfterSeconds: number) =>
 			retryAfterSeconds,
 		}
 	);
+/** 409 when the connected agent predates a feature (redeploy updates it). */
+export const agentOutdated = (feature: string) =>
+	new ApiHttpError(
+		409,
+		"agent_outdated",
+		"Redeploy the server to update its agent",
+		{ feature }
+	);
 export const serviceUnavailable = (message: string, code = "unavailable") =>
 	new ApiHttpError(503, code, message);
 

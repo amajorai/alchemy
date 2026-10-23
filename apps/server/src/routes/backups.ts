@@ -3,8 +3,8 @@ import { z } from "zod";
 
 import { extendRequestTimeout } from "../lib/request-timeout";
 import { readJson } from "../lib/validate";
+import { serverFor } from "../services/access";
 import { logActivity } from "../services/activity";
-import { loadOwnedServer } from "../services/ownership";
 import { requireUser } from "../services/session";
 import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
@@ -15,13 +15,12 @@ export function createBackupRoutes(deps: AppDeps) {
 	app.use("*", requireUser(deps));
 
 	app.get("/:id/backups", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		return c.json(await hub.call(server._id.toString(), "backup.list", {}));
+		const { serverId } = await serverFor(c, "backups");
+		return c.json(await hub.call(serverId, "backup.list", {}));
 	});
 
 	app.post("/:id/backups", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		const serverId = server._id.toString();
+		const { serverId } = await serverFor(c, "backups");
 		const { name } = await readJson(
 			c,
 			z.object({
@@ -49,8 +48,7 @@ export function createBackupRoutes(deps: AppDeps) {
 	});
 
 	app.post("/:id/backups/:backupId/restore", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		const serverId = server._id.toString();
+		const { serverId } = await serverFor(c, "backups");
 		const backupId = c.req.param("backupId");
 		extendRequestTimeout(c, rpcTimeoutFor("backup.restore"));
 		await hub.call(serverId, "backup.restore", { id: backupId });
@@ -65,8 +63,7 @@ export function createBackupRoutes(deps: AppDeps) {
 	});
 
 	app.delete("/:id/backups/:backupId", async (c) => {
-		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
-		const serverId = server._id.toString();
+		const { serverId } = await serverFor(c, "backups");
 		const backupId = c.req.param("backupId");
 		await hub.call(serverId, "backup.delete", { id: backupId });
 		await logActivity({

@@ -3,7 +3,9 @@ import { hostname } from "node:os";
 import type { ControlToAgentMessage } from "@alchemy/shared/protocol";
 import {
 	AGENT_CONNECT_PATH,
+	AGENT_FEATURES,
 	AGENT_PROTOCOL_VERSION,
+	PLAYERS_POLL_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 import { BackupManager } from "./backups";
 import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
@@ -12,6 +14,8 @@ import { GameManager } from "./game";
 import { createLogger, registerSecret, setLogLevel } from "./log";
 import { discoverPublicIps } from "./metadata";
 import { parseOwner } from "./owner";
+import { isWithin } from "./paths";
+import { PlayerTracker } from "./players";
 import { dispatchRpc, type RpcHandlers } from "./rpc";
 import { DockerDriver } from "./runtime/docker";
 import { ProcessDriver } from "./runtime/process";
@@ -19,7 +23,11 @@ import type { RuntimeDriver } from "./runtime/types";
 import { StatsCollector } from "./stats";
 import { Tunnel } from "./tunnel";
 import { UploadManager } from "./uploads";
-import { waitForVolume } from "./volume";
+import {
+	growVolumeFilesystem,
+	VOLUME_MOUNT_PATH,
+	waitForVolume,
+} from "./volume";
 
 const log = createLogger("agent");
 
@@ -65,9 +73,32 @@ export interface Agent {
 	readonly backups: BackupManager;
 	readonly files: FileManager;
 	readonly game: GameManager;
+	readonly players: PlayerTracker;
 	/** Stop the game gracefully, close the tunnel and release resources. */
 	shutdown: () => Promise<void>;
 	readonly tunnel: Tunnel;
+}
+
+/**
+ * After a plan change grew the Volume (F6), grow its filesystem online.
+ * Production (docker) VMs only; never fatal.
+ */
+async function growDataVolume(config: AgentConfig): Promise<void> {
+	if (
+		config.runtime !== "docker" ||
+		!isWithin(config.dataDir, VOLUME_MOUNT_PATH)
+	) {
+		return;
+	}
+	const result = await growVolumeFilesystem();
+	if (result.grown) {
+		log.info("grew the data volume filesystem", {
+			fromBytes: result.fromBytes,
+			toBytes: result.toBytes,
+		});
+	} else {
+		log.debug("data volume filesystem not grown", { reason: result.reason });
+	}
 }
 
 function createDriver(config: AgentConfig): RuntimeDriver {
@@ -86,6 +117,9 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	setLogLevel(config.logLevel);
 	registerSecret(config.token);
 	await waitForVolume([config.dataDir, config.backupDir]);
+	await growDataVolume(config).catch((error) =>
+		log.warn("volume filesystem grow failed", error)
+	);
 	await mkdir(config.dataDir, { recursive: true });
 	await mkdir(config.backupDir, { recursive: true });
 	await mkdir(config.stateDir, { mode: 0o700, recursive: true });
@@ -98,11 +132,18 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		tunnel?.sendEvent(event);
 	};
 
+	const driver = createDriver(config);
 	const game = new GameManager({
 		dataDir: config.dataDir,
-		driver: createDriver(config),
+		driver,
 		emit,
 		stateDir: config.stateDir,
+	});
+	const players = new PlayerTracker({
+		config: () => game.config,
+		emit: (snapshot) => emit({ event: "players", players: snapshot }),
+		game,
+		runtime: driver,
 	});
 	const files = new FileManager(config.dataDir, () =>
 		parseOwner(game.config?.fileOwner)
@@ -119,6 +160,15 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		emit,
 		game,
 		intervalMs: config.statsIntervalMs,
+		// Games without a query protocol (Bedrock) count players from the
+		// tracker's console polls, so idle hibernation works for them too.
+		playerCounts: () => {
+			const { latest } = players;
+			const fresh =
+				latest?.supported === true &&
+				Date.now() - latest.fetchedAt < 2 * PLAYERS_POLL_INTERVAL_MS;
+			return fresh ? { max: latest.max, online: latest.online } : null;
+		},
 	});
 
 	const ok = { ok: true } as const;
@@ -147,12 +197,13 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"fs.rename": (p) => files.rename(p.from, p.to),
 		"fs.stat": (p) => files.stat(p.path),
 		"fs.uploadAbort": (p) => uploads.abort(p.uploadId),
-		"fs.uploadBegin": (p) => uploads.begin(p.path, p.size),
+		"fs.uploadBegin": (p) => uploads.begin(p.path, p.size, p.streaming),
 		"fs.uploadChunk": (p) => uploads.chunk(p.uploadId, p.offset, p.data),
-		"fs.uploadEnd": (p) => uploads.end(p.uploadId),
+		"fs.uploadEnd": (p) => uploads.end(p.uploadId, p.size),
 		"fs.writeText": (p) => files.writeText(p.path, p.content),
 		"game.reinstall": (p) =>
 			withGrace(game.reinstall(p.wipeData), "game.reinstall"),
+		"players.list": () => players.list(),
 		"power.kill": async () => {
 			await game.kill();
 			return ok;
@@ -217,6 +268,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			const ips = await discoverPublicIps(config.metadataUrl);
 			return {
 				agentVersion: config.agentVersion,
+				features: [...AGENT_FEATURES],
 				hostname: hostname(),
 				protocolVersion: AGENT_PROTOCOL_VERSION,
 				publicIpv4: ips.ipv4,
@@ -245,6 +297,8 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	await game.init();
 	tunnel.start();
 	stats.start();
+	players.start();
+	uploads.startTempSweeper();
 	log.info("agent started", {
 		dataDir: config.dataDir,
 		runtime: config.runtime,
@@ -258,10 +312,12 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		backups,
 		files,
 		game,
+		players,
 		shutdown: () => {
 			shutdownPromise ??= (async () => {
 				log.info("shutting down");
 				stats.stop();
+				players.stop();
 				try {
 					await game.shutdown();
 				} catch (error) {

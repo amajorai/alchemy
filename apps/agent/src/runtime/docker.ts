@@ -10,6 +10,8 @@ import type {
 	LineSink,
 	ProgressSink,
 	RuntimeDriver,
+	RuntimeExecOptions,
+	RuntimeExecResult,
 	RuntimeUsage,
 } from "./types";
 import { ZERO_USAGE } from "./types";
@@ -18,6 +20,7 @@ const log = createLogger("runtime:docker");
 
 export const CONTAINER_NAME = "alchemy-game";
 const HASH_LABEL = "alchemy.config-hash";
+const DEFAULT_EXEC_TIMEOUT_MS = 10_000;
 const LAYER_LINE = /^([a-f0-9]{12,64}): (.+)$/;
 const SIZE_PATTERN = /^([\d.]+)\s*([KMGTP]?i?B)$/i;
 const SIZE_UNITS: Record<string, number> = {
@@ -412,6 +415,27 @@ export class DockerDriver implements RuntimeDriver {
 				}
 			},
 		};
+	}
+
+	async exec(
+		args: string[],
+		options: RuntimeExecOptions = {}
+	): Promise<RuntimeExecResult> {
+		if (args.length === 0) {
+			throw new AgentError("invalid_params", "Nothing to execute");
+		}
+		const info = await this.inspect();
+		if (!info?.State?.Running) {
+			throw new AgentError("not_running", "The game container is not running");
+		}
+		const result = await this.run(
+			["exec", CONTAINER_NAME, ...args],
+			options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
+		);
+		if (result.timedOut) {
+			throw new AgentError("timeout", `${args[0]} timed out in the container`);
+		}
+		return { code: result.code, stderr: result.stderr, stdout: result.stdout };
 	}
 
 	async remove(): Promise<void> {

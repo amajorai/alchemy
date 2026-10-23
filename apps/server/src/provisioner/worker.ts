@@ -15,6 +15,7 @@ import { createLogger, errorMessage } from "../lib/logger";
 import { generateAgentToken, hashToken } from "../lib/tokens";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
+import { PLAN_CHANGE_REASON } from "../services/plan-change";
 import type { ServerStore } from "../services/server-store";
 import type { TunnelHub } from "../tunnel/hub";
 import { ALCHEMY_TIMEOUT_MS } from "./drivers/alchemy";
@@ -102,6 +103,31 @@ export interface ProvisionerDeps {
 	>;
 	queue: JobQueue;
 	store: ServerStore;
+}
+
+/**
+ * v2 fields set by a successful job: the waker the Floating IP points at
+ * (F1; only a hibernate keeps one) and the end of a plan change (F6).
+ * Every successful job applies the plan in force (wake / redeploy / deploy
+ * boot `planId`'s server type; a hibernate leaves it for the next wake), so
+ * only the first hibernate of a plan change keeps `pendingPlanId`. That also
+ * clears the marker when a context-less job superseded the change.
+ */
+export function v2SuccessFields(
+	job: Pick<ProvisionJobDoc, "action" | "context">,
+	result: DriverResult
+): Record<string, unknown> {
+	const set: Record<string, unknown> = {
+		wakerServerId:
+			job.action === "hibernate" ? (result.wakerServerId ?? null) : null,
+	};
+	const { context } = job;
+	const midPlanChange =
+		context?.reason === PLAN_CHANGE_REASON && context.final !== true;
+	if (!midPlanChange) {
+		set.pendingPlanId = null;
+	}
+	return set;
 }
 
 /** Polls the Mongo job queue and runs jobs through the configured driver. */
@@ -395,6 +421,7 @@ export class ProvisionerWorker {
 		if (result.hostname !== undefined) {
 			set.hostname = result.hostname;
 		}
+		Object.assign(set, v2SuccessFields(job, result));
 		for (const [key, value] of Object.entries(result.hetzner ?? {})) {
 			set[`hetzner.${key}`] = value;
 		}
@@ -489,7 +516,12 @@ export class ProvisionerWorker {
 			willRetry,
 		});
 		await store.update(serverId, {
-			$set: { ...next, ...(willRetry ? {} : { agentTokenHashNext: null }) },
+			$set: {
+				...next,
+				// A job that failed for good ends any plan change in progress
+				// (planId already holds the target; the next VM start applies it).
+				...(willRetry ? {} : { agentTokenHashNext: null, pendingPlanId: null }),
+			},
 		});
 		if (willRetry) {
 			jobLog.line(`Retrying in ${Math.round(delayMs / 1000)}s`);
@@ -514,6 +546,7 @@ export class ProvisionerWorker {
 			});
 		} else {
 			await this.finish(job, jobLog, "failed", message);
+			await this.abortPlanChange(job, jobLog, message);
 			await logActivity({
 				message: `${action} failed: ${message.slice(0, 500)}`,
 				metadata: { jobId },
@@ -521,6 +554,49 @@ export class ProvisionerWorker {
 				type: `provision.${action}.failed`,
 			});
 		}
+	}
+
+	/**
+	 * A plan-change hibernate that failed for good must not be followed by its
+	 * queued final wake: the old VM may still run with the Volume attached,
+	 * and waking on the new server type would replace it in place.
+	 */
+	private async abortPlanChange(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		message: string
+	): Promise<void> {
+		const context = job.context as {
+			final?: unknown;
+			reason?: unknown;
+		} | null;
+		if (context?.reason !== PLAN_CHANGE_REASON || context.final === true) {
+			return;
+		}
+		const canceled = await ProvisionJob.updateMany(
+			{
+				"context.reason": PLAN_CHANGE_REASON,
+				serverId: job.serverId,
+				status: "queued",
+			},
+			{
+				$set: {
+					error: `Plan change aborted: ${job.action} failed`,
+					finishedAt: new Date(),
+					status: "canceled",
+				},
+			}
+		).exec();
+		if (canceled.modifiedCount === 0) {
+			return;
+		}
+		jobLog.line(`Canceled ${canceled.modifiedCount} queued plan-change job(s)`);
+		await jobLog.flush();
+		await this.deps.store.update(job.serverId.toString(), {
+			$set: {
+				statusMessage: `Plan change failed: ${message.slice(0, 200)}. Hibernate the server, then wake it, to apply the new plan.`,
+			},
+		});
 	}
 
 	private async finish(

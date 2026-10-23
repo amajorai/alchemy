@@ -3,20 +3,27 @@
  * (local development and tests). Run with cwd = game data directory.
  *
  * - Prints boot logs over ~2s ending with `Done (1.234s)! For help, type "help"`.
- * - stdin commands: help, list, say <msg>, op <name>, save-all, save-off,
- *   save-on, stop (graceful shutdown, exit 0); anything else -> Unknown command.
+ * - stdin commands: help, say <msg>, save-all, save-off, save-on, stop
+ *   (graceful shutdown, exit 0), plus the player commands of the flavor
+ *   (see fake-players.ts: list, kick, ban, op, whitelist, status, kickid,
+ *   banid, …) and the debug commands `join <name>` / `leave <name>`;
+ *   anything else -> Unknown command.
  * - Creates server.properties / ops.json / world/level.dat on first run;
  *   motd / max-players in server.properties follow the env on every boot.
- * - Answers the Minecraft Server List Ping on FAKE_GAME_PORT (default 25565).
+ * - Answers the Minecraft Server List Ping on FAKE_GAME_PORT (default 25565),
+ *   with the simulated players as online count and sample.
  * - Exits 0 on SIGTERM after shutdown logs.
  *
  * Env: FAKE_GAME_PORT, FAKE_GAME_MAX_PLAYERS (20), FAKE_GAME_BOOT_MS (2000),
- * FAKE_GAME_MOTD.
+ * FAKE_GAME_MOTD, FAKE_GAME_FLAVOR (java | bedrock | tf2 | cs2; inferred
+ * from the game's variables when unset).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { detectFlavor, type FakeLine, FakeRoster } from "./fake-players";
 
 const WHITESPACE = /\s+/;
 const MOTD_LINE = /^motd=.*$/m;
+const NAMESPACE_PREFIX = /^minecraft:/;
 const MAX_PLAYERS_LINE = /^max-players=.*$/m;
 
 const port = Number(
@@ -26,7 +33,12 @@ const maxPlayers = Number(process.env.FAKE_GAME_MAX_PLAYERS ?? "20");
 const bootMs = Number(process.env.FAKE_GAME_BOOT_MS ?? "2000");
 const motd = process.env.FAKE_GAME_MOTD ?? "An Alchemy Game Cloud server";
 
-const ops = new Set<string>();
+const roster = new FakeRoster({
+	dir: process.cwd(),
+	flavor: detectFlavor(process.env),
+	maxPlayers,
+	serverName: motd,
+});
 let running = false;
 let stopping = false;
 let saving = true;
@@ -40,6 +52,25 @@ function timestamp(): string {
 
 function log(message: string, level = "INFO", thread = "Server thread"): void {
 	process.stdout.write(`[${timestamp()}] [${thread}/${level}]: ${message}\n`);
+}
+
+function bedrockTimestamp(): string {
+	const d = new Date();
+	const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}:${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** Print roster output in the flavor's console dialect. */
+function print(lines: FakeLine[]): void {
+	for (const entry of lines) {
+		if (entry.plain) {
+			process.stdout.write(`${entry.text}\n`);
+		} else if (roster.flavor === "bedrock") {
+			process.stdout.write(`[${bedrockTimestamp()} INFO] ${entry.text}\n`);
+		} else {
+			log(entry.text);
+		}
+	}
 }
 
 function sleep(ms: number): Promise<void> {
@@ -71,22 +102,7 @@ function ensureFiles(): void {
 			].join("\n")
 		);
 	}
-	if (existsSync("ops.json")) {
-		try {
-			const list = JSON.parse(readFileSync("ops.json", "utf8")) as {
-				name?: string;
-			}[];
-			for (const entry of list) {
-				if (entry.name) {
-					ops.add(entry.name);
-				}
-			}
-		} catch {
-			// Corrupt ops.json; start empty.
-		}
-	} else {
-		writeFileSync("ops.json", "[]\n");
-	}
+	roster.load();
 	if (!existsSync("eula.txt")) {
 		writeFileSync("eula.txt", "eula=true\n");
 	}
@@ -98,17 +114,6 @@ function ensureFiles(): void {
 		writeFileSync("world/level.dat", Bun.gzipSync(nbt));
 		writeFileSync("world/region/r.0.0.mca", new Uint8Array(4096));
 	}
-}
-
-function writeOps(): void {
-	writeFileSync(
-		"ops.json",
-		`${JSON.stringify(
-			[...ops].map((name) => ({ bypassesPlayerLimit: false, level: 4, name })),
-			null,
-			2
-		)}\n`
-	);
 }
 
 // --- Server List Ping -------------------------------------------------------
@@ -145,7 +150,14 @@ function readVarInt(buf: Uint8Array, offset: number): [number, number] | null {
 function statusPacket(): Uint8Array {
 	const json = JSON.stringify({
 		description: { text: motd },
-		players: { max: maxPlayers, online: 0, sample: [] },
+		players: {
+			max: maxPlayers,
+			online: roster.online.length,
+			sample: roster.online.slice(0, 12).map((p) => ({
+				id: p.uuid,
+				name: p.name,
+			})),
+		},
 		version: { name: "1.21.4", protocol: 769 },
 	});
 	const str = new TextEncoder().encode(json);
@@ -261,30 +273,21 @@ function handleCommand(raw: string): void {
 	if (!line) {
 		return;
 	}
+	const players = roster.handle(line);
+	if (players) {
+		print(players);
+		return;
+	}
 	const [command = "", ...rest] = line.split(WHITESPACE);
 	const arg = rest.join(" ");
-	switch (command.toLowerCase()) {
+	switch (command.toLowerCase().replace(NAMESPACE_PREFIX, "")) {
 		case "help":
-			log("/help, /list, /say <message>, /op <player>, /save-all, /stop");
-			return;
-		case "list":
-			log(`There are 0 of a max of ${maxPlayers} players online: `);
+			log(
+				"/help, /list, /say <message>, /op <player>, /kick, /ban, /pardon, /whitelist, /save-all, /stop, join <name>, leave <name>"
+			);
 			return;
 		case "say":
 			log(`[Server] ${arg}`);
-			return;
-		case "op":
-			if (!arg) {
-				log("Usage: /op <targets>", "WARN");
-				return;
-			}
-			if (ops.has(arg)) {
-				log("Nothing changed. The player already is an operator");
-				return;
-			}
-			ops.add(arg);
-			writeOps();
-			log(`Made ${arg} a server operator`);
 			return;
 		case "save-all":
 			log("Saving the game (this may take a moment!)");

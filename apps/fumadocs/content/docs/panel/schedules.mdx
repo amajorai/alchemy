@@ -1,0 +1,114 @@
+---
+title: Schedules
+description: Run restarts, backups, commands, hibernation and wake-ups automatically on a cron schedule.
+icon: CalendarClock
+---
+
+The **Schedules** tab runs tasks on your server at fixed times: a nightly restart
+with a warning, a backup before every restart, or hibernating overnight and waking
+up before the evening. Schedules run on the control plane, so they work while the
+server is hibernated too.
+
+You need the **Schedules** permission to see this tab (owners always have it; see
+[Team members](/docs/panel/members)).
+
+## Creating a schedule
+
+Click **New schedule** and fill in:
+
+| Field | Description |
+| --- | --- |
+| Name | Shown in the list and the Activity log |
+| Schedule | A preset ("Every day at 04:00", "Every hour", "Every Monday …") or a 5-field cron expression |
+| Time zone | Any IANA zone, e.g. `Europe/Berlin`. Defaults to your browser's zone |
+| Only when no players are online | Skips the whole run when someone is playing |
+| Steps | One to 20 steps, run top to bottom. Reorder them with the up and down buttons |
+
+The list shows each schedule's next run (in its own time zone), the result of the
+last run and its log. Use the switch to pause a schedule, or **Run now** to run it
+immediately.
+
+### Cron expressions
+
+Five fields separated by spaces: `minute hour day-of-month month day-of-week`.
+
+| Expression | Runs |
+| --- | --- |
+| `0 4 * * *` | Every day at 04:00 |
+| `0 * * * *` | At the start of every hour |
+| `30 18 * * 1-5` | Weekdays at 18:30 |
+| `0 6 * * sat,sun` | Weekends at 06:00 |
+| `0 */6 * * *` | Every 6 hours |
+
+Fields accept numbers, `*`, ranges (`1-5`), steps (`*/15`), lists (`1,15`) and
+three-letter month and day names. Two runs of one schedule must be at least **5
+minutes** apart. Daylight-saving changes follow the time zone, so `0 2 * * *` in
+`Europe/Berlin` still runs once a day across the March and October switches.
+
+## Steps
+
+| Step | What it does |
+| --- | --- |
+| Power | `start`, `stop` or `restart` the game. Starting a hibernated server wakes it and waits up to 10 minutes for it to come online |
+| Command | Sends a console command, e.g. `say Restarting in 5 minutes`. Fails if the game isn't running |
+| Backup | Creates a backup and waits for it to finish (up to 30 minutes). Name tokens: `{date}` (YYYY-MM-DD), `{time}` (HH-mm), both in the schedule's time zone, plus `{schedule}` and `{server}`. Default: `Scheduled {date} {time}` |
+| Hibernate | Hibernates the server and waits for it to finish |
+| Wake | Wakes the server and waits for it to finish |
+| Wait | Pauses for 1 to 3600 seconds |
+
+The first step that fails stops the run, and the remaining steps are skipped. Each
+step adds a line such as `[2/4] backup: Scheduled 2026-10-23 04-00` to the run log.
+
+## Examples
+
+<Tabs items={["Nightly restart", "Backup, then restart", "Sleep at night"]}>
+<Tab value="Nightly restart">
+
+**Schedule:** `0 4 * * *`, **only when no players are online** off.
+
+1. Command: `say Server restarts in 5 minutes`
+2. Wait: `240` seconds
+3. Command: `say Server restarts in 1 minute`
+4. Wait: `60` seconds
+5. Power: `restart`
+
+</Tab>
+<Tab value="Backup, then restart">
+
+**Schedule:** `0 5 * * *`, **only when no players are online** on, so nobody is
+kicked mid-game.
+
+1. Backup: `Nightly {date}`
+2. Power: `restart`
+
+</Tab>
+<Tab value="Sleep at night">
+
+Two schedules:
+
+- **Sleep**, `0 1 * * *`, only when no players are online: step **Hibernate**.
+- **Wake up**, `0 16 * * *`: step **Wake**.
+
+With [wake-on-connect](/docs/hibernation#wake-on-connect) on, a player can still
+wake the server at night just by joining.
+
+</Tab>
+</Tabs>
+
+## How runs work
+
+- A schedule's next run is computed on the control plane. Each run is claimed with
+  an atomic database update, so it runs exactly once even if the API restarts or
+  several API instances run.
+- Runs missed while the control plane was down are not replayed. Only the next
+  future time runs.
+- "Only when no players are online" checks the live player list (or the player
+  count from the stats). A hibernated server counts as empty. When players are
+  online the run is marked **skipped** with the number of players.
+- Every run is recorded in the Activity log as `schedule.run`, with its status and
+  whether it was triggered by the schedule or by **Run now**.
+- A schedule can't be deleted while it is running. Deleting the server deletes its
+  schedules.
+- Each server can have up to 20 schedules.
+
+See the [Schedules API](/docs/api/schedules) to manage them from scripts.

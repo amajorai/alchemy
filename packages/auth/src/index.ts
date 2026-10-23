@@ -32,6 +32,12 @@ export interface AuthConfig {
 /** Polar webhook handlers the API server injects (all optional). */
 export type PolarWebhookHandlers = Omit<WebhooksOptions, "secret">;
 
+/** Verification mail to deliver (the link verifies the address and signs in). */
+export interface VerificationEmail {
+	url: string;
+	user: { email: string; name: string };
+}
+
 export interface CreateAuthOptions {
 	/** Extra trusted origins (desktop apps, browser extension, additional web origins). */
 	desktopOrigins?: readonly string[];
@@ -40,6 +46,12 @@ export interface CreateAuthOptions {
 	 * clients attach arbitrary metadata to checkouts); kept for compatibility.
 	 */
 	polarProducts?: Record<string, string>;
+	/**
+	 * Delivers email verification links. When set, sign-up sends one and
+	 * email/password sign-in requires a verified address; when unset, email
+	 * verification is off (invites still require a verified address).
+	 */
+	sendVerificationEmail?: (email: VerificationEmail) => Promise<void>;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
 }
@@ -85,6 +97,7 @@ export function createAuth(
 	const options: CreateAuthOptions = Array.isArray(optionsOrOrigins)
 		? { desktopOrigins: optionsOrOrigins as readonly string[] }
 		: (optionsOrOrigins as CreateAuthOptions);
+	const { sendVerificationEmail } = options;
 	const config = {
 		advanced: {
 			defaultCookieAttributes: {
@@ -95,7 +108,30 @@ export function createAuth(
 		},
 		baseURL: env.BETTER_AUTH_URL,
 		database: mongodbAdapter(database),
-		emailAndPassword: { enabled: true },
+		emailAndPassword: {
+			enabled: true,
+			requireEmailVerification: Boolean(sendVerificationEmail),
+		},
+		...(sendVerificationEmail
+			? {
+					emailVerification: {
+						autoSignInAfterVerification: true,
+						sendOnSignUp: true,
+						sendVerificationEmail: async ({
+							url,
+							user,
+						}: {
+							url: string;
+							user: { email: string; name: string };
+						}) => {
+							await sendVerificationEmail({
+								url,
+								user: { email: user.email, name: user.name },
+							});
+						},
+					},
+				}
+			: {}),
 		plugins: [...polarPlugins(env, options), expo(), bearer()],
 		secret: env.BETTER_AUTH_SECRET,
 		trustedOrigins: [

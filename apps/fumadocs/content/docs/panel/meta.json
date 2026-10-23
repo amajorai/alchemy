@@ -5,7 +5,11 @@
     "console",
     "files",
     "backups",
+    "schedules",
+    "players",
+    "mods",
     "startup-variables",
+    "members",
     "ai-assistant"
   ]
 }

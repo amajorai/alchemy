@@ -133,6 +133,11 @@ function freePort(): number {
 	return port;
 }
 
+const consoleHas = (m: AgentToControlMessage, text: string) =>
+	m.type === "event" &&
+	m.payload.event === "console" &&
+	m.payload.lines.some((l) => l.includes(text));
+
 const isState = (state: string) => (m: AgentToControlMessage) =>
 	m.type === "event" &&
 	m.payload.event === "state" &&
@@ -248,6 +253,11 @@ describe("agent integration (process runtime + fake game)", () => {
 			state: "stopped",
 			type: "hello",
 		});
+		expect(hello.type === "hello" && hello.features).toEqual([
+			"players",
+			"extract-guard",
+			"streaming-upload",
+		]);
 		expect(cp.authHeaders[0]).toEqual({
 			auth: `Bearer ${TOKEN}`,
 			id: SERVER_ID,
@@ -284,6 +294,44 @@ describe("agent integration (process runtime + fake game)", () => {
 				m.payload.lines.some((l) =>
 					l.includes("There are 0 of a max of 20 players online")
 				)
+		);
+
+		// Players: simulated joins, the players.list RPC (console path of the
+		// process runtime) and the `players` event on change.
+		await cp.rpc("console.command", { command: "join Steve" });
+		await cp.rpc("console.command", { command: "join Alex" });
+		await cp.waitFor((m) => consoleHas(m, "Alex joined the game"));
+		const players = await cp.rpc("players.list", {});
+		expect(players.ok).toBe(true);
+		expect(players.result).toMatchObject({
+			max: 20,
+			online: 2,
+			players: [{ name: "Steve" }, { name: "Alex" }],
+			source: "console",
+			supported: true,
+		});
+		await cp.waitFor(
+			(m) =>
+				m.type === "event" &&
+				m.payload.event === "players" &&
+				m.payload.players.online === 2
+		);
+		// The agent's own query is not echoed to the panel console.
+		expect(cp.consoleText()).not.toContain("Steve (");
+		await cp.rpc("console.command", { command: "kick Alex bye" });
+		await cp.waitFor((m) => consoleHas(m, "Kicked Alex: bye"));
+		await Bun.sleep(5100); // past the snapshot cache
+		const afterKick = await cp.rpc("players.list", {});
+		expect(
+			(afterKick.result as { players: { name: string }[] }).players.map(
+				(p) => p.name
+			)
+		).toEqual(["Steve"]);
+		await cp.waitFor(
+			(m) =>
+				m.type === "event" &&
+				m.payload.event === "players" &&
+				m.payload.players.online === 1
 		);
 
 		const files = await cp.rpc("fs.list", { path: "" });
@@ -378,6 +426,27 @@ describe("agent integration (process runtime + fake game)", () => {
 		expect((await cp.rpc("fs.uploadEnd", { uploadId })).ok).toBe(true);
 		expect(await Bun.file(join(dataDir, "plugins/hello.txt")).text()).toBe(
 			"hello"
+		);
+
+		// Streaming upload (size unknown up front, final size on end).
+		const streamBegin = await cp.rpc("fs.uploadBegin", {
+			path: "plugins/stream.txt",
+			size: 1024,
+			streaming: true,
+		});
+		const streamId = (streamBegin.result as { uploadId: string }).uploadId;
+		await cp.rpc("fs.uploadChunk", {
+			data: Buffer.from("streamed").toString("base64"),
+			offset: 0,
+			uploadId: streamId,
+		});
+		const noSize = await cp.rpc("fs.uploadEnd", { uploadId: streamId });
+		expect(noSize.error?.code).toBe("invalid_params");
+		expect(
+			(await cp.rpc("fs.uploadEnd", { size: 8, uploadId: streamId })).ok
+		).toBe(true);
+		expect(await Bun.file(join(dataDir, "plugins/stream.txt")).text()).toBe(
+			"streamed"
 		);
 
 		// Backup while running (save-off / save-all / save-on dance).

@@ -1,0 +1,78 @@
+---
+title: Team members & permissions
+description: Invite friends or staff to a server by email and choose exactly what each of them can do.
+icon: UserPlus
+---
+
+A server has one **owner**: the account that created and pays for it. The owner
+can invite **members** by email and give each of them a set of permissions.
+Members see the server on their own dashboard with a **Shared** badge, in the web
+panel, the mobile app and the browser extension.
+
+## Inviting someone
+
+1. Open **Settings → Members** (only the owner sees this card).
+2. Enter their email and pick permissions, or start from a preset:
+   - **Viewer:** view console, view files.
+   - **Operator:** Viewer plus run commands, power and players.
+   - **Admin:** every permission that can be granted.
+3. Click **Invite**. The panel shows the invite link with a copy button. If the
+   operator has configured email, the link is also emailed.
+
+The link opens `/invite/<token>`. The invitee signs in (or signs up) **with the
+invited email address**, sees the server name, who invited them and the
+permissions, and clicks **Accept**.
+
+- Invites expire after **7 days**. Pending invites can be revoked from the Members
+  card, and sending a new invite to the same email replaces the old one.
+- A server can have up to **20** members and pending invites combined.
+- Only a hash of the token is stored, so a lost link can't be recovered. Send a
+  new invite instead.
+
+## Permissions
+
+| Permission | Allows |
+| --- | --- |
+| View console | See the live console and its scrollback |
+| Run commands | Send console commands (includes View console) |
+| Power | Start, stop, restart, kill, hibernate, wake, reinstall and redeploy |
+| View files | Browse and download files |
+| Edit files | Edit, upload, rename, copy, delete, compress, extract and pull files (includes View files) |
+| Backups | Create, restore and delete backups |
+| Settings | Rename, startup variables, auto-hibernate and auto-wake |
+| Schedules | Create, edit, delete and run [scheduled tasks](/docs/panel/schedules) |
+| Players | See [players](/docs/panel/players) and kick, ban, op and whitelist them (includes View console) |
+| Mods | Install and remove [mods and plugins](/docs/panel/mods), edit Workshop and modpack variables (includes View files) |
+| Billing | Change plan, complete payment. **Owner only** |
+| Delete | Delete the server. **Owner only** |
+
+Every member can always see the server's overview, status, stats, provisioning jobs
+and Activity log, and can use the [AI assistant](/docs/panel/ai-assistant). The
+assistant only gets the tools the member's permissions allow, so it can't do
+anything on their behalf that they couldn't do themselves.
+
+The panel hides tabs and buttons a member can't use, and the API enforces the same
+permissions on every request and every WebSocket frame.
+
+## Managing members
+
+On **Settings → Members** the owner can change a member's permissions with the
+checkboxes (permissions implied by another one are checked and locked) or remove
+them. Changes apply immediately: an open panel updates its tabs, and a removed
+member is sent back to their dashboard with "Your access was removed".
+
+Members can leave a server themselves with **Leave server** on the Settings tab.
+
+## Activity
+
+The Activity log shows **who** did each action, so you can tell members apart.
+Invitations, acceptances, permission changes, removals and members leaving are
+logged too (`members.invited`, `members.accepted`, `members.updated`,
+`members.removed`, `members.left`).
+
+## Billing
+
+Members never pay for a server and can't see its billing details. The server keeps
+counting toward the owner's server limit only.
+
+See the [Members API](/docs/api/members) for the endpoints.

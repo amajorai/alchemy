@@ -1,4 +1,9 @@
 import { dirname, join } from "node:path";
+import {
+	type ArchiveLimits,
+	assertArchiveFits,
+	extractLimits,
+} from "./archive-scan";
 import { AgentError } from "./errors";
 import { createLogger } from "./log";
 import { type OwnerScope, spawnIdentity } from "./owned";
@@ -129,6 +134,8 @@ async function listMembers(
 export interface ExtractOptions {
 	archive: string;
 	destination: string;
+	/** Override the size/entry limits (tests); defaults to {@link extractLimits}. */
+	limits?: ArchiveLimits;
 	/** Real path of the data root; the staging dir is created directly inside it. */
 	root: string;
 }
@@ -149,6 +156,13 @@ export async function extractArchive(
 			"Unsupported archive type (use .zip, .tar, .tar.gz or .tgz)"
 		);
 	}
+	// Zip-bomb guard: refuse archives that expand past the limits or the
+	// free space at the destination before writing anything.
+	await assertArchiveFits(
+		options.archive,
+		kind,
+		options.limits ?? (await extractLimits(options.destination))
+	);
 	const members = await listMembers(options.archive, kind);
 	const unsafe = members.find(isUnsafeMemberName);
 	if (unsafe !== undefined) {

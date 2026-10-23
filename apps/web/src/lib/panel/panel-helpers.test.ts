@@ -11,6 +11,11 @@ import {
 	splitHostPort,
 } from "./game-helpers";
 import {
+	discardPrompt,
+	isPlainLeftClick,
+	NavigationGuardRegistry,
+} from "./navigation-guard";
+import {
 	basename,
 	dirname,
 	extension,
@@ -243,5 +248,52 @@ describe("displayDiskTotal", () => {
 	});
 	test("caps host-sized totals at the plan volume", () => {
 		expect(displayDiskTotal(252 * gib, 40)).toBe(40 * gib);
+	});
+});
+
+describe("navigation guard registry", () => {
+	test("blocks only while a registered guard is dirty", () => {
+		const registry = new NavigationGuardRegistry();
+		let dirty = false;
+		const unregister = registry.register("editor", {
+			isDirty: () => dirty,
+			label: "server.properties",
+		});
+		expect(registry.blocking()).toBeNull();
+		dirty = true;
+		expect(registry.blocking()?.label).toBe("server.properties");
+		expect(discardPrompt(registry.dirtyLabels())).toBe(
+			"Discard unsaved changes to server.properties?"
+		);
+		unregister();
+		expect(registry.blocking()).toBeNull();
+		expect(registry.size).toBe(0);
+	});
+	test("a stale unregister does not remove a newer guard with the same id", () => {
+		const registry = new NavigationGuardRegistry();
+		const first = registry.register("editor", {
+			isDirty: () => true,
+			label: "a",
+		});
+		registry.register("editor", { isDirty: () => true, label: "b" });
+		first();
+		expect(registry.blocking()?.label).toBe("b");
+		registry.register("other", { isDirty: () => true, label: "c" });
+		expect(discardPrompt(registry.dirtyLabels())).toBe(
+			"Discard unsaved changes to 2 files?"
+		);
+	});
+	test("modified clicks bypass the guard", () => {
+		const click = {
+			altKey: false,
+			button: 0,
+			ctrlKey: false,
+			defaultPrevented: false,
+			metaKey: false,
+			shiftKey: false,
+		};
+		expect(isPlainLeftClick(click)).toBe(true);
+		expect(isPlainLeftClick({ ...click, metaKey: true })).toBe(false);
+		expect(isPlainLeftClick({ ...click, button: 1 })).toBe(false);
 	});
 });

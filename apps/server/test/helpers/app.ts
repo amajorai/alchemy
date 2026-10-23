@@ -1,0 +1,217 @@
+import type { Auth } from "@alchemy/auth";
+import type { PolarClient } from "@alchemy/auth/lib/payments";
+import {
+	GameServer,
+	type GameServerDoc,
+} from "@alchemy/db/models/game-server.model";
+import mongoose from "mongoose";
+
+import { createApp } from "../../src/app";
+import { BillingService } from "../../src/billing/service";
+import type { AppConfig, BillingMode } from "../../src/config";
+import { UploadSlots } from "../../src/lib/upload-slots";
+import { JobQueue } from "../../src/provisioner/queue";
+import { ServerBus } from "../../src/realtime/bus";
+import { Scheduler } from "../../src/scheduler/scheduler";
+import { createLimits } from "../../src/services";
+import { ModrinthClient } from "../../src/services/modrinth";
+import { ServerStore } from "../../src/services/server-store";
+import { createAgentHooks } from "../../src/tunnel/agent-hooks";
+import { TunnelHub } from "../../src/tunnel/hub";
+import type { AppDeps } from "../../src/types";
+
+export const TEST_USER_HEADER = "x-test-user";
+
+export interface TestUser {
+	email: string;
+	emailVerified: boolean;
+	id: string;
+	name: string;
+}
+
+export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+	return {
+		aiModel: "test",
+		betterAuthSecret: "s".repeat(32),
+		betterAuthUrl: "https://api.test",
+		billingMode: "disabled",
+		corsOrigins: ["https://app.test"],
+		databaseUrl: "mongodb://unused",
+		dnsZone: null,
+		emailFrom: null,
+		googleApiKey: null,
+		hcloudToken: null,
+		maxServersPerUser: 5,
+		// "production" keeps the evlog fs drain off in tests.
+		nodeEnv: "production",
+		polarAccessToken: null,
+		polarProducts: {},
+		polarServer: "sandbox",
+		polarSuccessUrl: "https://app.test/success",
+		polarWebhookSecret: null,
+		port: 0,
+		provisionerDriver: "local",
+		publicApiUrl: "https://api.test",
+		publicWebUrl: "https://app.test",
+		repoRoot: "/tmp",
+		resendApiKey: null,
+		sshKeys: null,
+		wakerServerIds: {},
+		wakerToken: null,
+		...overrides,
+	};
+}
+
+/** Insert a Better Auth user row; returns the session user. */
+export async function createUser(
+	name: string,
+	fields: Partial<TestUser> = {}
+): Promise<TestUser> {
+	const _id = new mongoose.Types.ObjectId();
+	const user: TestUser = {
+		email: `${name}@example.test`,
+		emailVerified: true,
+		id: _id.toString(),
+		name,
+		...fields,
+	};
+	await mongoose.connection.collection("user").insertOne({
+		_id,
+		createdAt: new Date(),
+		email: user.email,
+		emailVerified: user.emailVerified,
+		name: user.name,
+		updatedAt: new Date(),
+	});
+	return user;
+}
+
+export interface TestAppOptions {
+	billingMode?: BillingMode;
+	config?: Partial<AppConfig>;
+	fetch?: typeof fetch;
+	/** Replace the tunnel hub (e.g. a scripted fake agent). */
+	hub?: TunnelHub;
+	polar?: PolarClient | null;
+	products?: Record<string, string>;
+}
+
+/** The real Hono app with a fake Better Auth (session from `x-test-user`). */
+export function createTestApp(options: TestAppOptions = {}) {
+	const users = new Map<string, TestUser>();
+	const auth = {
+		api: {
+			getSession: ({ headers }: { headers: Headers }) => {
+				const id = headers.get(TEST_USER_HEADER);
+				const user = id ? users.get(id) : undefined;
+				return Promise.resolve(
+					user
+						? {
+								session: { id: `s-${user.id}`, userId: user.id },
+								user: {
+									...user,
+									createdAt: new Date(),
+									image: null,
+									updatedAt: new Date(),
+								},
+							}
+						: null
+				);
+			},
+		},
+		handler: () => new Response("auth", { status: 404 }),
+		options: { emailAndPassword: { enabled: true } },
+	} as unknown as Auth;
+	const config = testConfig({
+		billingMode: options.billingMode ?? "disabled",
+		...options.config,
+	});
+	const bus = new ServerBus();
+	const store = new ServerStore(bus, { dnsZone: null });
+	const queue = new JobQueue();
+	let realHub: TunnelHub | null = null;
+	realHub =
+		options.hub ??
+		new TunnelHub(
+			createAgentHooks({
+				bus,
+				getHub: () => realHub as TunnelHub,
+				queue,
+				store,
+			})
+		);
+	const hub = realHub;
+	const billing = new BillingService({
+		mode: config.billingMode,
+		polar: options.polar ?? null,
+		products: options.products ?? {},
+		queue,
+		store,
+		successUrl: config.polarSuccessUrl,
+	});
+	const deps: AppDeps = {
+		auth,
+		billing,
+		bus,
+		config,
+		email: null,
+		hub,
+		limits: createLimits(),
+		modrinth: new ModrinthClient({ fetch: options.fetch }),
+		queue,
+		scheduler: new Scheduler({ billing, bus, hub, queue, store }),
+		store,
+		uploads: new UploadSlots(3),
+	};
+	const app = createApp(deps);
+
+	const request = (
+		user: TestUser | null,
+		method: string,
+		path: string,
+		body?: unknown,
+		headers: Record<string, string> = {}
+	) => {
+		if (user) {
+			users.set(user.id, user);
+		}
+		const init: RequestInit = {
+			headers: {
+				...(user ? { [TEST_USER_HEADER]: user.id } : {}),
+				...(body === undefined ? {} : { "content-type": "application/json" }),
+				...headers,
+			},
+			method,
+		};
+		if (body !== undefined) {
+			init.body = typeof body === "string" ? body : JSON.stringify(body);
+		}
+		return app.request(path, init);
+	};
+
+	return {
+		app,
+		deps,
+		/** Register a user with the fake session store. */
+		login: (user: TestUser) => users.set(user.id, user),
+		request,
+	};
+}
+
+export function createGameServer(
+	userId: string,
+	fields: Record<string, unknown> = {}
+): Promise<GameServerDoc> {
+	return GameServer.create({
+		autoWake: { enabled: true },
+		desiredState: "running",
+		gameId: "minecraft-java",
+		location: "fsn1",
+		name: "Test server",
+		planId: "ember",
+		slug: `mc-${Math.random().toString(36).slice(2, 10)}`,
+		status: "active",
+		userId,
+		...fields,
+	});
+}

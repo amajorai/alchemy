@@ -1,6 +1,6 @@
 ---
 title: Serverless hibernation
-description: How scale-to-zero works, why your address never changes, auto-hibernate settings and what it means for your bill.
+description: How scale-to-zero works, why your address never changes, auto-hibernate, wake-on-connect and what it means for your bill.
 icon: Moon
 ---
 
@@ -18,8 +18,9 @@ comes back when someone needs it.
 </Step>
 <Step>
 **Infrastructure scales down.** The provisioner redeploys the server's Alchemy stack
-with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit, unassigns the
-Floating IP and **deletes the VM**.
+with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit, moves the
+Floating IP to the location's **waker** (or unassigns it when wake-on-connect is
+off) and **deletes the VM**.
 </Step>
 <Step>
 **State is kept.** The Hetzner **Volume** (your data and backups), the **Floating
@@ -33,7 +34,7 @@ IP**, the **Firewall** and the **DNS record** all stay. The status becomes
 | VM (Hetzner Server) | ✅ | — deleted |
 | Agent (systemd Service) | ✅ | — deleted |
 | Volume (data + backups) | ✅ attached | ✅ detached, kept |
-| Floating IPv4 (connect address) | ✅ assigned | ✅ unassigned, kept |
+| Floating IPv4 (connect address) | ✅ assigned to the VM | ✅ kept; routed to the waker with auto-wake, otherwise unassigned |
 | DNS record `<slug>.<zone>` | ✅ | ✅ unchanged |
 | Firewall | ✅ | ✅ |
 
@@ -51,6 +52,58 @@ Click **Wake** in the panel, the mobile app or the browser extension, or call
 Waking typically takes **about a minute**, plus the game's own start time. The game
 image is pre-pulled during boot. The game files are already on the Volume, so
 nothing is downloaded again except updates.
+
+## Wake-on-connect
+
+With **Settings → Auto-hibernate → Auto-wake on connect** turned on, a hibernated
+server wakes up by itself when a player tries to join. It's what makes
+hibernation feel serverless: players never need the panel.
+
+While the server sleeps, its Floating IP is routed to a small shared **waker** VM in
+the same location. The waker answers on every game port as if it were your server:
+
+| Game | What players see while it sleeps | What wakes the server |
+| --- | --- | --- |
+| Minecraft Java | Server list: MOTD **💤 Sleeping — join to wake**, version **Waking…**, 0 / max players | Clicking **Join**. The client is disconnected with "Server is waking up, retry in ~60s" |
+| Minecraft Bedrock | Server list: **Sleeping - join to wake** | Clicking the server. The client shows "Unable to connect"; retry after a minute |
+| TF2 | Server browser: **[Sleeping] &lt;name&gt;** on map `sleeping` | `connect <address>`. The client is rejected with "Server is waking up, retry in ~60s" |
+| CS2 | Server browser: **[Sleeping] &lt;name&gt;** | `connect <address>`. The connection times out; retry after a minute |
+
+Server-list pings, A2S queries and master-server crawlers **never** wake a server.
+Only a real join attempt does.
+
+<Steps>
+<Step>
+**Join attempt.** The waker reports it to the control plane (at most once every 30
+seconds per server).
+</Step>
+<Step>
+**Checks.** The control plane only wakes the server if it is hibernated, auto-wake
+is on, it isn't suspended and its billing is in good standing. Repeated attempts
+while a wake is running are ignored, and at most 6 wake requests per minute are
+accepted per server.
+</Step>
+<Step>
+**Wake.** A normal wake job runs. The Floating IP moves back to the new VM in the
+same step, so the address never changes. The Activity log records "Woken by
+&lt;player&gt; connecting".
+</Step>
+</Steps>
+
+Waking takes about a minute plus the game's start time, so players usually join on
+their second try.
+
+<Callout type="info" title="When auto-wake isn't available">
+  The switch only appears when the operator runs a waker in your server's location
+  (see [Wakers](/docs/self-hosting/wakers)). Turning it on or off while the server
+  is hibernated re-applies the hibernated infrastructure, which moves the IP to or
+  from the waker within a few seconds. A server that is suspended or has auto-wake
+  off still shows as sleeping but is never woken; Minecraft Java players are told
+  to ask the owner to start it.
+</Callout>
+
+Scheduled tasks can also wake and hibernate a server at fixed times; see
+[Schedules](/docs/panel/schedules).
 
 ## A stable address
 
@@ -79,7 +132,10 @@ Under **Settings → Auto-hibernate**, turn it on and pick an idle time between
   and records "Auto-hibernating after N idle minutes" in the Activity log.
 - It only triggers while the server is **Online** and the game is **Running**. A
   stopped or crashed game doesn't count as idle.
-- **Bedrock** doesn't report players, so Bedrock servers never auto-hibernate.
+- **Bedrock** doesn't report players to the status query, so Bedrock servers never
+  auto-hibernate.
+- Combine it with **auto-wake** for a fully serverless server: it sleeps when
+  empty and wakes when someone joins.
 
 ## Suspension
 

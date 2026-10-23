@@ -8,8 +8,12 @@ import {
 	type ServerSocketMessage,
 	ServerSocketMessageSchema,
 } from "@alchemy/shared/api";
+import type { ServerAccess } from "@alchemy/shared/permissions";
+import type { PlayersSnapshot } from "@alchemy/shared/players";
 import type { Backup, PowerState, Stats } from "@alchemy/shared/protocol";
+import type { SchedulesResponse } from "@alchemy/shared/schedules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import {
 	createContext,
 	useCallback,
@@ -23,13 +27,17 @@ import { toast } from "sonner";
 
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
+import { routes } from "@/lib/routes";
 
 import { panelKeys } from "./queries";
+import { mergeSchedule } from "./schedule-steps";
 import { appendStats, type StatsPoint } from "./stats-history";
 
 /** Lines of console scrollback kept in the browser. */
 export const CONSOLE_BUFFER_LINES = 5000;
 const PING_INTERVAL_MS = 25_000;
+/** Close code the API uses after removing the caller's membership (F5). */
+const ACCESS_REVOKED_CLOSE_CODE = 4403;
 const BACKOFF_BASE_MS = 1000;
 const BACKOFF_MAX_MS = 15_000;
 
@@ -181,6 +189,27 @@ function applyBackupFrame(
 	return found;
 }
 
+function applyAccessFrame(
+	queryClient: QueryClient,
+	id: string,
+	access: ServerAccess
+) {
+	queryClient.setQueryData<GameServerDto>(queryKeys.server(id), (prev) =>
+		prev ? { ...prev, access } : prev
+	);
+	queryClient.setQueryData<{ servers: GameServerDto[] }>(
+		queryKeys.servers,
+		(prev) =>
+			prev
+				? {
+						servers: prev.servers.map((s) =>
+							s.id === id ? { ...s, access } : s
+						),
+					}
+				: prev
+	);
+}
+
 /**
  * Owns the single WebSocket for a server panel. Use once (in the layout) and
  * share the result through `ServerSocketContext`.
@@ -190,7 +219,10 @@ export function useServerSocketConnection(
 	enabled: boolean
 ): ServerSocketValue {
 	const queryClient = useQueryClient();
+	const router = useRouter();
 	const [status, setStatus] = useState<SocketStatus>("connecting");
+	/** Set once the membership was removed; stops reconnecting. */
+	const revokedRef = useRef<boolean>(false);
 	const [server, setServer] = useState<GameServerDto | null>(null);
 	const [powerState, setPowerState] = useState<PowerState | null>(null);
 	const [stats, setStats] = useState<Stats | null>(null);
@@ -283,6 +315,24 @@ export function useServerSocketConnection(
 		[id, queryClient]
 	);
 
+	const applyAccess = useCallback(
+		(access: ServerAccess | null) => {
+			if (access) {
+				applyAccessFrame(queryClient, id, access);
+				return;
+			}
+			revokedRef.current = true;
+			toast.error("Your access was removed");
+			queryClient.removeQueries({ queryKey: queryKeys.server(id) });
+			queryClient.invalidateQueries({
+				exact: true,
+				queryKey: queryKeys.servers,
+			});
+			router.replace(routes.dashboard);
+		},
+		[id, queryClient, router]
+	);
+
 	const handleFrame = useCallback(
 		(frame: ServerSocketMessage) => {
 			switch (frame.type) {
@@ -328,12 +378,28 @@ export function useServerSocketConnection(
 				case "error":
 					toast.error(frame.message);
 					return;
+				case "players":
+					queryClient.setQueryData<PlayersSnapshot>(
+						panelKeys.players(id),
+						frame.players
+					);
+					return;
+				case "schedule":
+					queryClient.setQueryData<SchedulesResponse>(
+						panelKeys.schedules(id),
+						(prev) => mergeSchedule(prev, frame.schedule)
+					);
+					return;
+				case "access":
+					applyAccess(frame.access);
+					return;
 				default:
 					return;
 			}
 		},
 		[
 			appendConsole,
+			applyAccess,
 			applyBackup,
 			applyJob,
 			applyPower,
@@ -357,7 +423,7 @@ export function useServerSocketConnection(
 		let pingTimer: ReturnType<typeof setInterval> | undefined;
 
 		const scheduleReconnect = () => {
-			if (disposed) {
+			if (disposed || revokedRef.current) {
 				return;
 			}
 			const delay = backoffDelay(attempt);
@@ -402,7 +468,7 @@ export function useServerSocketConnection(
 					handleFrame(frame);
 				}
 			};
-			ws.onclose = () => {
+			ws.onclose = (event) => {
 				clearInterval(pingTimer);
 				if (socketRef.current === ws) {
 					socketRef.current = null;
@@ -411,6 +477,13 @@ export function useServerSocketConnection(
 					return;
 				}
 				setStatus("closed");
+				if (revokedRef.current) {
+					return;
+				}
+				if (event.code === ACCESS_REVOKED_CLOSE_CODE) {
+					handleFrame({ access: null, type: "access" });
+					return;
+				}
 				// The upgrade may have been rejected (401/404); refresh the server
 				// query so the shell can stop reconnecting on auth/not-found errors.
 				queryClient.invalidateQueries({

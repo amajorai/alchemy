@@ -1,0 +1,90 @@
+---
+title: Schedules
+description: Create, update, delete and run scheduled tasks for a server.
+icon: CalendarClock
+---
+
+Every route needs the `schedules` permission. Types come from
+`@alchemy/shared/schedules`. See [Schedules](/docs/panel/schedules) for the
+concepts.
+
+## Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/schedules` | | `{ schedules: ScheduleDto[] }` |
+| POST | `/api/servers/:id/schedules` | `CreateScheduleInput` | `ScheduleDto` |
+| PATCH | `/api/servers/:id/schedules/:scheduleId` | `UpdateScheduleInput` | `ScheduleDto` |
+| DELETE | `/api/servers/:id/schedules/:scheduleId` | | `{ ok: true }` |
+| POST | `/api/servers/:id/schedules/:scheduleId/run` | | `ScheduleDto` (`lastRun.status = "running"`) |
+
+## Types
+
+```ts
+type ScheduleStep =
+  | { type: "power"; action: "start" | "stop" | "restart" }
+  | { type: "command"; command: string }        // 1..4096 chars
+  | { type: "backup"; nameTemplate: string }    // default "Scheduled {date} {time}"
+  | { type: "hibernate" }
+  | { type: "wake" }
+  | { type: "wait"; seconds: number };          // 1..3600
+
+interface ScheduleDto {
+  id: string;
+  serverId: string;
+  name: string;
+  cron: string;             // 5 fields
+  timezone: string;         // IANA, e.g. "Europe/Berlin"
+  enabled: boolean;
+  onlyWhenEmpty: boolean;
+  steps: ScheduleStep[];
+  nextRunAt: string | null; // null when disabled
+  lastRun: {
+    trigger: "schedule" | "manual";
+    status: "running" | "succeeded" | "failed" | "skipped";
+    startedAt: string;
+    finishedAt: string | null;
+    log: string;            // "[1/3] command: …" lines, up to 16 KiB
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface CreateScheduleInput {
+  name: string;             // 1..64
+  cron: string;
+  timezone?: string;        // default "UTC"
+  enabled?: boolean;        // default true
+  onlyWhenEmpty?: boolean;  // default false
+  steps: ScheduleStep[];    // 1..20
+}
+// UpdateScheduleInput: every field optional
+```
+
+## Rules
+
+- `cron` must be a 5-field expression that the server's cron engine accepts, and
+  consecutive runs must be at least 5 minutes apart. Otherwise `400 bad_request`.
+- At most 20 schedules per server.
+- `nextRunAt` is recomputed on every create and update.
+- `DELETE` answers `409 busy` while a run is in progress.
+- `/run` starts the run in the background and answers right away. Progress
+  arrives as [`schedule` WebSocket frames](/docs/api/websocket) and in the next
+  `GET`.
+
+## Example
+
+```bash
+curl -X POST https://api.example.com/api/servers/$ID/schedules \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Nightly restart",
+    "cron": "0 4 * * *",
+    "timezone": "Europe/Berlin",
+    "steps": [
+      { "type": "command", "command": "say Restarting in 1 minute" },
+      { "type": "wait", "seconds": 60 },
+      { "type": "power", "action": "restart" }
+    ]
+  }'
+```

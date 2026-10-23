@@ -10,6 +10,7 @@ import type {
 	GameHandle,
 	LineSink,
 	RuntimeDriver,
+	RuntimeExecResult,
 	RuntimeUsage,
 } from "./types";
 
@@ -86,6 +87,15 @@ export class ProcessDriver implements RuntimeDriver {
 		}
 		await rm(this.pidFile, { force: true });
 		return null;
+	}
+
+	exec(): Promise<RuntimeExecResult> {
+		return Promise.reject(
+			new AgentError(
+				"unsupported",
+				"The process runtime cannot run commands inside the game"
+			)
+		);
 	}
 
 	async install(): Promise<void> {

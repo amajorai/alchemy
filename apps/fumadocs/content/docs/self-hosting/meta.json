@@ -6,6 +6,7 @@
     "hetzner-and-alchemy",
     "game-server-stack",
     "platform-stack",
+    "wakers",
     "configuration",
     "operations"
   ]

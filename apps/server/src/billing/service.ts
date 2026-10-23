@@ -4,10 +4,10 @@ import {
 	GameServer,
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
-import { getPlan } from "@alchemy/shared/plans";
+import { getPlan, type Plan } from "@alchemy/shared/plans";
 
 import type { BillingMode } from "../config";
-import { ApiHttpError, serviceUnavailable } from "../lib/errors";
+import { ApiHttpError, conflict, serviceUnavailable } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import type { JobQueue } from "../provisioner/queue";
 import { logActivity } from "../services/activity";
@@ -134,6 +134,137 @@ export class BillingService {
 				"Could not create the checkout. Please try again."
 			);
 		}
+	}
+
+	/**
+	 * Whether billing allows the server to run right now (wake-on-connect
+	 * gate): never while suspended; subscription servers need a paid
+	 * period that has not ended.
+	 */
+	canRun(
+		server: Pick<GameServerDoc, "billing" | "status" | "suspendedAt">,
+		now = new Date()
+	): boolean {
+		if (server.suspendedAt || server.status === "suspended") {
+			return false;
+		}
+		if (server.status === "pending_payment") {
+			return false;
+		}
+		if (
+			this.mode !== "subscription" ||
+			server.billing?.mode !== "subscription"
+		) {
+			return true;
+		}
+		const periodEnd = server.billing?.currentPeriodEnd;
+		return Boolean(
+			server.billing?.subscriptionId &&
+				periodEnd &&
+				new Date(periodEnd).getTime() > now.getTime()
+		);
+	}
+
+	/**
+	 * Move the server's Polar subscription to the target plan's product
+	 * (F6; Polar's default proration). No-op outside subscription billing.
+	 * Throws 503 without a product mapping and 502 `billing_failed` when
+	 * Polar rejects the change (nothing is changed then).
+	 */
+	async changePlan(
+		server: GameServerDoc,
+		target: Plan
+	): Promise<{ updated: boolean }> {
+		if (
+			this.mode !== "subscription" ||
+			server.billing?.mode !== "subscription"
+		) {
+			return { updated: false };
+		}
+		const { polar } = this.options;
+		const productId = this.options.products[target.polarSlug];
+		if (!(polar && productId)) {
+			throw serviceUnavailable(
+				`No Polar product is configured for plan "${target.id}" (POLAR_PRODUCTS)`,
+				"billing_not_configured"
+			);
+		}
+		const { subscriptionId } = server.billing;
+		if (!subscriptionId) {
+			throw conflict(
+				"This server has no active subscription to change",
+				"invalid_state"
+			);
+		}
+		try {
+			await polar.subscriptions.update({
+				id: subscriptionId,
+				subscriptionUpdate: { productId },
+			});
+		} catch (error) {
+			log.error("subscription plan change failed", {
+				error: errorMessage(error),
+				serverId: server._id.toString(),
+				subscriptionId,
+			});
+			throw new ApiHttpError(
+				502,
+				"billing_failed",
+				"The subscription could not be changed. Nothing was changed; please try again."
+			);
+		}
+		return { updated: true };
+	}
+
+	/**
+	 * Checkout for a server still waiting for its first payment (F7c):
+	 * reuse the recorded Polar checkout while it is open, otherwise create
+	 * (and record) a new one.
+	 */
+	async reopenCheckout(
+		server: GameServerDoc,
+		user: CheckoutUser
+	): Promise<{ id: string; url: string }> {
+		const { polar } = this.options;
+		if (!(this.enabled && polar)) {
+			throw conflict("Billing is disabled", "billing_disabled");
+		}
+		const checkoutId = server.billing?.checkoutId;
+		if (checkoutId) {
+			try {
+				const existing = await polar.checkouts.get({ id: checkoutId });
+				const open =
+					existing.status === "open" &&
+					new Date(existing.expiresAt).getTime() > Date.now() + 60_000;
+				if (open) {
+					return { id: existing.id, url: existing.url };
+				}
+				if (
+					existing.status === "confirmed" ||
+					existing.status === "succeeded"
+				) {
+					throw conflict(
+						"The payment is being processed; the server starts as soon as Polar confirms it",
+						"payment_processing"
+					);
+				}
+			} catch (error) {
+				if (error instanceof ApiHttpError) {
+					throw error;
+				}
+				log.warn("checkout lookup failed; creating a new one", {
+					checkoutId,
+					error: errorMessage(error),
+					serverId: server._id.toString(),
+				});
+			}
+		}
+		const checkout = await this.createCheckout(server, user);
+		await GameServer.updateOne(
+			{ _id: server._id },
+			{ $set: { "billing.checkoutId": checkout.id } }
+		).exec();
+		return checkout;
 	}
 
 	/** Revoke the server's subscription immediately (on delete). Never throws. */
@@ -398,11 +529,15 @@ export class BillingService {
 	 * subscription/checkout the ones recorded for it. Metadata alone never binds.
 	 */
 	private verifyBinding(server: GameServerDoc, ev: PaymentEvent): boolean {
-		const expected = this.productIdForPlan(server.planId);
+		// After a plan change (F6) the subscription carries the new product;
+		// accept the plan's and the pending plan's product.
+		const expected = [server.planId, server.pendingPlanId]
+			.map((planId) => (planId ? this.productIdForPlan(planId) : null))
+			.filter((id): id is string => Boolean(id));
 		const recordedSub = server.billing?.subscriptionId ?? null;
 		const recordedCheckout = server.billing?.checkoutId ?? null;
 		let reason: string | null = null;
-		if (!expected || ev.productId !== expected) {
+		if (!(ev.productId && expected.includes(ev.productId))) {
 			reason = "product does not match the server's plan";
 		} else if (ev.externalCustomerId !== server.userId.toString()) {
 			reason = "customer is not the server owner";

@@ -7,12 +7,26 @@
  *   Hetzner.Website.Nextjs    (apps/web, unit on :3000)
  *   PlatformSupervisor        (unit: git checkout + `bun install` + API on :3001 + Caddyfile)
  *   RecordSets app/api        (only when PLATFORM_DNS_ZONE is set)
+ *   Per PLATFORM_WAKER_LOCATIONS entry (wake-on-connect, F1):
+ *     Hetzner.Firewall "WakerFirewall-<loc>" (every catalog game port, ICMP, 22 tcp)
+ *     Hetzner.Server   "Waker-<loc>"         (cx23 in the EU, cpx11 elsewhere; Bun)
+ *     WakerService     "WakerService-<loc>"  (apps/waker, systemd unit)
  *
  * All inputs come from process.env at deploy time — see README.md.
  */
+import type { LocationId } from "@alchemy/shared/plans";
+import { EU_LOCATIONS, LocationIdSchema } from "@alchemy/shared/plans";
+import { wakerListenPorts } from "@alchemy/shared/waker";
+import { wakerNodeToken } from "@alchemy/shared/waker-token";
+import {
+	WakerDeployment,
+	wakerServiceFor,
+	wakerServiceId,
+} from "@alchemy/waker/service";
 import { RemovalPolicy, Stack } from "alchemy";
 import {
 	Firewall,
+	type FirewallRule,
 	providers,
 	RecordSet,
 	Server,
@@ -24,7 +38,7 @@ import type { Output } from "alchemy/Output";
 import { map as mapOutput } from "alchemy/Output";
 import { Effect } from "effect";
 
-import { controlPlaneUserData } from "./cloud-init";
+import { controlPlaneUserData, wakerUserData } from "./cloud-init";
 import { lookupZone, normalizeDomain } from "./dns";
 import PlatformSupervisor, {
 	API_PORT,
@@ -32,6 +46,7 @@ import PlatformSupervisor, {
 	PlatformDeployment,
 } from "./platform-supervisor";
 import { stateLayer } from "./state";
+import { buildWakerBundle } from "./waker-bundle";
 
 export const PLATFORM_STACK_NAME = "Platform";
 
@@ -45,6 +60,8 @@ const API_PASSTHROUGH = [
 	"GOOGLE_GENERATIVE_AI_API_KEY",
 	"ALCHEMY_STATE",
 	"ALCHEMY_STATE_URL",
+	// Shared secret of the internal waker API (also written to every waker).
+	"WAKER_TOKEN",
 ];
 /** Prefixes copied from the deploy environment into the API env. */
 const API_PASSTHROUGH_PREFIXES = [
@@ -73,6 +90,24 @@ const requireEnv = (env: NodeJS.ProcessEnv, name: string): string => {
 	return value;
 };
 
+/** Waker server type where none is configured: cost-optimized CX in the EU, CPX elsewhere. */
+export const DEFAULT_WAKER_SERVER_TYPE_EU = "cx23";
+export const DEFAULT_WAKER_SERVER_TYPE_OTHER = "cpx11";
+const MIN_WAKER_TOKEN_LENGTH = 32;
+const SERVER_TYPE = /^[a-z0-9-]{2,32}$/;
+
+export interface WakerNodeInputs {
+	readonly location: LocationId;
+	readonly serverType: string;
+}
+
+export interface WakerInputs {
+	/** One waker VM per location, in the order given. Empty = wake-on-connect off. */
+	readonly nodes: WakerNodeInputs[];
+	/** Shared secret (WAKER_TOKEN); set whenever `nodes` is not empty. */
+	readonly token: string | undefined;
+}
+
 export interface PlatformInputs {
 	readonly acmeEmail: string | undefined;
 	/** API env without the values that depend on resources (see below). */
@@ -92,6 +127,7 @@ export interface PlatformInputs {
 	readonly sshAllowedCidrs: string[];
 	readonly sshKeys: string[];
 	readonly stateVolumeGb: number;
+	readonly wakers: WakerInputs;
 }
 
 const optional = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
@@ -147,6 +183,77 @@ export const collectApiEnv = (
 	return apiEnv;
 };
 
+const defaultWakerServerType = (location: LocationId): string =>
+	(EU_LOCATIONS as readonly LocationId[]).includes(location)
+		? DEFAULT_WAKER_SERVER_TYPE_EU
+		: DEFAULT_WAKER_SERVER_TYPE_OTHER;
+
+/**
+ * `PLATFORM_WAKER_SERVER_TYPE`: one type for every waker (`cpx22`) or
+ * per-location overrides (`fsn1=cx23,ash=cpx21`); unlisted locations keep
+ * the default.
+ */
+const parseWakerServerTypes = (
+	value: string | undefined
+): { all: string | undefined; byLocation: Map<LocationId, string> } => {
+	const byLocation = new Map<LocationId, string>();
+	let all: string | undefined;
+	for (const item of splitList(value)) {
+		const [left, right] = item.split("=", 2).map((part) => part.trim());
+		const type = right ?? left ?? "";
+		if (!SERVER_TYPE.test(type)) {
+			throw new Error(
+				`PLATFORM_WAKER_SERVER_TYPE: "${type}" is not a Hetzner server type`
+			);
+		}
+		if (right === undefined) {
+			all = type;
+			continue;
+		}
+		const location = LocationIdSchema.safeParse(left);
+		if (!location.success) {
+			throw new Error(
+				`PLATFORM_WAKER_SERVER_TYPE: unknown location "${left ?? ""}"`
+			);
+		}
+		byLocation.set(location.data, type);
+	}
+	return { all, byLocation };
+};
+
+/** Parse the wake-on-connect inputs (PLATFORM_WAKER_LOCATIONS, PLATFORM_WAKER_SERVER_TYPE, WAKER_TOKEN). */
+export const readWakerInputs = (env: NodeJS.ProcessEnv): WakerInputs => {
+	const locations: LocationId[] = [];
+	for (const item of splitList(env.PLATFORM_WAKER_LOCATIONS)) {
+		const parsed = LocationIdSchema.safeParse(item.toLowerCase());
+		if (!parsed.success) {
+			throw new Error(
+				`PLATFORM_WAKER_LOCATIONS: unknown location "${item}" (expected one of ${LocationIdSchema.options.join(", ")})`
+			);
+		}
+		if (!locations.includes(parsed.data)) {
+			locations.push(parsed.data);
+		}
+	}
+	const token = optional(env, "WAKER_TOKEN");
+	if (locations.length > 0 && (token?.length ?? 0) < MIN_WAKER_TOKEN_LENGTH) {
+		throw new Error(
+			`WAKER_TOKEN (at least ${MIN_WAKER_TOKEN_LENGTH} characters) is required when PLATFORM_WAKER_LOCATIONS is set`
+		);
+	}
+	const types = parseWakerServerTypes(env.PLATFORM_WAKER_SERVER_TYPE);
+	return {
+		nodes: locations.map((location) => ({
+			location,
+			serverType:
+				types.byLocation.get(location) ??
+				types.all ??
+				defaultWakerServerType(location),
+		})),
+		token,
+	};
+};
+
 export const readPlatformInputs = (
 	env: NodeJS.ProcessEnv = process.env
 ): PlatformInputs => {
@@ -178,11 +285,100 @@ export const readPlatformInputs = (
 		sshAllowedCidrs: splitList(env.PLATFORM_SSH_ALLOWED_CIDRS),
 		sshKeys: splitList(env.PLATFORM_SSH_KEYS),
 		stateVolumeGb,
+		wakers: readWakerInputs(env),
 	};
 };
 
 const toBase64Json = (value: Record<string, string>): string =>
 	Buffer.from(JSON.stringify(value), "utf8").toString("base64");
+
+/** Inbound rules of a waker VM: every catalog game port, ICMP, SSH for deploys. */
+export const wakerFirewallRules = (
+	sshAllowedCidrs: readonly string[]
+): FirewallRule[] => [
+	...wakerListenPorts().map(
+		(port): FirewallRule => ({
+			description: `game ${port.port}/${port.protocol}`,
+			direction: "in",
+			port: String(port.port),
+			protocol: port.protocol,
+			sourceIps: ANYWHERE,
+		})
+	),
+	{ direction: "in", protocol: "icmp", sourceIps: ANYWHERE },
+	{
+		description: "SSH (alchemy deploys, operators)",
+		direction: "in",
+		port: "22",
+		protocol: "tcp",
+		sourceIps: sshAllowedCidrs.length > 0 ? [...sshAllowedCidrs] : ANYWHERE,
+	},
+];
+
+/**
+ * Logical ids of one location's waker resources. Alchemy keys a stack's
+ * resources by id regardless of type, so they must be pairwise distinct
+ * (a Service sharing the Server's id would silently resolve to the Server).
+ */
+export const wakerResourceIds = (location: string) => ({
+	firewall: `WakerFirewall-${location}`,
+	server: `Waker-${location}`,
+	service: wakerServiceId(location),
+});
+
+/** One waker VM + firewall + unit for a location. */
+const deployWaker = (
+	node: WakerNodeInputs,
+	shared: {
+		apiHost: string;
+		sshAllowedCidrs: readonly string[];
+		sshKeys: SshKey[];
+		token: string;
+	}
+) =>
+	Effect.gen(function* () {
+		const labels = {
+			"alchemy-game-cloud/location": node.location,
+			"alchemy-game-cloud/role": "waker",
+		};
+		const ids = wakerResourceIds(node.location);
+		const firewall = yield* Firewall(ids.firewall, {
+			labels,
+			rules: wakerFirewallRules(shared.sshAllowedCidrs),
+		});
+		const server = yield* Server(ids.server, {
+			firewalls: [firewall],
+			image: "ubuntu-24.04",
+			labels,
+			location: node.location,
+			serverType: node.serverType,
+			sshKeys: shared.sshKeys,
+			userData: wakerUserData(),
+		});
+		const bundleDir = yield* buildWakerBundle;
+		yield* wakerServiceFor(node.location).pipe(
+			Effect.provideService(WakerDeployment, {
+				bundleDir,
+				env: {
+					WAKER_CONTROL_PLANE_URL: `https://${shared.apiHost}`,
+					WAKER_INTERFACE: "eth0",
+					WAKER_LOCATION: node.location,
+					WAKER_LOG_LEVEL: "info",
+					// Saves the metadata lookup; the waker falls back to it.
+					WAKER_SERVER_ID: mapOutput(
+						server.id as unknown as Output<number>,
+						String
+					),
+					// Only this waker's derived credential, never the master token.
+					WAKER_TOKEN: mapOutput(server.id as unknown as Output<number>, (id) =>
+						wakerNodeToken(shared.token, node.location, id)
+					),
+				},
+				server,
+			})
+		);
+		return { ipv4: server.ipv4, serverId: server.id };
+	});
 
 const platformProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readPlatformInputs());
@@ -275,6 +471,19 @@ const platformProgram = Effect.gen(function* () {
 		})
 	);
 
+	const wakers: Record<string, { ipv4: unknown; serverId: unknown }> = {};
+	const wakerToken = inputs.wakers.token;
+	if (wakerToken) {
+		for (const node of inputs.wakers.nodes) {
+			wakers[node.location] = yield* deployWaker(node, {
+				apiHost: inputs.apiHost,
+				sshAllowedCidrs: inputs.sshAllowedCidrs,
+				sshKeys,
+				token: wakerToken,
+			});
+		}
+	}
+
 	if (inputs.dnsZone) {
 		const zone = yield* lookupZone(inputs.dnsZone, {
 			zoneIdOverride: inputs.dnsZoneId,
@@ -307,6 +516,8 @@ const platformProgram = Effect.gen(function* () {
 		controlServerId: control.id,
 		stateVolumeId: stateVolume.id,
 		supervisorUnit: supervisor.unitName,
+		/** Waker VMs by location (wake-on-connect). */
+		wakers,
 		webUnit: web.service?.unitName ?? null,
 		webUrl: web.url,
 	};

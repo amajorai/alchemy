@@ -28,7 +28,7 @@ import { usePanel } from "./panel-context";
 import { PowerControls } from "./power-controls";
 
 function InlineRename() {
-	const { server } = usePanel();
+	const { server, can } = usePanel();
 	const queryClient = useQueryClient();
 	const [editing, setEditing] = useState(false);
 	const [value, setValue] = useState(server.name);
@@ -80,21 +80,23 @@ function InlineRename() {
 		}
 	}, []);
 
-	if (!editing) {
+	if (!(editing && can("settings"))) {
 		return (
 			<div className="group flex min-w-0 items-center gap-1">
 				<h1 className="truncate font-semibold text-xl tracking-[-0.04em] sm:text-2xl">
 					{server.name}
 				</h1>
-				<Button
-					aria-label="Rename server"
-					className="opacity-60 group-hover:opacity-100"
-					onClick={start}
-					size="icon-xs"
-					variant="ghost"
-				>
-					<Pencil />
-				</Button>
+				{can("settings") ? (
+					<Button
+						aria-label="Rename server"
+						className="opacity-60 group-hover:opacity-100"
+						onClick={start}
+						size="icon-xs"
+						variant="ghost"
+					>
+						<Pencil />
+					</Button>
+				) : null}
 			</div>
 		);
 	}

@@ -44,12 +44,15 @@ const CONNECTION_LABEL: Record<SocketConnection, string> = {
 export function ConsoleView({
 	canSend,
 	connection,
+	disabledPlaceholder = "Server is not running",
 	lines,
 	onClear,
 	onSubmit,
 }: {
 	canSend: boolean;
 	connection: SocketConnection;
+	/** Input placeholder while sending is disabled (why it is disabled). */
+	disabledPlaceholder?: string;
 	lines: ConsoleLine[];
 	onClear: () => void;
 	onSubmit: (command: string) => Promise<boolean> | boolean;
@@ -184,7 +187,7 @@ export function ConsoleView({
 					editable={canSend}
 					onChangeText={setCommand}
 					onSubmitEditing={submit}
-					placeholder={canSend ? "Type a command…" : "Server is not running"}
+					placeholder={canSend ? "Type a command…" : disabledPlaceholder}
 					placeholderTextColor={mutedColor}
 					returnKeyType="send"
 					spellCheck={false}

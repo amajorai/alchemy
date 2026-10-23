@@ -1,7 +1,9 @@
 import type { GameServerDoc } from "@alchemy/db/models/game-server.model";
 import type { PowerAction } from "@alchemy/shared/api";
 
+import type { BillingService } from "../billing/service";
 import { conflict, paymentRequired } from "../lib/errors";
+import type { TunnelHub } from "../tunnel/hub";
 import type { AppDeps } from "../types";
 import { logActivity } from "./activity";
 
@@ -12,6 +14,9 @@ export interface PowerResult {
 }
 
 const WAKEABLE = new Set(["hibernated", "hibernating"]);
+const HIBERNATABLE = new Set(["active", "installing", "unreachable", "error"]);
+/** VM is up but the agent never said hello; recoverable once no job is pending. */
+export const STUCK_STARTING = new Set(["provisioning", "waking"]);
 
 /** A server whose deletion is pending (or failed) only accepts another DELETE. */
 function assertNotDeleting(server: GameServerDoc): void {
@@ -23,16 +28,33 @@ function assertNotDeleting(server: GameServerDoc): void {
 	}
 }
 
+/** What a wake needs: the billing gate, the job queue and the store. */
+export type WakeDeps = Pick<AppDeps, "queue" | "store"> & {
+	billing: Pick<BillingService, "canRun">;
+};
+
 /** Queue a wake for a hibernated server (shared by /wake and power "start"). */
 export async function queueWake(
-	deps: Pick<AppDeps, "queue" | "store">,
+	deps: WakeDeps,
 	server: GameServerDoc,
-	userId: string | null
+	userId: string | null,
+	activity: {
+		message?: string;
+		metadata?: Record<string, unknown>;
+		type?: string;
+	} = {}
 ): Promise<GameServerDoc> {
 	assertNotDeleting(server);
 	if (server.suspendedAt || server.status === "suspended") {
 		throw paymentRequired(
 			"This server is suspended until the subscription is paid"
+		);
+	}
+	// Same gate as wake-on-connect, for every way of waking (REST, socket,
+	// AI, schedules): a lapsed period must not keep an unpaid server running.
+	if (!deps.billing.canRun(server)) {
+		throw paymentRequired(
+			"The subscription period for this server has ended; renew it to wake the server"
 		);
 	}
 	if (
@@ -53,17 +75,63 @@ export async function queueWake(
 	});
 	await deps.queue.enqueue(serverId, "wake");
 	await logActivity({
-		message: "Wake requested",
+		message: activity.message ?? "Wake requested",
+		metadata: activity.metadata,
 		serverId,
-		type: "server.wake",
+		type: activity.type ?? "server.wake",
 		userId,
 	});
 	return updated ?? server;
 }
 
+export interface HibernateResult {
+	/** False when the server was already hibernated / hibernating (no job queued). */
+	queued: boolean;
+	server: GameServerDoc;
+}
+
+/**
+ * Queue a hibernate (shared by /hibernate, schedules and plan changes).
+ * Idempotent for servers that are already hibernated or hibernating.
+ */
+export async function queueHibernate(
+	deps: Pick<AppDeps, "queue" | "store">,
+	server: GameServerDoc,
+	userId: string | null,
+	options: { message?: string; reason?: string } = {}
+): Promise<HibernateResult> {
+	if (server.status === "hibernated" || server.status === "hibernating") {
+		return { queued: false, server };
+	}
+	assertNotDeleting(server);
+	const serverId = server._id.toString();
+	const stuck =
+		STUCK_STARTING.has(server.status) &&
+		!(await deps.queue.hasPendingJob(serverId));
+	if (!(HIBERNATABLE.has(server.status) || stuck)) {
+		throw conflict(
+			`Cannot hibernate a server that is ${server.status}`,
+			"invalid_state"
+		);
+	}
+	await deps.queue.cancelQueued(serverId, "Superseded by hibernate");
+	const updated = await deps.store.update(serverId, {
+		$set: { desiredState: "hibernated", statusMessage: "Hibernation queued" },
+	});
+	await deps.queue.enqueue(serverId, "hibernate");
+	await logActivity({
+		message: options.message ?? "Hibernation requested",
+		metadata: options.reason ? { reason: options.reason } : undefined,
+		serverId,
+		type: "server.hibernate",
+		userId,
+	});
+	return { queued: true, server: updated ?? server };
+}
+
 /** Power action via the tunnel; "start" on a hibernated server queues a wake instead. */
 export async function performPower(
-	deps: Pick<AppDeps, "hub" | "queue" | "store">,
+	deps: WakeDeps & { hub: Pick<TunnelHub, "call"> },
 	server: GameServerDoc,
 	action: PowerAction,
 	userId: string | null

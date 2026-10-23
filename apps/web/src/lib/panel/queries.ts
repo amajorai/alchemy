@@ -11,9 +11,23 @@ export const panelKeys = {
 		[...queryKeys.server(id), "files", path] as const,
 	filesRoot: (id: string) => [...queryKeys.server(id), "files"] as const,
 	jobs: (id: string) => [...queryKeys.server(id), "jobs"] as const,
+	members: (id: string) => [...queryKeys.server(id), "members"] as const,
+	modSearch: (
+		id: string,
+		query: { query: string; sort: string; offset: number }
+	) => [...queryKeys.server(id), "mods", "search", query] as const,
+	mods: (id: string) => [...queryKeys.server(id), "mods"] as const,
+	modVersions: (id: string, projectId: string) =>
+		[...queryKeys.server(id), "mods", "versions", projectId] as const,
+	playerLists: (id: string) =>
+		[...queryKeys.server(id), "player-lists"] as const,
+	players: (id: string) => [...queryKeys.server(id), "players"] as const,
+	schedules: (id: string) => [...queryKeys.server(id), "schedules"] as const,
 };
 
 export interface ActivityEntry {
+	/** Who did it (F5); null for system/automated entries, absent on older APIs. */
+	actor?: { email: string | null; id: string; name: string } | null;
 	createdAt: string;
 	id: string;
 	message: string;

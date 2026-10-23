@@ -22,7 +22,35 @@ export interface GameServerCommandOptions {
 	repoRoot: string;
 	/** Alchemy stage, normally `stageForSlug(slug)`. */
 	stage: string;
+	/**
+	 * Current size of the server's data Volume in GB (the `volumeGb` output
+	 * of its last deploy). Sent as the `GS_VOLUME_GB` floor (together with
+	 * any platform-wide floor, the larger wins) so a plan change can never
+	 * shrink the Volume — Hetzner cannot shrink, Alchemy would REPLACE it
+	 * and lose the data. Always pass it once known.
+	 */
+	volumeGbFloor?: number | null;
 }
+
+/**
+ * Outputs printed at the end of a game-server deploy (see game-server.ts).
+ * Values are strings/numbers/null in the CLI output.
+ */
+export const GAME_SERVER_OUTPUT_KEYS = [
+	"address",
+	"firewallId",
+	"floatingIpId",
+	"hostname",
+	"ipv4",
+	"ipv6",
+	"running",
+	"serverId",
+	"unitName",
+	"volumeGb",
+	"volumeId",
+	"wakerServerId",
+] as const;
+export type GameServerOutputKey = (typeof GAME_SERVER_OUTPUT_KEYS)[number];
 
 export interface GameServerCommand {
 	cmd: string[];
@@ -131,6 +159,27 @@ export function gameServerEnvVars(
 	return out;
 }
 
+/** The larger of the platform-wide GS_VOLUME_GB and the server's current size. */
+function combinedVolumeFloor(
+	platformFloor: string | undefined,
+	serverFloor: number | null | undefined
+): number | undefined {
+	const candidates: number[] = [];
+	const platform = platformFloor ? Number(platformFloor) : Number.NaN;
+	if (Number.isInteger(platform) && platform > 0) {
+		candidates.push(platform);
+	}
+	if (serverFloor !== undefined && serverFloor !== null) {
+		if (!Number.isInteger(serverFloor) || serverFloor < 0) {
+			throw new Error(
+				`volumeGbFloor must be a non-negative integer (got ${serverFloor})`
+			);
+		}
+		candidates.push(serverFloor);
+	}
+	return candidates.length > 0 ? Math.max(...candidates) : undefined;
+}
+
 /**
  * Build the CLI invocation for deploying (create / wake / hibernate / update
  * — `env.GS_RUNNING` selects running vs hibernated) or destroying a game
@@ -143,8 +192,14 @@ export function gameServerEnvVars(
  * ```
  *
  * Exit code 0 = success. Deploy prints the stack outputs at the end
- * (`address`, `ipv4`, `ipv6`, `hostname`, `serverId`, `volumeId`,
- * `firewallId`, `floatingIpId`, `unitName`, `running`).
+ * ({@link GAME_SERVER_OUTPUT_KEYS}).
+ *
+ * Hibernate: `GS_RUNNING=false`, plus `GS_WAKER_SERVER_ID=<id>` (the waker
+ * VM of the server's location) to route the Floating IP to the waker
+ * instead of leaving it unassigned. Wake: `GS_RUNNING=true` without it.
+ * Plan change: deploy with the new `GS_PLAN_ID` while hibernated (the
+ * Volume grows detached, the next wake creates the new server type) — see
+ * packages/infra/README.md.
  */
 export function buildGameServerCommand(
 	action: GameServerAction,
@@ -174,6 +229,10 @@ export function buildGameServerCommand(
 		HCLOUD_TOKEN: opts.hcloudToken,
 		NO_COLOR: "1",
 	});
+	const volumeFloor = combinedVolumeFloor(env.GS_VOLUME_GB, opts.volumeGbFloor);
+	if (volumeFloor !== undefined) {
+		env.GS_VOLUME_GB = String(volumeFloor);
+	}
 	Object.assign(env, opts.extraEnv ?? {});
 
 	return {

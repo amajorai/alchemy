@@ -449,7 +449,14 @@ export class GameManager {
 		this.onExit(handle, code ?? null);
 	}
 
-	async sendCommand(command: string): Promise<void> {
+	/**
+	 * Write a console command. `internal` commands (agent queries such as the
+	 * player list) do not reveal hidden console captures.
+	 */
+	async sendCommand(
+		command: string,
+		options: { internal?: boolean } = {}
+	): Promise<void> {
 		const { handle } = this;
 		if (!handle || this._state === "stopping") {
 			throw new AgentError("not_running", "The server is not running");
@@ -457,6 +464,9 @@ export class GameManager {
 		const line = sanitizeCommand(command);
 		if (!line) {
 			throw new AgentError("invalid_params", "Command is empty");
+		}
+		if (!options.internal) {
+			this.console.noteUserInput();
 		}
 		await handle.write(line);
 	}

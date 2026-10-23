@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { PlayersSnapshotSchema } from "./players";
+
 /**
  * Agent <-> control-plane tunnel protocol.
  *
@@ -25,6 +27,39 @@ export const FILE_CHUNK_BYTES = 512 * 1024;
 export const CONSOLE_SCROLLBACK_LINES = 2000;
 /** Heartbeat interval; control plane marks an agent offline after 3 missed beats. */
 export const HEARTBEAT_INTERVAL_MS = 10_000;
+
+/**
+ * Optional capabilities an agent advertises in `hello.features` (agents
+ * older than v2 send none). The control plane must not call an RPC whose
+ * feature is missing; it answers 409 `agent_outdated` instead and the
+ * next redeploy updates the agent.
+ */
+export const AGENT_FEATURES = [
+	/** `players.list` RPC + `players` events. */
+	"players",
+	/** `fs.extract` pre-scans archives (zip-bomb guard). */
+	"extract-guard",
+	/** `fs.uploadBegin { streaming: true }` + `fs.uploadEnd { size }`. */
+	"streaming-upload",
+] as const;
+export type AgentFeature = (typeof AGENT_FEATURES)[number];
+
+// ---------------------------------------------------------------------------
+// Agent-side limits (F7d)
+// ---------------------------------------------------------------------------
+
+/** `fs.extract`: max total uncompressed size of an archive. */
+export const ARCHIVE_MAX_UNCOMPRESSED_BYTES = 50 * 1024 ** 3;
+/** `fs.extract`: max number of entries in an archive. */
+export const ARCHIVE_MAX_ENTRIES = 200_000;
+/** `fs.extract`: uncompressed size must also fit in this share of free disk. */
+export const ARCHIVE_FREE_DISK_RATIO = 0.9;
+/** Stale `*.alchemy-upload-*` temp files are removed on startup and this often. */
+export const UPLOAD_TEMP_SWEEP_INTERVAL_MS = 60 * 60_000;
+/** Temp upload files older than this are stale (matches the agent's upload TTL). */
+export const UPLOAD_TEMP_MAX_AGE_MS = 60 * 60_000;
+/** Player list refresh while players are online (pushes `players` events on change). */
+export const PLAYERS_POLL_INTERVAL_MS = 30_000;
 
 // ---------------------------------------------------------------------------
 // Shared value types
@@ -201,9 +236,18 @@ export const RpcMethods = {
 	},
 	"fs.stat": { params: PathParam, result: FileEntrySchema },
 	"fs.uploadAbort": { params: z.object({ uploadId: z.string() }), result: Ok },
-	/** Begin an upload; truncates/creates `path.alchemy-upload` temp file. */
+	/**
+	 * Begin an upload; truncates/creates `path.alchemy-upload-<id>` temp file.
+	 * `streaming: true` (F7a, feature "streaming-upload"): the size is not
+	 * known up front — `size` is then the maximum accepted bytes (no
+	 * preallocation) and `fs.uploadEnd` carries the final size.
+	 */
 	"fs.uploadBegin": {
-		params: z.object({ path: z.string(), size: z.number().int().min(0) }),
+		params: z.object({
+			path: z.string(),
+			size: z.number().int().min(0),
+			streaming: z.boolean().default(false),
+		}),
 		result: z.object({ uploadId: z.string() }),
 	},
 	"fs.uploadChunk": {
@@ -215,7 +259,14 @@ export const RpcMethods = {
 		result: Ok,
 	},
 	/** Atomically move the temp file into place and chown it to the game user. */
-	"fs.uploadEnd": { params: z.object({ uploadId: z.string() }), result: Ok },
+	"fs.uploadEnd": {
+		params: z.object({
+			/** Required for streaming uploads: final byte count ([0, size) must be fully written). */
+			size: z.number().int().min(0).optional(),
+			uploadId: z.string(),
+		}),
+		result: Ok,
+	},
 	"fs.writeText": {
 		params: z.object({ content: z.string(), path: z.string() }),
 		result: Ok,
@@ -225,6 +276,8 @@ export const RpcMethods = {
 		params: z.object({ wipeData: z.boolean().default(false) }),
 		result: Ok,
 	},
+	/** Online players (see `@alchemy/shared/players`). Requires feature "players". */
+	"players.list": { params: Empty, result: PlayersSnapshotSchema },
 	"power.kill": { params: Empty, result: Ok },
 	"power.restart": { params: Empty, result: Ok },
 	"power.start": { params: Empty, result: Ok },
@@ -299,12 +352,16 @@ export const AgentEventSchema = z.discriminatedUnion("event", [
 	z.object({ backup: BackupSchema, event: z.literal("backup") }),
 	/** No players online for `idleSeconds`; control plane may hibernate the server. */
 	z.object({ event: z.literal("idle"), idleSeconds: z.number() }),
+	/** Player list changed (sent at most every PLAYERS_POLL_INTERVAL_MS). Requires feature "players". */
+	z.object({ event: z.literal("players"), players: PlayersSnapshotSchema }),
 ]);
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
 
 export const AgentToControlMessageSchema = z.discriminatedUnion("type", [
 	z.object({
 		agentVersion: z.string(),
+		/** Capabilities (AGENT_FEATURES); absent on pre-v2 agents. */
+		features: z.array(z.string()).optional(),
 		hostname: z.string(),
 		protocolVersion: z.number(),
 		publicIpv4: z.string().nullable(),

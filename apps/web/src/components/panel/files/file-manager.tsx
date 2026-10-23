@@ -142,12 +142,14 @@ function SelectionBar({
 	onClear,
 	onDialog,
 	serverId,
+	canWrite,
 }: {
 	selected: string[];
 	entries: FileEntry[];
 	onClear: () => void;
 	onDialog: (state: FileDialogState) => void;
 	serverId: string;
+	canWrite: boolean;
 }) {
 	const single =
 		selected.length === 1
@@ -190,23 +192,27 @@ function SelectionBar({
 					<Download /> Download
 				</Button>
 			) : null}
-			<Button onClick={onMove} size="xs" variant="ghost">
-				<FolderInput /> Move
-			</Button>
-			<Button onClick={onCopy} size="xs" variant="ghost">
-				<Copy /> Copy
-			</Button>
-			<Button onClick={onCompress} size="xs" variant="ghost">
-				<Archive /> Compress
-			</Button>
-			{singleFile && isArchive(singleFile.name) ? (
-				<Button onClick={onExtract} size="xs" variant="ghost">
-					<ArchiveRestore /> Extract
-				</Button>
+			{canWrite ? (
+				<>
+					<Button onClick={onMove} size="xs" variant="ghost">
+						<FolderInput /> Move
+					</Button>
+					<Button onClick={onCopy} size="xs" variant="ghost">
+						<Copy /> Copy
+					</Button>
+					<Button onClick={onCompress} size="xs" variant="ghost">
+						<Archive /> Compress
+					</Button>
+					{singleFile && isArchive(singleFile.name) ? (
+						<Button onClick={onExtract} size="xs" variant="ghost">
+							<ArchiveRestore /> Extract
+						</Button>
+					) : null}
+					<Button onClick={onDelete} size="xs" variant="destructive">
+						<Trash2 /> Delete
+					</Button>
+				</>
 			) : null}
-			<Button onClick={onDelete} size="xs" variant="destructive">
-				<Trash2 /> Delete
-			</Button>
 			<Button
 				aria-label="Clear selection"
 				className="ml-auto"
@@ -220,6 +226,12 @@ function SelectionBar({
 	);
 }
 
+function emptyFolderText(canWrite: boolean): string {
+	return canWrite
+		? "This folder is empty. Drop files or folders here to upload."
+		: "This folder is empty.";
+}
+
 function useDirectoryInput() {
 	const ref = useRef<HTMLInputElement>(null);
 	useEffect(() => {
@@ -228,6 +240,99 @@ function useDirectoryInput() {
 		ref.current?.setAttribute("directory", "");
 	}, []);
 	return ref;
+}
+
+/** "New" and "Upload" toolbar menus (files.write only). */
+function WriteMenus({
+	onNewFile,
+	onNewFolder,
+	onPull,
+	onPickFiles,
+	onPickFolder,
+}: {
+	onNewFile: () => void;
+	onNewFolder: () => void;
+	onPull: () => void;
+	onPickFiles: () => void;
+	onPickFolder: () => void;
+}) {
+	return (
+		<>
+			<DropdownMenu>
+				<DropdownMenuTrigger render={<Button size="sm" variant="outline" />}>
+					<Plus /> New <ChevronDown />
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end" className="w-44">
+					<DropdownMenuItem onClick={onNewFile}>
+						<FilePlus /> New file
+					</DropdownMenuItem>
+					<DropdownMenuItem onClick={onNewFolder}>
+						<FolderPlus /> New folder
+					</DropdownMenuItem>
+					<DropdownMenuItem onClick={onPull}>
+						<LinkIcon /> Pull from URL
+					</DropdownMenuItem>
+				</DropdownMenuContent>
+			</DropdownMenu>
+			<DropdownMenu>
+				<DropdownMenuTrigger render={<Button size="sm" />}>
+					<Upload /> Upload <ChevronDown />
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end" className="w-44">
+					<DropdownMenuItem onClick={onPickFiles}>
+						<Upload /> Files
+					</DropdownMenuItem>
+					<DropdownMenuItem onClick={onPickFolder}>
+						<FolderUp /> Folder
+					</DropdownMenuItem>
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</>
+	);
+}
+
+/** Context menu items for the empty area of the file table. */
+function BackgroundMenuItems({
+	canWrite,
+	onRefresh,
+	...menus
+}: {
+	canWrite: boolean;
+	onNewFile: () => void;
+	onNewFolder: () => void;
+	onPull: () => void;
+	onPickFiles: () => void;
+	onPickFolder: () => void;
+	onRefresh: () => void;
+}) {
+	return (
+		<>
+			{canWrite ? (
+				<>
+					<ContextMenuItem onClick={menus.onNewFile}>
+						<FilePlus /> New file
+					</ContextMenuItem>
+					<ContextMenuItem onClick={menus.onNewFolder}>
+						<FolderPlus /> New folder
+					</ContextMenuItem>
+					<ContextMenuItem onClick={menus.onPull}>
+						<LinkIcon /> Pull from URL
+					</ContextMenuItem>
+					<ContextMenuSeparator />
+					<ContextMenuItem onClick={menus.onPickFiles}>
+						<Upload /> Upload files
+					</ContextMenuItem>
+					<ContextMenuItem onClick={menus.onPickFolder}>
+						<FolderUp /> Upload folder
+					</ContextMenuItem>
+					<ContextMenuSeparator />
+				</>
+			) : null}
+			<ContextMenuItem onClick={onRefresh}>
+				<RefreshCw /> Refresh
+			</ContextMenuItem>
+		</>
+	);
 }
 
 /** Directory browser with upload, multi-select and file operations. */
@@ -240,7 +345,8 @@ function FileBrowser({
 	base: string;
 	onOpenFile: (path: string) => void;
 }) {
-	const { server } = usePanel();
+	const { server, can } = usePanel();
+	const canWrite = can("files.write");
 	const router = useRouter();
 	const { refresh } = useFileOps(server.id);
 	const listing = useQuery({
@@ -311,13 +417,13 @@ function FileBrowser({
 				navigate(entry.path);
 			} else if (entry.editable) {
 				onOpenFile(entry.path);
-			} else if (isArchive(entry.name)) {
+			} else if (canWrite && isArchive(entry.name)) {
 				setDialog({ entry, kind: "extract" });
 			} else {
 				triggerDownload(api.files.downloadUrl(server.id, entry.path));
 			}
 		},
-		[navigate, onOpenFile, server.id]
+		[canWrite, navigate, onOpenFile, server.id]
 	);
 
 	const onAction = useCallback(
@@ -406,20 +512,26 @@ function FileBrowser({
 		[dir, uploads]
 	);
 
-	const onDragEnter = useCallback((event: React.DragEvent) => {
-		if (!dragHasFiles(event)) {
-			return;
-		}
-		event.preventDefault();
-		dragDepth.current += 1;
-		setDragging(true);
-	}, []);
-	const onDragOver = useCallback((event: React.DragEvent) => {
-		if (dragHasFiles(event)) {
+	const onDragEnter = useCallback(
+		(event: React.DragEvent) => {
+			if (!(canWrite && dragHasFiles(event))) {
+				return;
+			}
 			event.preventDefault();
-			event.dataTransfer.dropEffect = "copy";
-		}
-	}, []);
+			dragDepth.current += 1;
+			setDragging(true);
+		},
+		[canWrite]
+	);
+	const onDragOver = useCallback(
+		(event: React.DragEvent) => {
+			if (canWrite && dragHasFiles(event)) {
+				event.preventDefault();
+				event.dataTransfer.dropEffect = "copy";
+			}
+		},
+		[canWrite]
+	);
 	const onDragLeave = useCallback((event: React.DragEvent) => {
 		if (!dragHasFiles(event)) {
 			return;
@@ -431,7 +543,7 @@ function FileBrowser({
 	}, []);
 	const onDrop = useCallback(
 		(event: React.DragEvent) => {
-			if (!dragHasFiles(event)) {
+			if (!(canWrite && dragHasFiles(event))) {
 				return;
 			}
 			event.preventDefault();
@@ -444,7 +556,7 @@ function FileBrowser({
 					toast.error(`Couldn't read dropped files: ${errorMessage(error)}`)
 				);
 		},
-		[dir, uploads]
+		[canWrite, dir, uploads]
 	);
 
 	const onContext = useCallback(
@@ -509,7 +621,7 @@ function FileBrowser({
 						<Upload className="size-6" />
 						{filter
 							? `Nothing matches "${filter}".`
-							: "This folder is empty. Drop files or folders here to upload."}
+							: emptyFolderText(canWrite)}
 					</div>
 				) : null}
 			</>
@@ -531,37 +643,15 @@ function FileBrowser({
 							value={filter}
 						/>
 					</div>
-					<DropdownMenu>
-						<DropdownMenuTrigger
-							render={<Button size="sm" variant="outline" />}
-						>
-							<Plus /> New <ChevronDown />
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-44">
-							<DropdownMenuItem onClick={openNewFile}>
-								<FilePlus /> New file
-							</DropdownMenuItem>
-							<DropdownMenuItem onClick={openNewFolder}>
-								<FolderPlus /> New folder
-							</DropdownMenuItem>
-							<DropdownMenuItem onClick={openPull}>
-								<LinkIcon /> Pull from URL
-							</DropdownMenuItem>
-						</DropdownMenuContent>
-					</DropdownMenu>
-					<DropdownMenu>
-						<DropdownMenuTrigger render={<Button size="sm" />}>
-							<Upload /> Upload <ChevronDown />
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-44">
-							<DropdownMenuItem onClick={pickFiles}>
-								<Upload /> Files
-							</DropdownMenuItem>
-							<DropdownMenuItem onClick={pickFolder}>
-								<FolderUp /> Folder
-							</DropdownMenuItem>
-						</DropdownMenuContent>
-					</DropdownMenu>
+					{canWrite ? (
+						<WriteMenus
+							onNewFile={openNewFile}
+							onNewFolder={openNewFolder}
+							onPickFiles={pickFiles}
+							onPickFolder={pickFolder}
+							onPull={openPull}
+						/>
+					) : null}
 					<Button
 						aria-label="Refresh"
 						disabled={listing.isFetching}
@@ -600,6 +690,7 @@ function FileBrowser({
 				>
 					{selected.length > 0 ? (
 						<SelectionBar
+							canWrite={canWrite}
 							entries={visible}
 							onClear={clearSelection}
 							onDialog={setDialog}
@@ -626,28 +717,15 @@ function FileBrowser({
 							variant="context"
 						/>
 					) : (
-						<>
-							<ContextMenuItem onClick={openNewFile}>
-								<FilePlus /> New file
-							</ContextMenuItem>
-							<ContextMenuItem onClick={openNewFolder}>
-								<FolderPlus /> New folder
-							</ContextMenuItem>
-							<ContextMenuItem onClick={openPull}>
-								<LinkIcon /> Pull from URL
-							</ContextMenuItem>
-							<ContextMenuSeparator />
-							<ContextMenuItem onClick={pickFiles}>
-								<Upload /> Upload files
-							</ContextMenuItem>
-							<ContextMenuItem onClick={pickFolder}>
-								<FolderUp /> Upload folder
-							</ContextMenuItem>
-							<ContextMenuSeparator />
-							<ContextMenuItem onClick={onRefresh}>
-								<RefreshCw /> Refresh
-							</ContextMenuItem>
-						</>
+						<BackgroundMenuItems
+							canWrite={canWrite}
+							onNewFile={openNewFile}
+							onNewFolder={openNewFolder}
+							onPickFiles={pickFiles}
+							onPickFolder={pickFolder}
+							onPull={openPull}
+							onRefresh={onRefresh}
+						/>
 					)}
 				</ContextMenuContent>
 			</ContextMenu>

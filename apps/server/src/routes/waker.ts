@@ -1,0 +1,401 @@
+import { timingSafeEqual } from "node:crypto";
+
+import {
+	GameServer,
+	type GameServerDoc,
+} from "@alchemy/db/models/game-server.model";
+import {
+	WakerNode,
+	type WakerNodeFields,
+} from "@alchemy/db/models/waker-node.model";
+import type { ServerStatus } from "@alchemy/shared/api";
+import { GAMES } from "@alchemy/shared/games";
+import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
+import {
+	WAKER_API_PREFIX,
+	WAKER_HEADERS,
+	WAKER_POLL_INTERVAL_SECONDS,
+	type WakeRequest,
+	WakeRequestSchema,
+	type WakeResponse,
+	type WakerAssignment,
+} from "@alchemy/shared/waker";
+import { wakerNodeToken } from "@alchemy/shared/waker-token";
+import { type Context, Hono } from "hono";
+import { getConnInfo } from "hono/bun";
+import { z } from "zod";
+import type { BillingService } from "../billing/service";
+import { errorBody, toApiHttpError } from "../lib/errors";
+import { createLogger, errorMessage } from "../lib/logger";
+import { logActivity } from "../services/activity";
+import { effectiveVariables } from "../services/mods";
+import { queueWake } from "../services/power";
+import type { AppDeps } from "../types";
+
+const log = createLogger("routes.waker");
+
+const BEARER = /^Bearer\s+(.+)$/i;
+const DEFAULT_MAX_PLAYERS = 20;
+const MAX_PLAYER_KEYS = ["MAX_PLAYERS", "CS2_MAXPLAYERS", "SRCDS_MAXPLAYERS"];
+/** Statuses whose Floating IP may be routed to a waker. */
+const ASSIGNED_STATUSES: ServerStatus[] = [
+	"hibernated",
+	"waking",
+	"hibernating",
+	"suspended",
+];
+const WAKE_JOBS = ["wake", "deploy", "redeploy"] as const;
+
+/** A real Hetzner server id: positive, no leading zero ("0" means unknown). */
+export const HETZNER_SERVER_ID = /^[1-9]\d{0,11}$/;
+
+export const WakerHeadersSchema = z.object({
+	location: LocationIdSchema,
+	serverId: z.string().regex(HETZNER_SERVER_ID),
+	version: z.string().trim().max(64).default(""),
+});
+type WakerIdentity = z.infer<typeof WakerHeadersSchema>;
+
+interface WakerEnv {
+	Variables: { waker: WakerIdentity };
+}
+
+/** Constant-time comparison of the presented bearer token. */
+export function wakerTokenMatches(
+	presented: string | undefined,
+	expected: string
+): boolean {
+	if (!presented) {
+		return false;
+	}
+	const a = Buffer.from(presented, "utf8");
+	const b = Buffer.from(expected, "utf8");
+	// Compare equal-length buffers even on a length mismatch (no early exit).
+	const same = a.length === b.length;
+	return timingSafeEqual(same ? a : b, b) && same;
+}
+
+function remoteIp(c: Context): string {
+	const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+	if (forwarded) {
+		return forwarded.slice(0, 64);
+	}
+	try {
+		return getConnInfo(c).remote.address ?? "";
+	} catch {
+		return "";
+	}
+}
+
+/** Max players shown by the waker: the server's variables, else the catalog default. */
+export function maxPlayersFor(server: GameServerDoc): number {
+	const variables = effectiveVariables(server);
+	for (const key of MAX_PLAYER_KEYS) {
+		const value = Number(variables[key]);
+		if (Number.isInteger(value) && value >= 0) {
+			return value;
+		}
+	}
+	return DEFAULT_MAX_PLAYERS;
+}
+
+/** Waker state of an assigned server. */
+export function assignmentState(
+	server: GameServerDoc,
+	billing: Pick<BillingService, "canRun">
+): WakerAssignment["state"] {
+	if (server.status === "waking" || server.status === "hibernating") {
+		return "waking";
+	}
+	if (
+		server.status === "suspended" ||
+		!server.autoWake?.enabled ||
+		!billing.canRun(server)
+	) {
+		return "disabled";
+	}
+	return "hibernated";
+}
+
+export function toAssignment(
+	server: GameServerDoc,
+	billing: Pick<BillingService, "canRun">
+): WakerAssignment | null {
+	const game = GAMES[server.gameId];
+	if (!(game && server.ipv4)) {
+		return null;
+	}
+	return {
+		gameId: server.gameId,
+		ip: server.ipv4,
+		maxPlayers: maxPlayersFor(server),
+		name: server.name,
+		ports: game.ports
+			.filter((port) => port.public)
+			.map((port) => ({ port: port.port, protocol: port.protocol })),
+		serverId: server._id.toString(),
+		state: assignmentState(server, billing),
+	};
+}
+
+/**
+ * Decide and queue a wake for a player's join attempt (F1). Idempotent:
+ * a pending wake/deploy job (or a wake being queued right now) answers
+ * `already_waking` without enqueuing.
+ */
+export async function handleWakeRequest(
+	deps: Pick<AppDeps, "billing" | "limits" | "queue" | "store">,
+	location: LocationId,
+	wakerServerId: string,
+	request: WakeRequest,
+	inflight: Set<string> = new Set()
+): Promise<WakeResponse> {
+	const server = await GameServer.findOne({
+		deletedAt: null,
+		ipv4: request.ip,
+		location,
+		status: { $ne: "deleted" },
+	}).exec();
+	if (!server) {
+		return { message: "Unknown address", status: "rejected" };
+	}
+	const serverId = server._id.toString();
+	if (
+		inflight.has(serverId) ||
+		server.status === "waking" ||
+		(await deps.queue.hasPendingJob(serverId, [...WAKE_JOBS]))
+	) {
+		return { status: "already_waking" };
+	}
+	if (server.status !== "hibernated") {
+		return server.status === "hibernating"
+			? { status: "already_waking" }
+			: { status: "running" };
+	}
+	// Only the waker the Floating IP is routed to may wake (the same scoping
+	// as /assignments); others learn nothing beyond the status above.
+	if (server.wakerServerId !== wakerServerId) {
+		return {
+			message: "Address is not routed to this waker",
+			status: "rejected",
+		};
+	}
+	if (!server.autoWake?.enabled) {
+		return { message: "Auto-wake is disabled", status: "rejected" };
+	}
+	if (server.desiredState === "deleted") {
+		return { message: "Server is being deleted", status: "rejected" };
+	}
+	if (!deps.billing.canRun(server)) {
+		return { message: "Billing does not allow waking", status: "rejected" };
+	}
+	const retryAfterSeconds = deps.limits.wake.take(serverId);
+	if (retryAfterSeconds > 0) {
+		return { retryAfterSeconds, status: "rate_limited" };
+	}
+	inflight.add(serverId);
+	try {
+		const who = request.username ?? "a player";
+		await queueWake(deps, server, null, {
+			message: `Woken by ${who} connecting (${request.reason})`,
+			metadata: {
+				reason: request.reason,
+				remote: request.remote ?? null,
+				username: request.username ?? null,
+			},
+			type: "server.autowake",
+		});
+		return { status: "queued" };
+	} catch (error) {
+		return {
+			message: toApiHttpError(error).message,
+			status: "rejected",
+		};
+	} finally {
+		inflight.delete(serverId);
+	}
+}
+
+/**
+ * A location's waker was replaced (new Hetzner id): Hetzner unassigned the
+ * old VM's Floating IPs, so re-run hibernate for every auto-wake server
+ * still pinned elsewhere. The alchemy driver resolves the new waker id and
+ * re-assigns the IP; the worker then stores the new `wakerServerId`.
+ * `queueHibernate` would no-op (already hibernated), hence the direct
+ * enqueue. `running` keeps concurrent waker calls from starting two passes.
+ */
+export async function reassignHibernatedServers(
+	deps: Pick<AppDeps, "queue">,
+	location: LocationId,
+	wakerServerId: string,
+	running: Set<LocationId> = new Set()
+): Promise<number> {
+	if (running.has(location)) {
+		return 0;
+	}
+	running.add(location);
+	try {
+		const servers = await GameServer.find({
+			"autoWake.enabled": true,
+			deletedAt: null,
+			desiredState: "hibernated",
+			location,
+			status: "hibernated",
+			wakerServerId: { $ne: wakerServerId },
+		})
+			.select({ _id: 1 })
+			.lean<{ _id: unknown }[]>()
+			.exec();
+		let queued = 0;
+		for (const server of servers) {
+			const serverId = String(server._id);
+			if (await deps.queue.hasPendingJob(serverId)) {
+				continue;
+			}
+			await deps.queue.enqueue(serverId, "hibernate", {
+				context: { reason: "waker_replaced", wakerServerId },
+			});
+			await logActivity({
+				message: "Re-pointing Floating IP to replaced waker",
+				metadata: { location, wakerServerId },
+				serverId,
+				type: "server.hibernate",
+				userId: null,
+			});
+			queued += 1;
+		}
+		if (queued > 0) {
+			log.info("re-pointing floating ips to replaced waker", {
+				location,
+				queued,
+				wakerServerId,
+			});
+		}
+		return queued;
+	} finally {
+		running.delete(location);
+	}
+}
+
+/**
+ * `/internal/waker/v1/*`, authenticated with the waker's own credential
+ * ({@link wakerNodeToken} of its location + Hetzner id under WAKER_TOKEN;
+ * no session). The identity headers are only trusted because the token is
+ * bound to them.
+ */
+export function createWakerRoutes(deps: AppDeps) {
+	const { billing, config } = deps;
+	const app = new Hono<WakerEnv>();
+	const inflight = new Set<string>();
+	const reassigning = new Set<LocationId>();
+
+	app.use(`${WAKER_API_PREFIX}/*`, async (c, next) => {
+		if (!config.wakerToken) {
+			return c.json(
+				errorBody("waker_disabled", "Wake-on-connect is not configured"),
+				503
+			);
+		}
+		const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1]?.trim();
+		const identity = WakerHeadersSchema.safeParse({
+			location: c.req.header(WAKER_HEADERS.location),
+			serverId: c.req.header(WAKER_HEADERS.serverId),
+			version: c.req.header(WAKER_HEADERS.version) ?? "",
+		});
+		if (!identity.success) {
+			// Without a valid identity the bound token cannot be checked; a
+			// missing / "0" server id never reaches the WakerNode registry.
+			return c.json(
+				errorBody("bad_request", "Missing or invalid waker headers"),
+				400
+			);
+		}
+		const { location, serverId } = identity.data;
+		const expected = wakerNodeToken(config.wakerToken, location, serverId);
+		if (!wakerTokenMatches(token, expected)) {
+			return c.json(errorBody("unauthorized", "Invalid waker token"), 401);
+		}
+		c.set("waker", identity.data);
+		const previous = await WakerNode.findOneAndUpdate(
+			{ location },
+			{
+				$set: {
+					hetznerServerId: serverId,
+					lastSeenAt: new Date(),
+					remoteIp: remoteIp(c),
+					version: identity.data.version,
+				},
+			},
+			{ returnDocument: "before", upsert: true }
+		)
+			.lean<WakerNodeFields>()
+			.exec()
+			.catch((error: unknown) => {
+				log.warn("waker node upsert failed", { error: errorMessage(error) });
+				return null;
+			});
+		const replaced =
+			previous !== null &&
+			previous.hetznerServerId !== serverId &&
+			!config.wakerServerIds[location];
+		if (replaced) {
+			reassignHibernatedServers(deps, location, serverId, reassigning).catch(
+				(error: unknown) =>
+					log.warn("waker reassignment failed", {
+						error: errorMessage(error),
+						location,
+					})
+			);
+		}
+		await next();
+	});
+
+	app.get(`${WAKER_API_PREFIX}/assignments`, async (c) => {
+		const waker = c.get("waker");
+		const servers = await GameServer.find({
+			deletedAt: null,
+			ipv4: { $ne: null },
+			location: waker.location,
+			status: { $in: ASSIGNED_STATUSES },
+			wakerServerId: waker.serverId,
+		}).exec();
+		const assignments = servers
+			.map((server) => toAssignment(server, billing))
+			.filter((a): a is WakerAssignment => a !== null);
+		return c.json({
+			assignments,
+			pollIntervalSeconds: WAKER_POLL_INTERVAL_SECONDS,
+		});
+	});
+
+	app.post(`${WAKER_API_PREFIX}/wake`, async (c) => {
+		const waker = c.get("waker");
+		let body: unknown;
+		try {
+			body = await c.req.json();
+		} catch {
+			return c.json(errorBody("bad_request", "Body must be JSON"), 400);
+		}
+		const parsed = WakeRequestSchema.safeParse(body);
+		if (!parsed.success) {
+			return c.json(errorBody("bad_request", "Invalid wake request"), 400);
+		}
+		const response = await handleWakeRequest(
+			deps,
+			waker.location,
+			waker.serverId,
+			parsed.data,
+			inflight
+		);
+		if (response.status === "queued") {
+			log.info("wake queued by waker", {
+				ip: parsed.data.ip,
+				location: waker.location,
+				reason: parsed.data.reason,
+			});
+		}
+		return c.json(response);
+	});
+
+	return app;
+}

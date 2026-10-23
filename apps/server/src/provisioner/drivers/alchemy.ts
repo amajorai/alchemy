@@ -21,6 +21,9 @@ const OUTPUT_KEYS = [
 	"serverId",
 	"volumeId",
 	"firewallId",
+	"floatingIpId",
+	"volumeGb",
+	"wakerServerId",
 ] as const;
 type OutputKey = (typeof OUTPUT_KEYS)[number];
 const OUTPUT_PATTERN = new RegExp(
@@ -36,9 +39,19 @@ export interface AlchemyDriverOptions {
 	dnsZone: string | null;
 	hcloudToken: string;
 	repoRoot: string;
+	/**
+	 * Hetzner id of the waker VM of a location (F1), or null when there is
+	 * none. Used for hibernations of servers with auto-wake enabled.
+	 */
+	resolveWakerServerId?: (location: string) => Promise<string | null>;
 	sshKeys: string | null;
+	/** Platform-wide `GS_STABLE_IP` (false: no Floating IP, so no waker). */
+	stableIp?: boolean;
 	timeoutMs?: number;
 }
+
+/** A real Hetzner server id: positive, no leading zero (rejects "0"). */
+const NUMERIC_ID = /^[1-9]\d{0,11}$/;
 
 /** Parse the stack outputs Alchemy prints at the end of a deploy (best effort). */
 export function parseStackOutputs(
@@ -55,6 +68,44 @@ export function parseStackOutputs(
 	return out;
 }
 
+/** DriverResult of a successful deploy from the parsed stack outputs. */
+export function deployResult(
+	ctx: Pick<DriverContext, "action" | "server">,
+	outputs: Partial<Record<OutputKey, string>>,
+	wakerServerId: string | null
+): DriverResult {
+	const result: DriverResult = {
+		hetzner: {
+			...(outputs.firewallId ? { firewallId: outputs.firewallId } : {}),
+			...(outputs.floatingIpId ? { floatingIpId: outputs.floatingIpId } : {}),
+			...(outputs.volumeId ? { volumeId: outputs.volumeId } : {}),
+			...volumeGbOutput(outputs.volumeGb),
+			serverId:
+				ctx.action === "hibernate"
+					? null
+					: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
+		},
+	};
+	if (outputs.ipv4) {
+		result.ipv4 = outputs.ipv4;
+	}
+	if (outputs.ipv6) {
+		result.ipv6 = outputs.ipv6;
+	}
+	if (outputs.hostname) {
+		result.hostname = outputs.hostname;
+	}
+	if (ctx.action === "hibernate") {
+		result.wakerServerId = outputs.wakerServerId ?? wakerServerId;
+	}
+	return result;
+}
+
+function volumeGbOutput(value: string | undefined): { volumeGb?: number } {
+	const size = value ? Number(value) : Number.NaN;
+	return Number.isInteger(size) && size > 0 ? { volumeGb: size } : {};
+}
+
 /**
  * Runs `alchemy deploy|destroy packages/infra/src/game-server.ts --stage gs-<slug>`
  * for each job (one Alchemy stage per customer server).
@@ -67,7 +118,25 @@ export class AlchemyDriver implements ProvisionDriver {
 		this.options = options;
 	}
 
-	stackEnv(ctx: DriverContext): GameServerStackEnv {
+	/** The waker id for a hibernation, when the server wants wake-on-connect. */
+	async wakerFor(ctx: DriverContext): Promise<string | null> {
+		const { resolveWakerServerId, stableIp } = this.options;
+		if (
+			ctx.action !== "hibernate" ||
+			stableIp === false ||
+			!ctx.server.autoWake?.enabled ||
+			!resolveWakerServerId
+		) {
+			return null;
+		}
+		const id = await resolveWakerServerId(ctx.server.location);
+		return id && NUMERIC_ID.test(id) ? id : null;
+	}
+
+	stackEnv(
+		ctx: DriverContext,
+		wakerServerId: string | null = null
+	): GameServerStackEnv {
 		const { server } = ctx;
 		return {
 			GS_AGENT_TOKEN: ctx.agentToken,
@@ -80,20 +149,25 @@ export class AlchemyDriver implements ProvisionDriver {
 			GS_SERVER_ID: server._id.toString(),
 			GS_SLUG: server.slug,
 			GS_SSH_KEYS: this.options.sshKeys ?? undefined,
+			GS_WAKER_SERVER_ID:
+				ctx.action === "hibernate" && wakerServerId ? wakerServerId : undefined,
 		};
 	}
 
 	async run(ctx: DriverContext): Promise<DriverResult> {
 		const cliAction = ctx.action === "destroy" ? "destroy" : "deploy";
 		const stage = stageForSlug(ctx.server.slug);
+		const wakerServerId =
+			cliAction === "deploy" ? await this.wakerFor(ctx) : null;
 		const command = buildGameServerCommand(cliAction, {
-			env: this.stackEnv(ctx),
+			env: this.stackEnv(ctx, wakerServerId),
 			hcloudToken: this.options.hcloudToken,
 			repoRoot: this.options.repoRoot,
 			stage,
+			volumeGbFloor: ctx.server.hetzner?.volumeGb ?? null,
 		});
 		ctx.log(
-			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"})`
+			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`
 		);
 		const proc = Bun.spawn(command.cmd, {
 			cwd: command.cwd,
@@ -160,9 +234,16 @@ export class AlchemyDriver implements ProvisionDriver {
 		}
 		if (cliAction === "destroy") {
 			return {
-				hetzner: { firewallId: null, serverId: null, volumeId: null },
+				hetzner: {
+					firewallId: null,
+					floatingIpId: null,
+					serverId: null,
+					volumeGb: null,
+					volumeId: null,
+				},
 				ipv4: null,
 				ipv6: null,
+				wakerServerId: null,
 			};
 		}
 		const outputs = parseStackOutputs(output);
@@ -171,25 +252,7 @@ export class AlchemyDriver implements ProvisionDriver {
 			serverId: ctx.server._id.toString(),
 			stage,
 		});
-		const result: DriverResult = {
-			hetzner: {
-				...(outputs.firewallId ? { firewallId: outputs.firewallId } : {}),
-				...(outputs.volumeId ? { volumeId: outputs.volumeId } : {}),
-				serverId:
-					ctx.action === "hibernate"
-						? null
-						: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
-			},
-		};
-		if (outputs.ipv4) {
-			result.ipv4 = outputs.ipv4;
-		}
-		if (outputs.ipv6) {
-			result.ipv6 = outputs.ipv6;
-		}
-		if (outputs.hostname) {
-			result.hostname = outputs.hostname;
-		}
+		const result = deployResult(ctx, outputs, wakerServerId);
 		if (startsVm(ctx.action)) {
 			await this.awaitAgent(ctx, result);
 		}

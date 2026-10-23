@@ -27,6 +27,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { TRANSITIONAL_STATUSES } from "@/lib/server-status";
 
+import { GuardedLink, PanelNavigationProvider } from "./navigation-guard";
 import { buildPanelValue, PanelContext } from "./panel-context";
 import { PanelHeader } from "./panel-header";
 import { PanelNav } from "./panel-nav";
@@ -200,24 +201,28 @@ export function ServerPanelShell({
 
 	return (
 		<ServerSocketContext.Provider value={socket}>
-			<div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 sm:px-6">
-				<Breadcrumb className="font-mono text-xs">
-					<BreadcrumbList>
-						<BreadcrumbItem>
-							<BreadcrumbLink render={<Link href={routes.dashboard} />}>
-								Dashboard
-							</BreadcrumbLink>
-						</BreadcrumbItem>
-						<BreadcrumbSeparator />
-						<BreadcrumbItem>
-							<BreadcrumbPage className="max-w-[60vw] truncate">
-								{server?.name ?? "Server"}
-							</BreadcrumbPage>
-						</BreadcrumbItem>
-					</BreadcrumbList>
-				</Breadcrumb>
-				{content}
-			</div>
+			<PanelNavigationProvider>
+				<div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+					<Breadcrumb className="font-mono text-xs">
+						<BreadcrumbList>
+							<BreadcrumbItem>
+								<BreadcrumbLink
+									render={<GuardedLink href={routes.dashboard} />}
+								>
+									Dashboard
+								</BreadcrumbLink>
+							</BreadcrumbItem>
+							<BreadcrumbSeparator />
+							<BreadcrumbItem>
+								<BreadcrumbPage className="max-w-[60vw] truncate">
+									{server?.name ?? "Server"}
+								</BreadcrumbPage>
+							</BreadcrumbItem>
+						</BreadcrumbList>
+					</Breadcrumb>
+					{content}
+				</div>
+			</PanelNavigationProvider>
 		</ServerSocketContext.Provider>
 	);
 }

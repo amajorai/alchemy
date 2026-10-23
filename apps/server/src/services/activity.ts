@@ -1,7 +1,10 @@
 import { toObjectId } from "@alchemy/db/ids";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
 
+import type { ActivityEntryDto } from "@alchemy/shared/api";
+
 import { createLogger, errorMessage } from "../lib/logger";
+import { findUsers } from "./users";
 
 const log = createLogger("activity");
 
@@ -32,15 +35,9 @@ export async function logActivity(input: ActivityInput): Promise<void> {
 	}
 }
 
-export interface ActivityDto {
-	createdAt: string;
-	id: string;
-	message: string;
-	metadata: Record<string, unknown>;
-	type: string;
-	userId: string | null;
-}
+export type ActivityDto = ActivityEntryDto;
 
+/** Newest first; `actor` resolves the acting user (members are attributed, F5). */
 export async function listActivity(
 	serverId: string,
 	limit = 100
@@ -50,12 +47,19 @@ export async function listActivity(
 		.limit(Math.min(Math.max(limit, 1), 500))
 		.lean()
 		.exec();
-	return rows.map((row) => ({
-		createdAt: new Date(row.createdAt).toISOString(),
-		id: row._id.toString(),
-		message: row.message,
-		metadata: row.metadata ?? {},
-		type: row.type,
-		userId: row.userId ?? null,
-	}));
+	const actors = await findUsers(rows.map((row) => row.userId));
+	return rows.map((row) => {
+		const actor = row.userId ? actors.get(row.userId) : undefined;
+		return {
+			actor: actor
+				? { email: actor.email || null, id: actor.id, name: actor.name }
+				: null,
+			createdAt: new Date(row.createdAt).toISOString(),
+			id: row._id.toString(),
+			message: row.message,
+			metadata: row.metadata ?? {},
+			type: row.type,
+			userId: row.userId ?? null,
+		};
+	});
 }

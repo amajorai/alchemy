@@ -8,7 +8,11 @@
  *   Firewall · Volume (game data) · Floating IPv4 (stable address)
  *   · DNS A record `<slug>.<GS_DNS_ZONE>` (when a zone is configured)
  * Only while GS_RUNNING=true:
- *   Server (VM) · FloatingIpAssignment · Agent Service (systemd unit)
+ *   Server (VM) · Agent Service (systemd unit)
+ * FloatingIpAssignment "IpAssignment":
+ *   running → the VM; hibernated + GS_WAKER_SERVER_ID → the location's waker
+ *   VM (wake-on-connect, F1); hibernated without a waker → unassigned.
+ *   One logical id in every mode, so wake/hibernate retarget it in place.
  *
  * See packages/infra/README.md for the full semantics.
  */
@@ -80,7 +84,52 @@ export interface GameServerInputs {
 	readonly game: GameDefinition;
 	readonly options: GameServerStackOptions;
 	readonly plan: Plan;
+	/** Hetzner id of the location's waker VM (`GS_WAKER_SERVER_ID`), if any. */
+	readonly wakerServerId: number | undefined;
 }
+
+/** Where the Floating IP points for a given mode. */
+export type IpAssignmentTarget =
+	| { readonly kind: "vm" }
+	| { readonly kind: "waker"; readonly serverId: number }
+	| { readonly kind: "none" };
+
+/**
+ * Floating IP target: the VM while running; the waker while hibernated
+ * when one was passed; otherwise unassigned. Without a Floating IP
+ * (GS_STABLE_IP=false) there is nothing to assign: the waker cannot
+ * answer for an address that changes on every wake.
+ */
+export const ipAssignmentTarget = (input: {
+	readonly running: boolean;
+	readonly stableIp: boolean;
+	readonly wakerServerId: number | undefined;
+}): IpAssignmentTarget => {
+	if (!input.stableIp) {
+		return { kind: "none" };
+	}
+	if (input.running) {
+		return { kind: "vm" };
+	}
+	return input.wakerServerId === undefined
+		? { kind: "none" }
+		: { kind: "waker", serverId: input.wakerServerId };
+};
+
+/** The FloatingIpAssignment `server` for a target (a `{ serverId }` stub for the waker). */
+const assignmentServer = (
+	target: IpAssignmentTarget,
+	server: Server | undefined
+): Server | { serverId: number } | undefined => {
+	if (target.kind === "waker") {
+		return { serverId: target.serverId };
+	}
+	return target.kind === "vm" ? server : undefined;
+};
+
+/** Data Volume size: the plan's, never below the floor (or Hetzner's 10 GB minimum). */
+export const volumeSizeGb = (plan: Plan, volumeGbFloor: number): number =>
+	Math.max(plan.volumeGb, volumeGbFloor, 10);
 
 const LIST_SEPARATOR = /[,\n]/;
 
@@ -132,6 +181,18 @@ export const readGameServerInputs = (
 		}
 	}
 
+	const wakerServerId = env.GS_WAKER_SERVER_ID
+		? Number(env.GS_WAKER_SERVER_ID)
+		: undefined;
+	if (
+		wakerServerId !== undefined &&
+		!(Number.isSafeInteger(wakerServerId) && wakerServerId > 0)
+	) {
+		throw new Error(
+			`GS_WAKER_SERVER_ID must be a Hetzner server id (got "${env.GS_WAKER_SERVER_ID}")`
+		);
+	}
+
 	return {
 		env,
 		game,
@@ -144,6 +205,7 @@ export const readGameServerInputs = (
 			volumeGbFloor,
 		},
 		plan,
+		wakerServerId,
 	};
 };
 
@@ -190,7 +252,7 @@ export const gameFirewallRules = (
 };
 
 const gameServerProgram = Effect.gen(function* () {
-	const { env, game, options, plan } = yield* Effect.sync(() =>
+	const { env, game, options, plan, wakerServerId } = yield* Effect.sync(() =>
 		readGameServerInputs()
 	);
 	const running = env.GS_RUNNING === "true";
@@ -215,7 +277,7 @@ const gameServerProgram = Effect.gen(function* () {
 	// unique per fingerprint per project, so every stage after the first
 	// would find another stage's key and fail with OwnedBySomeoneElse.
 	const authorizedKeys = splitList(env.GS_SSH_KEYS);
-	const volumeSize = Math.max(plan.volumeGb, options.volumeGbFloor, 10);
+	const volumeSize = volumeSizeGb(plan, options.volumeGbFloor);
 
 	const floatingIp = options.stableIp
 		? yield* FloatingIp("Ip", {
@@ -268,14 +330,29 @@ const gameServerProgram = Effect.gen(function* () {
 		...(server ? { automount: false, server } : { location }),
 	}).pipe(RemovalPolicy.retain(options.retainVolume));
 
-	if (server) {
-		if (floatingIp) {
-			yield* FloatingIpAssignment("IpAssignment", {
-				floatingIp,
-				server,
-			});
-		}
+	// ---- Floating IP target ----------------------------------------------------
+	//
+	// Same logical id in every mode: hibernate (VM -> waker) and wake
+	// (waker -> new VM) are in-place updates (Alchemy unassigns, then
+	// assigns), never a delete + create. The waker is referenced with a
+	// plain `{ serverId }` stub: game-server stages are separate CLI runs,
+	// and the provisioner already knows the id (it must be the waker of
+	// this server's location — a Floating IP can only be assigned within its
+	// network zone).
+	const target = ipAssignmentTarget({
+		running: server !== undefined,
+		stableIp: floatingIp !== undefined,
+		wakerServerId,
+	});
+	const assignTo = assignmentServer(target, server);
+	if (floatingIp && assignTo) {
+		yield* FloatingIpAssignment("IpAssignment", {
+			floatingIp,
+			server: assignTo,
+		});
+	}
 
+	if (server) {
 		const bundleDir = yield* buildAgentBundle;
 		agent = yield* AgentService.pipe(
 			Effect.provideService(AgentDeployment, {
@@ -333,7 +410,11 @@ const gameServerProgram = Effect.gen(function* () {
 		running,
 		serverId: server?.id ?? null,
 		unitName: agent?.unitName ?? null,
+		/** Data Volume size (GB); only ever grows. */
+		volumeGb: volumeSize,
 		volumeId: volume.id,
+		/** Waker VM the Floating IP points at while hibernated; null otherwise. */
+		wakerServerId: target.kind === "waker" ? target.serverId : null,
 	};
 });
 

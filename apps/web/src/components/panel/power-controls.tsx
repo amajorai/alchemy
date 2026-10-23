@@ -70,7 +70,7 @@ function PowerButton({
 
 /** Start/Stop/Restart/Kill, Wake and Hibernate for the panel header. */
 export function PowerControls() {
-	const { server } = usePanel();
+	const { server, can } = usePanel();
 	const socket = useServerSocket();
 	const { power, wake, hibernate, busy, pendingPower } =
 		usePanelActions(server);
@@ -103,6 +103,10 @@ export function PowerControls() {
 			setConfirm(null);
 		}
 	}, []);
+
+	if (!can("power")) {
+		return null;
+	}
 
 	if (server.status === "hibernated" || server.status === "suspended") {
 		return (

@@ -4,11 +4,16 @@ import { browser } from "wxt/browser";
 
 import {
 	ApiRequestError,
+	canUse,
+	checkoutServer,
+	fetchWakerLocations,
 	getSessionUser,
+	isShared,
 	listServers,
 	powerServer,
 	type SessionUser,
 	wakeServer,
+	wakesOnConnect,
 } from "@/lib/api";
 import { gameLabel, isTransitional, serverBadge } from "@/lib/format";
 import { requestBadgeRefresh } from "@/lib/messages";
@@ -20,7 +25,13 @@ type ViewState =
 	| { kind: "loading" }
 	| { kind: "signed-out" }
 	| { kind: "error"; message: string }
-	| { kind: "ready"; servers: GameServerDto[]; user: SessionUser };
+	| {
+			kind: "ready";
+			servers: GameServerDto[];
+			user: SessionUser;
+			/** Undefined when the catalog could not be loaded. */
+			wakerLocations: string[] | undefined;
+	  };
 
 const BUSY_POLL_MS = 5000;
 const IDLE_POLL_MS = 20_000;
@@ -35,6 +46,9 @@ const ACTION_LABELS: Record<QuickAction, string> = {
 };
 
 function quickActionsFor(server: GameServerDto): QuickAction[] {
+	if (!canUse(server, "power")) {
+		return [];
+	}
 	if (server.status === "hibernated") {
 		return ["wake"];
 	}
@@ -108,10 +122,12 @@ function CopyButton({ text }: { text: string }) {
 function ServerItem({
 	onAction,
 	server,
+	wakerLocations,
 	webUrl,
 }: {
 	onAction: (server: GameServerDto, action: QuickAction) => Promise<void>;
 	server: GameServerDto;
+	wakerLocations: string[] | undefined;
 	webUrl: string;
 }) {
 	const [busy, setBusy] = useState(false);
@@ -137,6 +153,20 @@ function ServerItem({
 		() => openTab(`${webUrl}/servers/${encodeURIComponent(server.id)}`),
 		[webUrl, server.id]
 	);
+	const completePayment = useCallback(async () => {
+		setBusy(true);
+		setError(null);
+		try {
+			const { checkoutUrl } = await checkoutServer(server.id);
+			openTab(checkoutUrl);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Checkout failed");
+			setBusy(false);
+		}
+	}, [server.id]);
+	const shared = isShared(server);
+	const canPay =
+		server.status === "pending_payment" && canUse(server, "billing");
 
 	return (
 		<li className="server">
@@ -149,11 +179,24 @@ function ServerItem({
 				>
 					{server.name}
 				</button>
-				<span className={`badge badge-${badge.tone}`}>{badge.label}</span>
+				<span className="badges">
+					{shared ? (
+						<span className="badge badge-gray" title="Shared with you">
+							Shared
+						</span>
+					) : null}
+					<span className={`badge badge-${badge.tone}`}>{badge.label}</span>
+				</span>
 			</div>
 			<div className="server-meta">
 				{gameLabel(server.gameId)} · {server.location}
 			</div>
+			{wakesOnConnect(server, wakerLocations) ? (
+				<div className="muted small">Wakes when a player joins</div>
+			) : null}
+			{server.pendingPlanId ? (
+				<div className="warning small">Changing plan…</div>
+			) : null}
 			{server.connectAddress ? (
 				<CopyButton text={server.connectAddress} />
 			) : (
@@ -161,6 +204,18 @@ function ServerItem({
 					{server.statusMessage ?? "No address yet"}
 				</div>
 			)}
+			{canPay ? (
+				<div className="actions">
+					<button
+						className="btn btn-sm btn-primary"
+						disabled={busy}
+						onClick={completePayment}
+						type="button"
+					>
+						Complete payment
+					</button>
+				</div>
+			) : null}
 			{actions.length > 0 ? (
 				<div className="actions">
 					{actions.map((action) => (
@@ -185,8 +240,12 @@ async function fetchView(): Promise<ViewState> {
 		if (!user) {
 			return { kind: "signed-out" };
 		}
-		const servers = await listServers();
-		return { kind: "ready", servers, user };
+		const [servers, wakerLocations] = await Promise.all([
+			listServers(),
+			// The wake hint is optional: a catalog failure must not hide the list.
+			fetchWakerLocations().catch(() => undefined),
+		]);
+		return { kind: "ready", servers, user, wakerLocations };
 	} catch (error) {
 		if (error instanceof ApiRequestError && error.status === 401) {
 			return { kind: "signed-out" };
@@ -349,6 +408,7 @@ function App() {
 									key={server.id}
 									onAction={onAction}
 									server={server}
+									wakerLocations={view.wakerLocations}
 									webUrl={settings?.webUrl ?? ""}
 								/>
 							))}

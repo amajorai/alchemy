@@ -28,6 +28,12 @@ export type Port = z.infer<typeof PortSchema>;
 export const GameVariableSchema = z.object({
 	default: z.string(),
 	description: z.string().optional(),
+	/**
+	 * UI grouping. "workshop" (CS2/TF2 Steam Workshop) and "modpack"
+	 * (Minecraft Modrinth modpacks) are surfaced in the Mods tab instead of
+	 * Settings; undefined = general startup variable.
+	 */
+	group: z.enum(["workshop", "modpack"]).optional(),
 	key: z.string(),
 	label: z.string(),
 	options: z.array(z.string()).optional(),
@@ -160,6 +166,28 @@ export const GAMES: Record<GameId, GameDefinition> = {
 				type: "secret",
 				userEditable: true,
 			},
+			{
+				default: "",
+				description:
+					"Steam Workshop map id loaded on start (overrides Start map). joedwards32/cs2: CS2_HOST_WORKSHOP_MAP.",
+				group: "workshop",
+				key: "CS2_HOST_WORKSHOP_MAP",
+				label: "Workshop map ID",
+				requiresRestart: true,
+				type: "string",
+				userEditable: true,
+			},
+			{
+				default: "",
+				description:
+					"Steam Workshop collection id to download; switch maps with ds_workshop_listmaps / ds_workshop_changelevel.",
+				group: "workshop",
+				key: "CS2_HOST_WORKSHOP_COLLECTION",
+				label: "Workshop collection ID",
+				requiresRestart: true,
+				type: "string",
+				userEditable: true,
+			},
 		],
 	},
 	"minecraft-bedrock": {
@@ -263,6 +291,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 					"FORGE",
 					"NEOFORGE",
 					"QUILT",
+					"MODRINTH",
 				],
 				requiresRestart: true,
 				type: "enum",
@@ -308,6 +337,28 @@ export const GAMES: Record<GameId, GameDefinition> = {
 				label: "Online mode",
 				requiresRestart: true,
 				type: "boolean",
+				userEditable: true,
+			},
+			{
+				default: "",
+				description:
+					'Modrinth modpack slug, project id or page URL (used when Server type is MODRINTH), e.g. "cobblemon-fabric".',
+				group: "modpack",
+				key: "MODRINTH_MODPACK",
+				label: "Modrinth modpack",
+				requiresRestart: true,
+				type: "string",
+				userEditable: true,
+			},
+			{
+				default: "",
+				description:
+					"Optional modpack version id or number; empty = newest for the Minecraft version.",
+				group: "modpack",
+				key: "MODRINTH_VERSION",
+				label: "Modpack version",
+				requiresRestart: true,
+				type: "string",
 				userEditable: true,
 			},
 		],
@@ -394,6 +445,17 @@ export const GAMES: Record<GameId, GameDefinition> = {
 					"Game Server Login Token from steamcommunity.com/dev/managegameservers (app 440)",
 				key: "SRCDS_TOKEN",
 				label: "Steam GSLT",
+				requiresRestart: true,
+				type: "secret",
+				userEditable: true,
+			},
+			{
+				default: "",
+				description:
+					'Steam Web API key (steamcommunity.com/dev/apikey), required for Workshop maps. Then set Start map to "workshop/<id>".',
+				group: "workshop",
+				key: "SRCDS_WORKSHOP_AUTHKEY",
+				label: "Workshop API key",
 				requiresRestart: true,
 				type: "secret",
 				userEditable: true,

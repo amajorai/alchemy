@@ -12,8 +12,14 @@ import { createAiRoutes } from "./routes/ai";
 import { createBackupRoutes } from "./routes/backups";
 import { createCatalogRoutes } from "./routes/catalog";
 import { createFileRoutes } from "./routes/files";
+import { createInviteRoutes } from "./routes/invites";
+import { createMemberRoutes } from "./routes/members";
+import { createModRoutes } from "./routes/mods";
+import { createPlayerRoutes } from "./routes/players";
+import { createScheduleRoutes } from "./routes/schedules";
 import { createServerRoutes } from "./routes/servers";
 import { createSocketRoutes, isAllowedOrigin } from "./routes/socket";
+import { createWakerRoutes } from "./routes/waker";
 import { createTunnelRoutes } from "./tunnel/route";
 import type { AppDeps, AppEnv } from "./types";
 
@@ -79,8 +85,9 @@ export function createApp(deps: AppDeps) {
 		)
 	);
 
-	// Agent tunnel first: no CORS / session middleware on the agent path.
+	// Agent tunnel and waker API first: no CORS / session middleware there.
 	app.route("/", createTunnelRoutes(deps.hub));
+	app.route("/", createWakerRoutes(deps));
 
 	app.use(
 		evlog({
@@ -90,7 +97,13 @@ export function createApp(deps: AppDeps) {
 	const identifyUser = createAuthMiddleware(
 		auth as unknown as BetterAuthInstance,
 		{
-			exclude: ["/api/auth/**", "/health", "/api/catalog", "/agent/**"],
+			exclude: [
+				"/api/auth/**",
+				"/health",
+				"/api/catalog",
+				"/agent/**",
+				"/internal/**",
+			],
 			maskEmail: true,
 		}
 	);
@@ -172,12 +185,17 @@ export function createApp(deps: AppDeps) {
 	);
 	app.get("/", (c) => c.text("OK"));
 
-	app.route("/api/catalog", createCatalogRoutes(config.billingMode));
+	app.route("/api/catalog", createCatalogRoutes(config));
+	app.route("/api/invites", createInviteRoutes(deps));
 	// Socket route before the generic server routes (it authenticates itself during the upgrade).
 	app.route("/api/servers", createSocketRoutes(deps));
 	app.route("/", createAiRoutes(deps));
 	app.route("/api/servers", createFileRoutes(deps));
 	app.route("/api/servers", createBackupRoutes(deps));
+	app.route("/api/servers", createMemberRoutes(deps));
+	app.route("/api/servers", createScheduleRoutes(deps));
+	app.route("/api/servers", createPlayerRoutes(deps));
+	app.route("/api/servers", createModRoutes(deps));
 	app.route("/api/servers", createServerRoutes(deps));
 
 	return app;

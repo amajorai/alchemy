@@ -1,13 +1,16 @@
 import { z } from "zod";
 
 import { GameIdSchema } from "./games";
+import { ServerAccessSchema } from "./permissions";
 import { LocationIdSchema, PlanIdSchema } from "./plans";
+import { PlayersSnapshotSchema } from "./players";
 import {
 	BackupSchema,
 	FileEntrySchema,
 	PowerStateSchema,
 	StatsSchema,
 } from "./protocol";
+import { ScheduleDtoSchema } from "./schedules";
 
 /**
  * Public REST + WebSocket contract between the browser / native / extension
@@ -52,8 +55,58 @@ import {
  *   POST   /api/servers/:id/ai                   -> AI SDK UI message stream (server-admin assistant)
  *   GET    /api/servers/:id/ws                   -> WebSocket, frames: ServerSocketMessage (server -> client),
  *                                                   ClientSocketMessage (client -> server)
+ *   GET    /api/servers/:id/activity?limit=      -> { activity: ActivityEntryDto[] }
+ *   POST   /api/servers/:id/redeploy             -> GameServerDto
  *
- * Errors: non-2xx with body `ApiError`.
+ * ---- v2 ------------------------------------------------------------------
+ * Every `/api/servers/:id/*` route requires the permission in [brackets]
+ * (see `@alchemy/shared/permissions`; owners hold all). Members without
+ * any access get 404, members lacking the permission get 403 `forbidden`.
+ * Routes above: GET server/console/stats/jobs/activity [console.read for
+ * console/stats; none for GET /:id, jobs, activity], PATCH [settings],
+ * DELETE [delete], power/hibernate/wake/reinstall [power], command
+ * [console.write], files GET/download [files.read], other files
+ * [files.write], backups [backups], ai [any; tools filtered], ws [any;
+ * frames filtered], redeploy [power].
+ *
+ *   PATCH  /api/servers/:id      UpdateServerInput (+ autoWake) -> GameServerDto       [settings]
+ *   POST   /api/servers/:id/checkout             -> CheckoutResponse                     [billing]  (F7c: only pending_payment; reuses an open Polar checkout or creates a new one)
+ *   POST   /api/servers/:id/plan  ChangePlanInput -> ChangePlanResponse                  [billing]  (F6)
+ *
+ *   GET    /api/servers/:id/members              -> MembersResponse                      [owner]    (F5)
+ *   POST   /api/servers/:id/members/invites CreateInviteInput -> CreateInviteResponse   [owner]
+ *   DELETE /api/servers/:id/members/invites/:inviteId -> { ok }                        [owner]    (revoke)
+ *   PATCH  /api/servers/:id/members/:memberId UpdateMemberInput -> MemberDto           [owner]
+ *   DELETE /api/servers/:id/members/:memberId    -> { ok }                              [owner, or the member itself = leave]
+ *   DELETE /api/servers/:id/members/me          -> { ok }                              [member: leave; `me` = SELF_MEMBER_ID]
+ *   GET    /api/invites/:token                   -> InvitePreview                        (signed in; any email)
+ *   POST   /api/invites/:token/accept            -> AcceptInviteResponse                 (signed in; session email must equal invite email)
+ *
+ *   GET    /api/servers/:id/schedules            -> SchedulesResponse                    [schedules] (F2)
+ *   POST   /api/servers/:id/schedules CreateScheduleInput -> ScheduleDto               [schedules]
+ *   PATCH  /api/servers/:id/schedules/:scheduleId UpdateScheduleInput -> ScheduleDto   [schedules]
+ *   DELETE /api/servers/:id/schedules/:scheduleId -> { ok }                             [schedules]
+ *   POST   /api/servers/:id/schedules/:scheduleId/run -> ScheduleDto (lastRun.status "running") [schedules]
+ *
+ *   GET    /api/servers/:id/players              -> PlayersSnapshot                      [players]  (F3)
+ *   POST   /api/servers/:id/players/action PlayerActionInput -> PlayerActionResponse   [players]
+ *   GET    /api/servers/:id/players/lists        -> PlayerListsResponse                  [players]  (ops/whitelist/banned files, parsed)
+ *
+ *   GET    /api/servers/:id/mods                 -> InstalledModsResponse                [mods]     (F4)
+ *   GET    /api/servers/:id/mods/search?query=&offset=&limit=&sort= -> ModSearchResponse [mods]
+ *   GET    /api/servers/:id/mods/projects/:projectId/versions -> ModVersionsResponse   [mods]
+ *   POST   /api/servers/:id/mods/install InstallModInput -> InstallModResponse          [mods]
+ *   POST   /api/servers/:id/mods/remove RemoveModInput -> { ok }                         [mods]
+ *
+ * Internal (no session; `Authorization: Bearer <WAKER_TOKEN>`, see `@alchemy/shared/waker`):
+ *   GET    /internal/waker/v1/assignments        -> WakerAssignmentsResponse
+ *   POST   /internal/waker/v1/wake  WakeRequest  -> WakeResponse
+ *
+ * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
+ * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
+ * `plan_change_invalid` (400, details: { code: PlanChangeErrorCode }),
+ * `upload_limit` (429, too many concurrent uploads), `mods_unsupported`
+ * (409, server type cannot load mods), `invite_invalid` (404/410).
  */
 
 export const ServerStatusSchema = z.enum([
@@ -83,12 +136,26 @@ export const ServerStatusSchema = z.enum([
 ]);
 export type ServerStatus = z.infer<typeof ServerStatusSchema>;
 
+export const AutoWakeSchema = z.object({
+	/** Wake the server when a player tries to join while hibernated (F1). */
+	enabled: z.boolean(),
+});
+export type AutoWake = z.infer<typeof AutoWakeSchema>;
+
 export const GameServerDtoSchema = z.object({
+	/**
+	 * What the calling user may do (F5). Always set by v2 APIs; absent from
+	 * older APIs, which only return owned servers — use `serverAccess(dto)`
+	 * from `@alchemy/shared/permissions` to read it.
+	 */
+	access: ServerAccessSchema.optional(),
 	agentConnected: z.boolean(),
 	autoHibernate: z.object({
 		enabled: z.boolean(),
 		idleMinutes: z.number().int().min(5).max(1440),
 	}),
+	/** Wake-on-connect setting (F1). Absent from pre-v2 APIs (= disabled). */
+	autoWake: AutoWakeSchema.optional(),
 	billing: z.object({
 		currentPeriodEnd: z.string().nullable(),
 		mode: z.enum(["subscription", "usage", "free"]),
@@ -105,6 +172,11 @@ export const GameServerDtoSchema = z.object({
 	lastSeenAt: z.string().nullable(),
 	location: LocationIdSchema,
 	name: z.string(),
+	/**
+	 * Target plan of an in-progress plan change (F6): set when the change is
+	 * accepted, cleared once the redeploy with the new plan succeeded.
+	 */
+	pendingPlanId: PlanIdSchema.nullable().optional(),
 	planId: PlanIdSchema,
 	powerState: PowerStateSchema.nullable(),
 	/** DNS-safe short id, also the Alchemy stage suffix (`gs-<slug>`). */
@@ -140,10 +212,80 @@ export const UpdateServerInputSchema = z.object({
 			idleMinutes: z.number().int().min(5).max(1440),
 		})
 		.optional(),
+	autoWake: AutoWakeSchema.optional(),
 	name: z.string().trim().min(2).max(48).optional(),
 	variables: z.record(z.string(), z.string()).optional(),
 });
 export type UpdateServerInput = z.infer<typeof UpdateServerInputSchema>;
+
+/** POST /api/servers/:id/plan (F6). */
+export const ChangePlanInputSchema = z.object({
+	planId: PlanIdSchema,
+});
+export type ChangePlanInput = z.infer<typeof ChangePlanInputSchema>;
+
+export const ChangePlanResponseSchema = z.object({
+	/**
+	 * How the change is applied: "immediate" (hibernated server: the next
+	 * wake uses the new plan), "redeploy" (VM replaced now via a redeploy
+	 * job), "hibernate_then_redeploy" (Volume grows: hibernate, then
+	 * redeploy so the Volume is resized while detached).
+	 */
+	apply: z.enum(["immediate", "redeploy", "hibernate_then_redeploy"]),
+	/** Polar subscription updated (subscription mode); proration per Polar default. */
+	billingUpdated: z.boolean(),
+	server: GameServerDtoSchema,
+});
+export type ChangePlanResponse = z.infer<typeof ChangePlanResponseSchema>;
+
+/** POST /api/servers/:id/checkout (F7c). */
+export const CheckoutResponseSchema = z.object({
+	checkoutUrl: z.string(),
+	server: GameServerDtoSchema,
+});
+export type CheckoutResponse = z.infer<typeof CheckoutResponseSchema>;
+
+/** GET /api/servers/:id/activity entry; `actor` resolves `userId` (F5). */
+export const ActivityEntryDtoSchema = z.object({
+	actor: z
+		.object({
+			email: z.string().nullable(),
+			id: z.string(),
+			name: z.string(),
+		})
+		.nullable()
+		.optional(),
+	createdAt: z.string(),
+	id: z.string(),
+	message: z.string(),
+	metadata: z.record(z.string(), z.unknown()),
+	type: z.string(),
+	userId: z.string().nullable(),
+});
+export type ActivityEntryDto = z.infer<typeof ActivityEntryDtoSchema>;
+
+/** GET /api/servers/:id/players/lists (F3): parsed list files (missing file = []). */
+export const PlayerListsResponseSchema = z.object({
+	lists: z.array(
+		z.object({
+			entries: z.array(
+				z.object({
+					/** Extra info: op level, ban reason/expiry, … */
+					detail: z.string().nullable(),
+					name: z.string(),
+					uuid: z.string().nullable(),
+				})
+			),
+			key: z.string(),
+			label: z.string(),
+			path: z.string(),
+		})
+	),
+});
+export type PlayerListsResponse = z.infer<typeof PlayerListsResponseSchema>;
+
+/** Per-user concurrent multipart uploads (F7a). */
+export const MAX_CONCURRENT_UPLOADS_PER_USER = 3;
 
 export const PowerActionSchema = z.enum(["start", "stop", "restart", "kill"]);
 export type PowerAction = z.infer<typeof PowerActionSchema>;
@@ -206,6 +348,18 @@ export const ServerSocketMessageSchema = z.discriminatedUnion("type", [
 	}),
 	z.object({ backup: BackupSchema, type: z.literal("backup") }),
 	z.object({ message: z.string(), type: z.literal("error") }),
+	/** Player list changed (F3); only sent to sockets with the `players` permission. */
+	z.object({ players: PlayersSnapshotSchema, type: z.literal("players") }),
+	/** A schedule changed or its run progressed (F2); `schedules` permission only. */
+	z.object({ schedule: ScheduleDtoSchema, type: z.literal("schedule") }),
+	/**
+	 * The caller's access changed (F5). With `access: null` the membership
+	 * was removed: the server closes the socket (code 4403) right after.
+	 */
+	z.object({
+		access: ServerAccessSchema.nullable(),
+		type: z.literal("access"),
+	}),
 ]);
 export type ServerSocketMessage = z.infer<typeof ServerSocketMessageSchema>;
 
@@ -250,5 +404,16 @@ export const GameServerStackEnvSchema = z.object({
 	GS_SLUG: z.string().regex(/^[a-z0-9-]{3,40}$/),
 	/** Optional comma separated SSH public keys for operator break-glass access. */
 	GS_SSH_KEYS: z.string().optional(),
+	/**
+	 * Numeric Hetzner server id of the location's waker VM (F1). When set
+	 * and GS_RUNNING=false, the stack assigns the Floating IP to the waker
+	 * (`FloatingIpAssignment({ floatingIp, server: { serverId } })`) so
+	 * players reach the "sleeping" responder. Omitted: the IP stays
+	 * unassigned while hibernated (pre-v2 behavior).
+	 */
+	GS_WAKER_SERVER_ID: z
+		.string()
+		.regex(/^[1-9]\d{0,11}$/)
+		.optional(),
 });
 export type GameServerStackEnv = z.infer<typeof GameServerStackEnvSchema>;

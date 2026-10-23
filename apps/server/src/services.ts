@@ -1,13 +1,19 @@
 import { createAuth } from "@alchemy/auth";
 import { createPolarClient } from "@alchemy/auth/lib/payments";
 import { createDb, syncIndexes } from "@alchemy/db";
-
+import { MAX_CONCURRENT_UPLOADS_PER_USER } from "@alchemy/shared/api";
+import { WAKE_REQUESTS_PER_MINUTE } from "@alchemy/shared/waker";
 import { BillingService } from "./billing/service";
 import { type AppConfig, loadConfig } from "./config";
 import { ENV } from "./env.server";
+
+import { createResendTransport, createVerificationSender } from "./lib/email";
 import { TokenBucketLimiter } from "./lib/rate-limit";
+import { UploadSlots } from "./lib/upload-slots";
 import { JobQueue } from "./provisioner/queue";
 import { ServerBus } from "./realtime/bus";
+import { Scheduler } from "./scheduler/scheduler";
+import { ModrinthClient } from "./services/modrinth";
 import { ServerStore } from "./services/server-store";
 import { createAgentHooks } from "./tunnel/agent-hooks";
 import { TunnelHub } from "./tunnel/hub";
@@ -37,6 +43,8 @@ export async function createServices(
 		store,
 		successUrl: config.polarSuccessUrl,
 	});
+	const email = createResendTransport(config.resendApiKey, config.emailFrom);
+	const sendVerificationEmail = createVerificationSender(email, config.nodeEnv);
 	const auth = createAuth(
 		{
 			BETTER_AUTH_SECRET: config.betterAuthSecret,
@@ -51,6 +59,7 @@ export async function createServices(
 		{
 			desktopOrigins: config.corsOrigins.slice(1),
 			polarProducts: config.polarProducts,
+			...(sendVerificationEmail ? { sendVerificationEmail } : {}),
 			webhooks: billing.webhookHandlers(),
 		}
 	);
@@ -68,12 +77,37 @@ export async function createServices(
 		billing,
 		bus,
 		config,
+		email,
 		hub,
-		limits: {
-			commands: new TokenBucketLimiter({ capacity: 20, refillPerSecond: 2 }),
-			files: new TokenBucketLimiter({ capacity: 60, refillPerSecond: 5 }),
-		},
+		limits: createLimits(),
+		modrinth: new ModrinthClient({
+			userAgent: `alchemy-game-cloud/2.0 (${config.publicWebUrl})`,
+		}),
 		queue,
+		scheduler: new Scheduler({ billing, bus, hub, queue, store }),
 		store,
+		uploads: new UploadSlots(MAX_CONCURRENT_UPLOADS_PER_USER),
+	};
+}
+
+const HOUR_SECONDS = 3600;
+
+/** Per-key token buckets (in-memory; one API instance). */
+export function createLimits(): AppDeps["limits"] {
+	return {
+		checkout: new TokenBucketLimiter({
+			capacity: 10,
+			refillPerSecond: 10 / HOUR_SECONDS,
+		}),
+		commands: new TokenBucketLimiter({ capacity: 20, refillPerSecond: 2 }),
+		files: new TokenBucketLimiter({ capacity: 60, refillPerSecond: 5 }),
+		invites: new TokenBucketLimiter({
+			capacity: 20,
+			refillPerSecond: 20 / HOUR_SECONDS,
+		}),
+		wake: new TokenBucketLimiter({
+			capacity: WAKE_REQUESTS_PER_MINUTE,
+			refillPerSecond: WAKE_REQUESTS_PER_MINUTE / 60,
+		}),
 	};
 }

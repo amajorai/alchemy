@@ -22,16 +22,20 @@ import { useQuery } from "@tanstack/react-query";
 import {
 	Archive,
 	Bot,
+	CalendarClock,
 	CreditCard,
 	FileText,
 	History,
 	type LucideIcon,
 	Moon,
 	Power,
+	Puzzle,
 	RefreshCw,
 	Server,
 	Settings,
 	SquareTerminal,
+	UserPlus,
+	Users,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
@@ -56,6 +60,10 @@ const ICONS: [prefix: string, icon: LucideIcon][] = [
 	["wake", Moon],
 	["ai", Bot],
 	["server.updated", Settings],
+	["schedule", CalendarClock],
+	["players", Users],
+	["mods", Puzzle],
+	["members", UserPlus],
 	["server", Server],
 	["provision", Server],
 ];
@@ -103,6 +111,14 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 					>
 						{formatAgo(entry.createdAt)}
 					</time>
+					{entry.actor ? (
+						<>
+							{" · "}
+							<span title={entry.actor.email ?? undefined}>
+								{entry.actor.name}
+							</span>
+						</>
+					) : null}
 					{" · "}
 					<code className="font-mono">{entry.type}</code>
 				</p>

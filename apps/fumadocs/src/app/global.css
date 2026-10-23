@@ -7,6 +7,8 @@ html {
 }
 
 html > body[data-scroll-locked] {
+  /* biome-ignore lint/complexity/noImportantStyles: overrides the inline style set by react-remove-scroll */
   margin-right: 0px !important;
+  /* biome-ignore lint/complexity/noImportantStyles: overrides the inline style set by react-remove-scroll */
   --removed-body-scroll-bar-size: 0px !important;
 }

@@ -1,7 +1,11 @@
 "use client";
 
 import type { GameServerDto } from "@alchemy/shared/api";
-import { formatCents } from "@alchemy/shared/plans";
+import {
+	PERMISSION_LABELS,
+	type Permission,
+} from "@alchemy/shared/permissions";
+import { formatCents, PLANS } from "@alchemy/shared/plans";
 import {
 	Alert,
 	AlertDescription,
@@ -14,6 +18,7 @@ import {
 	CloudOff,
 	CreditCard,
 	Loader2,
+	Lock,
 	Moon,
 	RefreshCw,
 	ServerCrash,
@@ -28,7 +33,8 @@ import { formatRelativeTime } from "@/lib/format";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { routes } from "@/lib/routes";
 import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
-import { useBillingEnabled } from "@/lib/use-billing";
+import { useBillingEnabled, useWakerAvailable } from "@/lib/use-billing";
+import { useCompleteCheckout } from "@/lib/use-checkout";
 
 import { agentAvailable, usePanel } from "./panel-context";
 import { usePanelActions } from "./use-panel-actions";
@@ -74,8 +80,10 @@ function ScreenFrame({
 }
 
 export function HibernatedScreen() {
-	const { server, plan } = usePanel();
+	const { server, plan, can } = usePanel();
 	const billingEnabled = useBillingEnabled();
+	const wakerAvailable = useWakerAvailable(server.location);
+	const autoWake = wakerAvailable && (server.autoWake?.enabled ?? false);
 	const { wake } = usePanelActions(server);
 	const onWake = useCallback(() => wake.mutate(), [wake]);
 	const waking = server.status === "waking";
@@ -86,30 +94,30 @@ export function HibernatedScreen() {
 	} else if (hibernating) {
 		title = "Hibernating…";
 	}
+	let actions: ReactNode = null;
+	if (waking || hibernating) {
+		actions = (
+			<Button disabled size="lg" variant="outline">
+				<Loader2 className="animate-spin" />
+				{waking ? "Recreating VM" : "Saving and shutting down"}
+			</Button>
+		);
+	} else if (can("power")) {
+		actions = (
+			<Button
+				className="h-11 px-6 text-sm"
+				disabled={wake.isPending}
+				onClick={onWake}
+				size="lg"
+			>
+				{wake.isPending ? <Loader2 className="animate-spin" /> : <Sunrise />}
+				Wake server
+			</Button>
+		);
+	}
 	return (
 		<ScreenFrame
-			actions={
-				waking || hibernating ? (
-					<Button disabled size="lg" variant="outline">
-						<Loader2 className="animate-spin" />
-						{waking ? "Recreating VM" : "Saving and shutting down"}
-					</Button>
-				) : (
-					<Button
-						className="h-11 px-6 text-sm"
-						disabled={wake.isPending}
-						onClick={onWake}
-						size="lg"
-					>
-						{wake.isPending ? (
-							<Loader2 className="animate-spin" />
-						) : (
-							<Sunrise />
-						)}
-						Wake server
-					</Button>
-				)
-			}
+			actions={actions}
 			icon={<Moon className="size-6" />}
 			title={title}
 			tone="info"
@@ -126,11 +134,21 @@ export function HibernatedScreen() {
 				Waking recreates the VM from the volume, which usually takes 1–2
 				minutes. Players connect to the same address as before.
 			</p>
+			{autoWake && !waking ? (
+				<p className="mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-foreground text-xs">
+					<Sunrise className="size-3.5" />
+					Wakes automatically when a player joins
+				</p>
+			) : null}
 		</ScreenFrame>
 	);
 }
 
 export function PendingPaymentScreen() {
+	const { server, can } = usePanel();
+	const checkout = useCompleteCheckout(server.id);
+	const onCheckout = useCallback(() => checkout.mutate(), [checkout]);
+	const canPay = can("billing");
 	return (
 		<ScreenFrame
 			actions={
@@ -142,9 +160,16 @@ export function PendingPaymentScreen() {
 					>
 						Back to dashboard
 					</Button>
-					<Button nativeButton={false} render={<Link href={routes.deploy()} />}>
-						Start a new deploy
-					</Button>
+					{canPay ? (
+						<Button disabled={checkout.isPending} onClick={onCheckout}>
+							{checkout.isPending ? (
+								<Loader2 className="animate-spin" />
+							) : (
+								<CreditCard />
+							)}
+							Complete payment
+						</Button>
+					) : null}
 				</>
 			}
 			icon={<CreditCard className="size-6" />}
@@ -153,11 +178,60 @@ export function PendingPaymentScreen() {
 			<p>
 				We haven't received a payment confirmation for this server yet. If you
 				just completed checkout, this page updates automatically within a few
-				seconds. If you closed the checkout, delete this server from Settings
-				and deploy again.
+				seconds.
+				{canPay
+					? " If you closed the checkout, reopen it with Complete payment."
+					: " The owner needs to complete the checkout."}
 			</p>
 		</ScreenFrame>
 	);
+}
+
+/** Full-page notice for a tab the user has no permission for (F5). */
+export function NoPermissionScreen({
+	permission,
+}: {
+	permission: Permission | "owner";
+}) {
+	const { basePath } = usePanel();
+	const label =
+		permission === "owner" ? "Owner" : PERMISSION_LABELS[permission].label;
+	return (
+		<ScreenFrame
+			actions={
+				<Button
+					nativeButton={false}
+					render={<Link href={basePath as Route} />}
+					variant="outline"
+				>
+					Back to overview
+				</Button>
+			}
+			icon={<Lock className="size-6" />}
+			title="You don't have access to this"
+		>
+			<p>
+				{permission === "owner"
+					? "Only the server owner can use this page."
+					: `This needs the "${label}" permission. Ask the server owner to grant it.`}
+			</p>
+		</ScreenFrame>
+	);
+}
+
+/** Render children only with `permission` (UI only; the API enforces it too). */
+export function PermissionGate({
+	permission,
+	children,
+}: {
+	permission: Permission;
+	children: ReactNode;
+}) {
+	const { can } = usePanel();
+	if (!can(permission)) {
+		return <NoPermissionScreen permission={permission} />;
+	}
+	return children;
 }
 
 export function ProvisioningScreen() {
@@ -409,6 +483,21 @@ export function AgentGate({ children }: { children: ReactNode }) {
 export function ConnectionBanner() {
 	const { server } = usePanel();
 	const socket = useServerSocket();
+	const pendingPlan = server.pendingPlanId
+		? PLANS[server.pendingPlanId]
+		: undefined;
+	if (pendingPlan && server.status !== "error") {
+		return (
+			<Alert>
+				<Loader2 className="animate-spin" />
+				<AlertTitle>Changing plan…</AlertTitle>
+				<AlertDescription>
+					Moving to {pendingPlan.name}. The server hibernates and comes back on
+					the new plan in a few minutes.
+				</AlertDescription>
+			</Alert>
+		);
+	}
 	if (server.status === "unreachable") {
 		return (
 			<Alert variant="destructive">

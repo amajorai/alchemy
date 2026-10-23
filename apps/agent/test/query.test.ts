@@ -1,5 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { buildInfoRequest, parseA2sResponse, queryA2s } from "../src/query/a2s";
+import {
+	buildInfoRequest,
+	buildPlayerRequest,
+	parseA2sResponse,
+	queryA2s,
+	queryA2sInfo,
+	queryA2sPlayers,
+	SplitReassembler,
+} from "../src/query/a2s";
 import {
 	decodeVarInt,
 	encodeVarInt,
@@ -33,6 +41,56 @@ function infoPacket(players: number, max: number, bots: number): Uint8Array {
 		0x01,
 	]);
 }
+
+/** S2A_PLAYER packet: count, then index, name, int32 LE score, float32 LE duration. */
+function playersPacket(
+	players: { duration: number; name: string; score: number }[]
+): Uint8Array {
+	const enc = new TextEncoder();
+	const bytes: number[] = [0xff, 0xff, 0xff, 0xff, 0x44, players.length];
+	players.forEach((player, index) => {
+		const tail = new DataView(new ArrayBuffer(8));
+		tail.setInt32(0, player.score, true);
+		tail.setFloat32(4, player.duration, true);
+		bytes.push(
+			index,
+			...enc.encode(`${player.name}\0`),
+			...new Uint8Array(tail.buffer)
+		);
+	});
+	return Uint8Array.from(bytes);
+}
+
+/** Split `payload` into Source multi-packet datagrams (FE FF FF FF, id, total, number, size). */
+function splitPackets(
+	payload: Uint8Array,
+	id: number,
+	parts: number
+): Uint8Array[] {
+	const size = Math.ceil(payload.length / parts);
+	const out: Uint8Array[] = [];
+	for (let i = 0; i < parts; i += 1) {
+		const header = new DataView(new ArrayBuffer(12));
+		header.setUint32(0, 0xff_ff_ff_fe, true);
+		header.setUint32(4, id, true);
+		header.setUint8(8, parts);
+		header.setUint8(9, i);
+		header.setUint16(10, 1248, true);
+		out.push(
+			Uint8Array.from([
+				...new Uint8Array(header.buffer),
+				...payload.subarray(i * size, (i + 1) * size),
+			])
+		);
+	}
+	return out;
+}
+
+const MANY_PLAYERS = Array.from({ length: 40 }, (_, i) => ({
+	duration: 60.6 + i,
+	name: `player_with_a_long_name_${i}`,
+	score: i - 3,
+}));
 
 const sockets: { close: () => void }[] = [];
 afterAll(() => {
@@ -105,6 +163,130 @@ describe("a2s", () => {
 			max: 24,
 			online: 6,
 		});
+	});
+});
+
+describe("a2s players and multi-packet replies", () => {
+	test("parses S2A_PLAYER", () => {
+		expect(
+			parseA2sResponse(
+				playersPacket([
+					{ duration: 12.4, name: "Heavy", score: 5 },
+					{ duration: 0, name: "", score: 0 },
+				])
+			)
+		).toEqual({
+			players: [
+				{ durationSeconds: 12, name: "Heavy", score: 5 },
+				{ durationSeconds: 0, name: "", score: 0 },
+			],
+			type: "players",
+		});
+		expect(buildPlayerRequest()).toEqual(
+			Uint8Array.from([0xff, 0xff, 0xff, 0xff, 0x55, 0xff, 0xff, 0xff, 0xff])
+		);
+	});
+
+	test("reassembles 3 parts out of order, drops compressed and bad splits", () => {
+		const payload = playersPacket(MANY_PLAYERS);
+		const [a, b, c] = splitPackets(payload, 0x12_34, 3) as [
+			Uint8Array,
+			Uint8Array,
+			Uint8Array,
+		];
+		const splits = new SplitReassembler();
+		expect(splits.push(c)).toBeNull();
+		expect(splits.push(a)).toBeNull();
+		expect(splits.pending).toBe(1);
+		const joined = splits.push(b);
+		expect(joined).toEqual(payload);
+		expect(splits.pending).toBe(0);
+		const parsed = parseA2sResponse(joined as Uint8Array);
+		expect(parsed?.type === "players" && parsed.players).toHaveLength(40);
+
+		// Single packets pass through untouched.
+		expect(splits.push(infoPacket(1, 2, 0))).toEqual(infoPacket(1, 2, 0));
+		// bzip2-compressed (bit 31 of the id) is not supported.
+		const [compressed] = splitPackets(payload, 0x80_00_00_01, 2);
+		expect(splits.push(compressed as Uint8Array)).toBeNull();
+		expect(splits.pending).toBe(0);
+		// More than 16 parts, or a number past the total, is rejected.
+		const [tooMany] = splitPackets(payload, 7, 17);
+		expect(splits.push(tooMany as Uint8Array)).toBeNull();
+		const bad = Uint8Array.from(a);
+		bad[9] = 5;
+		expect(splits.push(bad)).toBeNull();
+		expect(splits.pending).toBe(0);
+	});
+
+	test("incomplete splits expire", () => {
+		const splits = new SplitReassembler(100);
+		const [first, second] = splitPackets(playersPacket(MANY_PLAYERS), 9, 2) as [
+			Uint8Array,
+			Uint8Array,
+		];
+		expect(splits.push(first, 0)).toBeNull();
+		// Arrives after the reassembly timeout: the old part was dropped.
+		expect(splits.push(second, 1000)).toBeNull();
+		expect(splits.pending).toBe(1);
+	});
+
+	test("A2S_PLAYER and A2S_INFO over UDP with challenges and split replies", async () => {
+		const challenge = Uint8Array.from([1, 3, 3, 7]);
+		const challengeReply = Uint8Array.from([
+			0xff,
+			0xff,
+			0xff,
+			0xff,
+			0x41,
+			...challenge,
+		]);
+		const server = await Bun.udpSocket({
+			hostname: "127.0.0.1",
+			socket: {
+				data(sock, data, port, address) {
+					const bytes = new Uint8Array(data);
+					const hasChallenge =
+						bytes.length >= 4 &&
+						challenge.every((b, i) => bytes[bytes.length - 4 + i] === b);
+					if (!hasChallenge) {
+						sock.send(challengeReply, port, address);
+						return;
+					}
+					if (bytes[4] === 0x55) {
+						const parts = splitPackets(playersPacket(MANY_PLAYERS), 42, 3);
+						for (const part of [parts[2], parts[0], parts[1]]) {
+							sock.send(part as Uint8Array, port, address);
+						}
+						return;
+					}
+					for (const part of splitPackets(infoPacket(40, 64, 2), 43, 2)) {
+						sock.send(part, port, address);
+					}
+				},
+			},
+		});
+		sockets.push(server);
+		const players = await queryA2sPlayers("127.0.0.1", server.port, 2000);
+		expect(players).toHaveLength(40);
+		expect(players?.[39]).toEqual({
+			durationSeconds: 100,
+			name: "player_with_a_long_name_39",
+			score: 36,
+		});
+		expect(await queryA2sInfo("127.0.0.1", server.port, 2000)).toEqual({
+			bots: 2,
+			max: 64,
+			name: "My Server",
+			players: 40,
+		});
+	});
+
+	test("unreachable servers resolve null", async () => {
+		const server = await Bun.udpSocket({ hostname: "127.0.0.1" });
+		const { port } = server;
+		server.close();
+		expect(await queryA2sPlayers("127.0.0.1", port, 300)).toBeNull();
 	});
 });
 
