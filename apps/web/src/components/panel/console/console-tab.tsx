@@ -71,7 +71,7 @@ function QuickChip({
 	const onClick = useCallback(() => onPick(command), [command, onPick]);
 	const button = (
 		<Button
-			className="font-mono"
+			className="rounded-full font-mono"
 			disabled={disabled}
 			onClick={onClick}
 			size="xs"
@@ -230,12 +230,12 @@ function ConsolePanel() {
 	const chips = quickCommands(game.id);
 
 	return (
-		<div className="flex flex-col border bg-card">
+		<div className="flex flex-col overflow-hidden rounded-xl border">
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-				<div className="flex items-center gap-2 text-xs">
+				<div className="flex items-center gap-2 font-mono text-xs">
 					<span
 						className={cn(
-							"size-2 rounded-full",
+							"size-1.5 rounded-full",
 							socket.connected ? "bg-emerald-500" : "bg-muted-foreground/50"
 						)}
 					/>
@@ -256,7 +256,7 @@ function ConsolePanel() {
 				</div>
 			</div>
 			<XtermView
-				className="h-[55vh] min-h-72 w-full overflow-hidden p-2"
+				className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-3"
 				subscribe={subscribeConsole}
 			/>
 			<div className="space-y-2 border-t p-3">

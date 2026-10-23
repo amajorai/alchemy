@@ -19,6 +19,7 @@ import type { RuntimeDriver } from "./runtime/types";
 import { StatsCollector } from "./stats";
 import { Tunnel } from "./tunnel";
 import { UploadManager } from "./uploads";
+import { waitForVolume } from "./volume";
 
 const log = createLogger("agent");
 
@@ -84,6 +85,7 @@ function createDriver(config: AgentConfig): RuntimeDriver {
 export async function startAgent(config: AgentConfig): Promise<Agent> {
 	setLogLevel(config.logLevel);
 	registerSecret(config.token);
+	await waitForVolume([config.dataDir, config.backupDir]);
 	await mkdir(config.dataDir, { recursive: true });
 	await mkdir(config.backupDir, { recursive: true });
 	await mkdir(config.stateDir, { mode: 0o700, recursive: true });

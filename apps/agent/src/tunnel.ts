@@ -84,6 +84,11 @@ export class Tunnel {
 	private readonly buffer = new EventBuffer();
 	private ws: WebSocket | null = null;
 	private ready = false;
+	/**
+	 * The control plane drops event frames until it has processed `hello`
+	 * and sent `welcome`, so events stay buffered until then.
+	 */
+	private welcomed = false;
 	private stopped = false;
 	private attempt = 0;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -122,6 +127,7 @@ export class Tunnel {
 			clearInterval(this.watchdog);
 		}
 		this.ready = false;
+		this.welcomed = false;
 		try {
 			this.ws?.close(1000, "agent shutting down");
 		} catch {
@@ -130,9 +136,18 @@ export class Tunnel {
 		this.ws = null;
 	}
 
-	/** Reset the reconnect backoff (called once the control plane accepted us). */
+	/**
+	 * Called on `welcome`: reset the reconnect backoff and flush the events
+	 * buffered while disconnected or during the handshake.
+	 */
 	markHealthy(): void {
 		this.attempt = 0;
+		this.welcomed = true;
+		for (const frame of this.buffer.drain()) {
+			if (!this.send(frame)) {
+				this.buffer.push(frame);
+			}
+		}
 	}
 
 	/** Send a frame now if connected (rpc results / pongs are dropped otherwise). */
@@ -149,10 +164,10 @@ export class Tunnel {
 		}
 	}
 
-	/** Send an event, buffering it while disconnected. */
+	/** Send an event, buffering it until the control plane has welcomed us. */
 	sendEvent(payload: AgentEvent): void {
 		const frame: EventFrame = { payload, ts: Date.now(), type: "event" };
-		if (!this.send(frame)) {
+		if (!(this.welcomed && this.send(frame))) {
 			this.buffer.push(frame);
 		}
 	}
@@ -213,17 +228,14 @@ export class Tunnel {
 			return;
 		}
 		ws.send(JSON.stringify(hello));
+		// Rpc results and pongs may flow now; events wait for `welcome`.
 		this.ready = true;
-		for (const frame of this.buffer.drain()) {
-			if (!this.send(frame)) {
-				this.buffer.push(frame);
-			}
-		}
 	}
 
 	private handleClose(): void {
 		const lived = this.openedAt ? Date.now() - this.openedAt : 0;
 		this.ready = false;
+		this.welcomed = false;
 		this.ws = null;
 		this.openedAt = 0;
 		if (lived >= STABLE_AFTER_MS) {

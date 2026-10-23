@@ -65,6 +65,7 @@ export default function PricingPage() {
 		<>
 			<Section className="pb-12">
 				<SectionHeading
+					align="center"
 					description="Every plan is a dedicated Hetzner Cloud VM. Pay a flat monthly price, or go serverless: pay per running hour and a fraction of a cent while hibernated."
 					eyebrow="Pricing"
 					title="One VM per server. No surprises."
@@ -73,10 +74,10 @@ export default function PricingPage() {
 			</Section>
 
 			<Section className="pt-0">
-				<h2 className="mb-6 font-semibold text-2xl tracking-tight">
+				<h2 className="mb-6 font-semibold text-2xl tracking-[-0.03em]">
 					Compare plans
 				</h2>
-				<div className="overflow-x-auto border">
+				<div className="overflow-x-auto rounded-xl border">
 					<Table>
 						<TableHeader>
 							<TableRow>
@@ -85,7 +86,7 @@ export default function PricingPage() {
 									<TableHead
 										className={cn(
 											"min-w-28",
-											plan.highlight && "text-violet-600 dark:text-violet-400"
+											plan.highlight && "text-foreground"
 										)}
 										key={plan.id}
 									>
@@ -101,7 +102,9 @@ export default function PricingPage() {
 										{row.label}
 									</TableCell>
 									{PLAN_LIST.map((plan) => (
-										<TableCell key={plan.id}>{row.value(plan)}</TableCell>
+										<TableCell className="font-mono text-xs" key={plan.id}>
+											{row.value(plan)}
+										</TableCell>
 									))}
 								</TableRow>
 							))}
@@ -109,7 +112,7 @@ export default function PricingPage() {
 								<TableRow key={game.id}>
 									<TableCell>
 										<span className="flex items-center gap-2">
-											<GameIcon className="size-5" gameId={game.id} />
+											<GameIcon className="size-6" gameId={game.id} />
 											{game.name}
 										</span>
 									</TableCell>
@@ -138,7 +141,7 @@ export default function PricingPage() {
 			</Section>
 
 			<Section className="pt-0">
-				<SectionHeading title="Billing questions" />
+				<SectionHeading className="mb-8" title="Billing questions" />
 				<Faq
 					items={[
 						{
@@ -174,14 +177,14 @@ function SupportCell({
 }) {
 	if (recommended) {
 		return (
-			<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+			<span className="inline-flex items-center gap-1 text-foreground text-xs">
 				<Star className="size-3.5 fill-current" /> Recommended
 			</span>
 		);
 	}
 	if (supported) {
 		return (
-			<span className="inline-flex items-center gap-1">
+			<span className="inline-flex items-center gap-1 text-muted-foreground text-xs">
 				<Check className="size-3.5" /> Supported
 			</span>
 		);

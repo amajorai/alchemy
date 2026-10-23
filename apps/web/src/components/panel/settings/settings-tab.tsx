@@ -237,12 +237,14 @@ function BillingCard() {
 						: ""}
 				</CardDescription>
 			</CardHeader>
-			<CardFooter>
-				<Button disabled={opening} onClick={openPortal} variant="outline">
-					{opening ? <Loader2 className="animate-spin" /> : <CreditCard />}
-					Manage billing
-				</Button>
-			</CardFooter>
+			{server.billing.mode === "free" ? null : (
+				<CardFooter>
+					<Button disabled={opening} onClick={openPortal} variant="outline">
+						{opening ? <Loader2 className="animate-spin" /> : <CreditCard />}
+						Manage billing
+					</Button>
+				</CardFooter>
+			)}
 		</Card>
 	);
 }
@@ -282,6 +284,12 @@ function ReinstallAction() {
 					Recreates the container from a fresh image. Optionally wipes all game
 					data.
 				</p>
+				{server.agentConnected ? null : (
+					<p className="text-muted-foreground text-xs">
+						Needs a connected agent. If the deploy failed, use Retry deployment
+						on the panel instead.
+					</p>
+				)}
 			</div>
 			<Button
 				disabled={!server.agentConnected}

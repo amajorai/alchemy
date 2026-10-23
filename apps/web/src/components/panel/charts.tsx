@@ -68,7 +68,7 @@ export function AreaChart({
 		>
 			<defs>
 				<linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
-					<stop offset="0%" stopColor="currentColor" stopOpacity="0.35" />
+					<stop offset="0%" stopColor="currentColor" stopOpacity="0.14" />
 					<stop offset="100%" stopColor="currentColor" stopOpacity="0" />
 				</linearGradient>
 			</defs>
@@ -118,7 +118,7 @@ export function MeterBar({
 	className?: string;
 }) {
 	const value = clampPercent(percent);
-	let tone = "bg-emerald-500";
+	let tone = "bg-foreground";
 	if (value >= 90) {
 		tone = "bg-red-500";
 	} else if (value >= 75) {
@@ -129,11 +129,17 @@ export function MeterBar({
 			aria-valuemax={100}
 			aria-valuemin={0}
 			aria-valuenow={Math.round(value)}
-			className={cn("h-1 w-full overflow-hidden bg-muted", className)}
+			className={cn(
+				"h-1 w-full overflow-hidden rounded-full bg-foreground/10",
+				className
+			)}
 			role="progressbar"
 		>
 			<div
-				className={cn("h-full transition-[width] duration-500", tone)}
+				className={cn(
+					"h-full rounded-full transition-[width] duration-500",
+					tone
+				)}
 				style={{ width: `${value}%` }}
 			/>
 		</div>

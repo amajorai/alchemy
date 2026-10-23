@@ -13,7 +13,6 @@ import {
 	CircleDashed,
 	Clock,
 	Loader2,
-	PartyPopper,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -48,8 +47,10 @@ export function SuccessView() {
 	if (!serverId) {
 		return (
 			<div className="mx-auto flex w-full max-w-xl flex-col items-center px-4 py-24 text-center">
-				<PartyPopper className="size-10 text-violet-500" />
-				<h1 className="mt-6 font-semibold text-3xl tracking-tight">
+				<span className="flex size-12 items-center justify-center rounded-full border">
+					<Check className="size-5" />
+				</span>
+				<h1 className="mt-8 font-semibold text-3xl tracking-[-0.04em]">
 					Payment successful
 				</h1>
 				<p className="mt-3 text-muted-foreground">
@@ -57,7 +58,10 @@ export function SuccessView() {
 					provisioning starts.
 				</p>
 				<Link
-					className={cn(buttonVariants({ size: "lg" }), "mt-8")}
+					className={cn(
+						buttonVariants({ size: "lg" }),
+						"mt-8 rounded-full px-5"
+					)}
 					href={routes.dashboard}
 				>
 					Go to dashboard <ArrowRight />
@@ -161,11 +165,11 @@ function ProvisioningLog({
 	return (
 		<div
 			aria-label="Provisioning log"
-			className="max-h-64 overflow-auto border-t bg-zinc-950 p-4"
+			className="max-h-64 overflow-auto border-t bg-black p-4"
 			ref={logRef}
 			role="log"
 		>
-			<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-zinc-300 leading-relaxed">
+			<pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-neutral-300 leading-relaxed">
 				{logTail}
 			</pre>
 		</div>
@@ -228,14 +232,15 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 	const copy = progressCopy(data, slowPayment);
 
 	return (
-		<div className="mx-auto w-full max-w-3xl px-4 py-14">
+		<div className="mx-auto w-full max-w-3xl px-4 py-14 sm:px-6">
 			<div className="flex items-center gap-4">
-				<GameIcon className="size-14" gameId={data.gameId} />
+				<GameIcon className="size-12" gameId={data.gameId} />
 				<div className="min-w-0">
-					<p className="text-muted-foreground text-sm">
-						{game?.name} · {location.flag} {location.city}
+					<p className="font-mono text-muted-foreground text-xs">
+						{game?.name} · {location.city}{" "}
+						<span className="uppercase">{location.id}</span>
 					</p>
-					<h1 className="truncate font-semibold text-3xl tracking-tight">
+					<h1 className="truncate font-semibold text-3xl tracking-[-0.04em]">
 						{data.name}
 					</h1>
 				</div>
@@ -246,7 +251,10 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 				/>
 			</div>
 
-			<div aria-live="polite" className="mt-10 border bg-card">
+			<div
+				aria-live="polite"
+				className="mt-10 overflow-hidden rounded-xl border"
+			>
 				<div className="border-b p-5">
 					<h2 className="font-medium">{copy.title}</h2>
 					<p
@@ -266,10 +274,9 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 							<li className="flex items-center gap-3 text-sm" key={step.status}>
 								<span
 									className={cn(
-										"flex size-6 items-center justify-center border",
-										done &&
-											"border-emerald-500/50 bg-emerald-500/10 text-emerald-500",
-										active && "border-violet-500/50 text-violet-500"
+										"flex size-6 items-center justify-center rounded-full border",
+										done && "border-foreground bg-foreground text-background",
+										active && "border-amber-500/60 text-amber-500"
 									)}
 								>
 									<StepIcon
@@ -290,9 +297,7 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 				<ProvisioningLog enabled={provisioning} serverId={serverId} />
 				{ready && data.connectAddress ? (
 					<div className="flex flex-wrap items-center justify-between gap-3 border-t p-5">
-						<span className="text-muted-foreground text-sm">
-							Connect address
-						</span>
+						<span className="label-caps">Connect address</span>
 						<span className="flex min-w-0 items-center gap-1">
 							<code className="truncate font-mono text-sm">
 								{data.connectAddress}

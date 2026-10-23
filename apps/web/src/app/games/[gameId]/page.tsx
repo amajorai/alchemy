@@ -20,7 +20,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { GameIcon, gameGradient } from "@/components/game-icon";
+import { GameIcon } from "@/components/game-icon";
 import { Section } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
 import { formatMemory, formatRate } from "@/lib/format";
@@ -88,37 +88,33 @@ export default async function GamePage({
 			<div className="relative overflow-hidden border-b">
 				<div
 					aria-hidden
-					className="absolute inset-0 opacity-20 dark:opacity-25"
-					style={{ background: gameGradient(game.id, 160) }}
+					className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
 				/>
-				<div
-					aria-hidden
-					className="absolute inset-0 bg-gradient-to-b from-transparent to-background"
-				/>
-				<div className="relative mx-auto max-w-7xl px-4 py-20 sm:py-24">
-					<GameIcon className="size-16" gameId={game.id} />
-					<h1 className="mt-6 max-w-3xl text-balance font-semibold text-4xl tracking-tight sm:text-5xl">
+				<div className="relative mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-28">
+					<div className="flex items-center gap-3">
+						<GameIcon className="size-12" gameId={game.id} />
+						<span className="label-caps">{game.shortName} hosting</span>
+					</div>
+					<h1 className="mt-8 max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
 						{game.name} servers, deployed in seconds
 					</h1>
-					<p className="mt-4 max-w-2xl text-lg text-muted-foreground">
+					<p className="mt-5 max-w-2xl text-base text-muted-foreground leading-relaxed sm:text-lg">
 						{game.description}
 					</p>
-					<div className="mt-8 flex flex-wrap items-center gap-3">
+					<div className="mt-10 flex flex-wrap items-center gap-4">
 						<Link
 							className={cn(
 								buttonVariants({ size: "lg" }),
-								"h-11 px-5 text-sm"
+								"h-10 rounded-full px-5 text-sm"
 							)}
 							href={routes.deploy({ game: game.id })}
 						>
 							Deploy {game.shortName} server <ArrowRight />
 						</Link>
 						{from === null ? null : (
-							<span className="text-muted-foreground text-sm">
+							<span className="font-mono text-muted-foreground text-xs">
 								from{" "}
-								<span className="font-semibold text-foreground">
-									{formatCents(from)}
-								</span>
+								<span className="text-foreground">{formatCents(from)}</span>
 								/mo
 							</span>
 						)}
@@ -126,20 +122,20 @@ export default async function GamePage({
 				</div>
 			</div>
 
-			<Section className="grid gap-10 lg:grid-cols-3">
-				<div className="space-y-10 lg:col-span-2">
+			<Section className="grid gap-10 py-16 sm:py-20 lg:grid-cols-3">
+				<div className="min-w-0 space-y-12 lg:col-span-2">
 					<div>
-						<h2 className="mb-4 font-semibold text-xl tracking-tight">
+						<h2 className="mb-2 font-semibold text-xl tracking-[-0.03em]">
 							Startup variables
 						</h2>
 						<p className="mb-4 text-muted-foreground text-sm">
 							Set these during deploy or change them any time from the panel.
 							Every other setting lives in editable config files.
 						</p>
-						<div className="divide-y border">
+						<div className="divide-y overflow-hidden rounded-xl border">
 							{game.variables.map((variable) => (
 								<div
-									className="flex flex-col gap-1 p-4 sm:flex-row sm:items-center sm:justify-between"
+									className="flex flex-col gap-2 p-4 transition-colors hover:bg-foreground/[0.02] sm:flex-row sm:items-center sm:justify-between"
 									key={variable.key}
 								>
 									<div>
@@ -159,10 +155,10 @@ export default async function GamePage({
 										) : null}
 									</div>
 									<div className="flex items-center gap-2 text-xs">
-										<span className="border px-1.5 py-0.5 text-muted-foreground">
+										<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] text-muted-foreground uppercase tracking-wider">
 											{VARIABLE_TYPE_LABEL[variable.type]}
 										</span>
-										<code className="max-w-64 truncate bg-muted px-1.5 py-0.5">
+										<code className="max-w-64 truncate rounded-md border bg-foreground/[0.03] px-1.5 py-0.5 font-mono">
 											{variablePreview(variable)}
 										</code>
 									</div>
@@ -172,16 +168,19 @@ export default async function GamePage({
 					</div>
 
 					<div>
-						<h2 className="mb-4 font-semibold text-xl tracking-tight">
+						<h2 className="mb-4 font-semibold text-xl tracking-[-0.03em]">
 							Quick config files
 						</h2>
-						<ul className="grid gap-2 sm:grid-cols-2">
+						<ul className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2">
 							{game.configFiles.map((file) => (
 								<li
-									className="flex items-center gap-3 border p-3 text-sm"
+									className="flex items-center gap-3 bg-background p-4 text-sm"
 									key={file.path}
 								>
-									<FileCog className="size-4 text-muted-foreground" />
+									<FileCog
+										className="size-4 shrink-0 text-muted-foreground"
+										strokeWidth={1.5}
+									/>
 									<span>
 										{file.label}
 										<span className="block font-mono text-muted-foreground text-xs">
@@ -194,9 +193,9 @@ export default async function GamePage({
 					</div>
 				</div>
 
-				<aside className="space-y-6">
-					<div className="border p-5">
-						<h2 className="mb-4 font-medium">Technical details</h2>
+				<aside className="space-y-6 lg:sticky lg:top-20 lg:self-start">
+					<div className="rounded-xl border p-5">
+						<h2 className="label-caps mb-5">Technical details</h2>
 						<dl className="space-y-3 text-sm">
 							<div className="flex items-start gap-3">
 								<Network className="mt-0.5 size-4 text-muted-foreground" />
@@ -232,7 +231,7 @@ export default async function GamePage({
 						</dl>
 						{game.docsUrl ? (
 							<a
-								className="mt-5 inline-flex items-center gap-1.5 text-sm text-violet-600 hover:underline dark:text-violet-400"
+								className="mt-5 inline-flex items-center gap-1.5 text-[13px] text-foreground underline-offset-4 hover:underline"
 								href={game.docsUrl}
 								rel="noopener"
 								target="_blank"
@@ -242,15 +241,15 @@ export default async function GamePage({
 						) : null}
 					</div>
 
-					<div className="border p-5">
-						<h2 className="mb-4 font-medium">
+					<div className="rounded-xl border p-5">
+						<h2 className="label-caps mb-5">
 							{recommended.length ? "Recommended plans" : "Compatible plans"}
 						</h2>
 						<ul className="space-y-2">
 							{featured.map((plan) => (
 								<li key={plan.id}>
 									<Link
-										className="flex items-center justify-between border p-3 text-sm transition-colors hover:border-foreground/30"
+										className="flex items-center justify-between rounded-lg border p-3 text-sm transition-colors hover:border-foreground/25 hover:bg-foreground/[0.03]"
 										href={routes.deploy({ game: game.id, plan: plan.id })}
 									>
 										<span>
@@ -261,10 +260,10 @@ export default async function GamePage({
 											</span>
 										</span>
 										<span className="text-right">
-											<span className="font-semibold">
+											<span className="font-medium font-mono">
 												{formatCents(plan.priceMonthlyCents)}
 											</span>
-											<span className="block text-muted-foreground text-xs">
+											<span className="block font-mono text-[11px] text-muted-foreground">
 												or {formatRate(plan.priceHourlyCents)}/h
 											</span>
 										</span>

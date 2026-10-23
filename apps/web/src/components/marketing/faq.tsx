@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { Plus } from "lucide-react";
 
 export interface FaqItem {
 	answer: React.ReactNode;
@@ -7,17 +7,17 @@ export interface FaqItem {
 
 export function Faq({ items }: { items: FaqItem[] }) {
 	return (
-		<div className="mx-auto max-w-3xl divide-y border-y">
+		<div className="divide-y border-y">
 			{items.map((item) => (
 				<details
-					className="group py-1 [&_summary::-webkit-details-marker]:hidden"
+					className="group [&_summary::-webkit-details-marker]:hidden"
 					key={item.question}
 				>
-					<summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 font-medium text-base outline-none focus-visible:underline">
+					<summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 font-medium text-[15px] outline-none transition-colors hover:text-foreground focus-visible:underline">
 						{item.question}
-						<ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
+						<Plus className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-open:rotate-45" />
 					</summary>
-					<div className="pb-5 text-muted-foreground text-sm leading-relaxed">
+					<div className="max-w-3xl pb-6 text-muted-foreground text-sm leading-relaxed">
 						{item.answer}
 					</div>
 				</details>

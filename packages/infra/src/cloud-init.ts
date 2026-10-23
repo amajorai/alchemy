@@ -14,6 +14,10 @@
 
 const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._/:@-]{0,254}$/i;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+/** One OpenSSH public key line: `<type> <base64> [comment]`, printable ASCII only. */
+const SSH_PUBLIC_KEY =
+	/^(?:ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+(?: [\x20-\x7e]*)?$/;
+const AUTHORIZED_KEYS_DELIMITER = "ALCHEMY_AUTHORIZED_KEYS";
 
 const shellQuote = (value: string): string =>
 	`'${value.replaceAll("'", `'"'"'`)}'`;
@@ -81,6 +85,31 @@ fi
 `;
 };
 
+/**
+ * Operator break-glass keys (GS_SSH_KEYS) go straight into root's
+ * authorized_keys instead of being Hetzner SSH keys: Hetzner keys are unique
+ * per fingerprint per project, so one key cannot be owned by every
+ * per-server stage.
+ */
+const authorizedKeysSection = (keys: readonly string[]): string => {
+	if (keys.length === 0) {
+		return "";
+	}
+	for (const key of keys) {
+		if (!SSH_PUBLIC_KEY.test(key) || key.includes(AUTHORIZED_KEYS_DELIMITER)) {
+			throw new Error(`Refusing to embed invalid SSH public key "${key}"`);
+		}
+	}
+	return `
+# Operator break-glass SSH keys.
+install -d -m 700 /root/.ssh
+cat >> /root/.ssh/authorized_keys <<'${AUTHORIZED_KEYS_DELIMITER}'
+${keys.join("\n")}
+${AUTHORIZED_KEYS_DELIMITER}
+chmod 600 /root/.ssh/authorized_keys
+`;
+};
+
 const DOCKER_SECTION = `
 # Docker Engine (official convenience script, falling back to Ubuntu's docker.io).
 if ! command -v docker >/dev/null 2>&1; then
@@ -139,6 +168,8 @@ systemd-run --unit=alchemy-prepull --collect --no-block /bin/sh -c ${shellQuote(
 };
 
 export interface GameUserDataOptions {
+	/** Operator public keys appended to root's authorized_keys. */
+	readonly authorizedKeys?: readonly string[];
 	/** Floating IPv4 to configure on the primary interface (stable address mode). */
 	readonly floatingIpv4?: string;
 	/** Docker image of the game, pre-pulled in the background. */
@@ -149,6 +180,7 @@ export interface GameUserDataOptions {
 export const gameServerUserData = (options: GameUserDataOptions): string =>
 	[
 		COMMON_HEADER,
+		authorizedKeysSection(options.authorizedKeys ?? []),
 		options.floatingIpv4 ? floatingIpSection(options.floatingIpv4) : "",
 		DOCKER_SECTION,
 		BUN_SECTION,

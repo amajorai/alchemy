@@ -46,7 +46,7 @@ Validated with `GameServerStackEnvSchema` (`@alchemy/shared/api`) from
 | `GS_AGENT_TOKEN`, `GS_CONTROL_PLANE_URL` | agent credentials / tunnel base URL |
 | `GS_RUNNING` | `"true"` = VM up, `"false"` = hibernated |
 | `GS_DNS_ZONE` | optional: creates `A <slug>.<GS_DNS_ZONE>`; may be a subdomain of a Hetzner zone (`play.example.com` in zone `example.com`). The zone must already exist in Hetzner DNS (same project as `HCLOUD_TOKEN`); it is looked up, never created/deleted. |
-| `GS_SSH_KEYS` | optional comma/newline separated operator public keys (`Hetzner.SshKey` each) |
+| `GS_SSH_KEYS` | optional comma/newline separated operator public keys, appended to root's `authorized_keys` by cloud-init (not `Hetzner.SshKey`s: Hetzner keys are unique per fingerprint per project, so per-server stages cannot each own one) |
 
 Optional, additive knobs (not part of the shared contract; the provisioner's
 `buildGameServerCommand` forwards the platform-wide ones from its own env):
@@ -69,10 +69,12 @@ Always declared (they survive hibernation):
   `GS_SSH_ALLOWED_CIDRS`)**, not only when `GS_SSH_KEYS` is set: Alchemy deploys
   and updates the agent unit over SSH with the Server's Alchemy-managed deploy
   key. Password auth is disabled (Hetzner + our sshd drop-in).
-- `SshKey` × n — from `GS_SSH_KEYS` (injected at VM create).
 - `Volume "Data"` — ext4, `max(plan.volumeGb, GS_VOLUME_GB, 10)` GB, in
-  `GS_LOCATION`. Attached to the VM at create (`volumes`) and mounted by the
-  agent Service at `/mnt/gamevol` (`MountVolume`, fstab `nofail`). The agent
+  `GS_LOCATION`. While running it declares `server` = the VM (so a Volume
+  update never detaches it from the running VM; the Server itself does not
+  list `volumes`, so a create-first VM replacement does not try to attach a
+  Volume the old VM still holds); while hibernated it is detached. Mounted by
+  the agent Service at `/mnt/gamevol` (`MountVolume`, fstab `nofail`). The agent
   keeps game data in `/mnt/gamevol/data` and backups in `/mnt/gamevol/backups`.
 - `FloatingIp "Ip"` (IPv4, home location `GS_LOCATION`) — the stable address.
 - `RecordSet "Dns"` — `A <slug>[.<prefix>]` → the Floating IP, TTL 60 (only with
@@ -128,8 +130,8 @@ one), `ipv6` (VM `/64`, null when hibernated), `serverId` (Hetzner id or null),
   Volume, Floating IP and DNS record stay. Ask the agent to stop the game
   gracefully (RPC) **before** hibernating; the SIGTERM path is a fallback.
 - `GS_RUNNING=true` deploy: a new VM is created (new VM IPv4/IPv6, same
-  Floating IP and DNS), cloud-init configures it, the Volume is attached at
-  create, then the agent unit is installed and mounts the Volume at
+  Floating IP and DNS), cloud-init configures it, the Volume is attached to
+  it, then the agent unit is installed and mounts the Volume at
   `/mnt/gamevol`. Data is exactly as it was.
 - Redeploying an already-running server is a no-op unless something changed;
   the agent unit restarts only when its env or code hash (service bundle +
@@ -137,8 +139,8 @@ one), `ipv6` (VM `/64`, null when hibernated), `serverId` (Hetzner id or null),
 - **Volume size**: Hetzner Volumes can only grow. A smaller `size` plans a
   REPLACE (new empty Volume, old one deleted). Plans never shrink in the
   catalog today; if a server moves to a plan with a smaller `volumeGb`, pass
-  `GS_VOLUME_GB=<current size>`. Growing happens in place (while running the
-  Volume resource reconcile briefly detaches it — resize while hibernated).
+  `GS_VOLUME_GB=<current size>`. Growing happens in place and keeps the
+  attachment (the filesystem is not grown automatically: `resize2fs` it).
 - **Destroy** (`alchemy destroy`): deletes everything, **including the Volume
   and its data** (`RemovalPolicy` = destroy). Set `GS_RETAIN_VOLUME=true` on the
   destroy run to keep the Volume (Alchemy forgets it; delete it manually later).
@@ -204,7 +206,7 @@ bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.t
 Resources: `Firewall "ControlFirewall"` (80/443 tcp, 443 udp, ICMP, 22 tcp from
 `PLATFORM_SSH_ALLOWED_CIDRS`), `Volume "State"` (ext4, mounted at
 `/mnt/platform`, **retained on destroy** unless `PLATFORM_DESTROY_STATE=true`),
-`Server "control"` (`PLATFORM_SERVER_TYPE`=cpx31, delete protection on,
+`Server "control"` (`PLATFORM_SERVER_TYPE`=cpx32, delete protection on,
 cloud-init installs git, build tools, Bun and Caddy), `Website.Nextjs "Web"`
 (`apps/web`, `next build` on the deploying machine, unit on :3000 with
 `NEXT_PUBLIC_SERVER_URL=https://api.<domain>`), `PlatformSupervisor` Service,
@@ -225,7 +227,7 @@ backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
 | `PLATFORM_DOMAIN` | required | `app.<d>` / `api.<d>` (override with `PLATFORM_APP_HOST`/`PLATFORM_API_HOST`) |
 | `PLATFORM_REPO_URL`, `PLATFORM_REPO_REF` | required, `main` | what the API runs (use a commit SHA in CI) |
 | `PLATFORM_GIT_TOKEN` | – | for private https repos |
-| `PLATFORM_LOCATION`, `PLATFORM_SERVER_TYPE`, `PLATFORM_STATE_VOLUME_GB` | `nbg1`, `cpx31`, `20` | |
+| `PLATFORM_LOCATION`, `PLATFORM_SERVER_TYPE`, `PLATFORM_STATE_VOLUME_GB` | `nbg1`, `cpx32`, `20` | |
 | `PLATFORM_SSH_KEYS`, `PLATFORM_SSH_ALLOWED_CIDRS` | –, anywhere | |
 | `PLATFORM_DNS_ZONE`, `PLATFORM_DNS_ZONE_ID` | – | existing Hetzner zone for `app`/`api` records |
 | `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |

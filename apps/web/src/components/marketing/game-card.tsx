@@ -4,10 +4,10 @@ import {
 	PLAN_LIST,
 	planSupportsGame,
 } from "@alchemy/shared/plans";
-import { ArrowRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 
-import { GameIcon, gameGradient } from "@/components/game-icon";
+import { GameIcon } from "@/components/game-icon";
 import { routes } from "@/lib/routes";
 
 export function startingPrice(game: GameDefinition): number | null {
@@ -19,54 +19,44 @@ export function startingPrice(game: GameDefinition): number | null {
 
 export function GameCard({ game }: { game: GameDefinition }) {
 	const from = startingPrice(game);
+	const gamePort = game.ports.find((p) => p.name === "game");
 	return (
-		<div className="group relative flex flex-col overflow-hidden border bg-card transition-colors hover:border-foreground/25">
-			<div
-				aria-hidden
-				className="h-1 w-full opacity-80"
-				style={{ background: gameGradient(game.id, 90) }}
-			/>
-			<div className="flex flex-1 flex-col gap-4 p-5">
-				<div className="flex items-center gap-3">
-					<GameIcon className="size-11" gameId={game.id} />
-					<div>
-						<h3 className="font-semibold text-base">
-							<Link
-								className="after:absolute after:inset-0"
-								href={routes.game(game.id)}
-							>
-								{game.name}
-							</Link>
-						</h3>
-						<p className="font-mono text-muted-foreground text-xs">
-							{game.ports
-								.find((p) => p.name === "game")
-								?.protocol.toUpperCase()}{" "}
-							{game.ports.find((p) => p.name === "game")?.port}
-						</p>
-					</div>
-				</div>
-				<p className="flex-1 text-muted-foreground text-sm">
-					{game.description}
-				</p>
-				<div className="flex items-center justify-between">
-					<span className="text-sm">
-						{from === null ? null : (
-							<>
-								<span className="text-muted-foreground">from </span>
-								<span className="font-semibold">{formatCents(from)}</span>
-								<span className="text-muted-foreground">/mo</span>
-							</>
-						)}
-					</span>
+		<div className="group relative flex flex-col bg-background p-6 transition-colors hover:bg-foreground/[0.03]">
+			<div className="flex items-start justify-between">
+				<GameIcon className="size-10" gameId={game.id} />
+				<ArrowUpRight className="size-4 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground group-hover:opacity-100" />
+			</div>
+			<h3 className="mt-6 font-medium text-[15px] tracking-[-0.01em]">
+				<Link
+					className="after:absolute after:inset-0"
+					href={routes.game(game.id)}
+				>
+					{game.name}
+				</Link>
+			</h3>
+			<p className="mt-2 line-clamp-3 flex-1 text-muted-foreground text-sm leading-relaxed">
+				{game.description}
+			</p>
+			<div className="mt-6 flex items-center justify-between font-mono text-muted-foreground text-xs">
+				<span>
+					{gamePort
+						? `${gamePort.port}/${gamePort.protocol.toLowerCase()}`
+						: null}
+				</span>
+				<span className="flex items-center gap-3">
+					{from === null ? null : (
+						<span>
+							from <span className="text-foreground">{formatCents(from)}</span>
+							/mo
+						</span>
+					)}
 					<Link
-						className="relative z-10 inline-flex items-center gap-1 font-medium text-sm text-violet-600 hover:underline dark:text-violet-400"
+						className="relative z-10 text-foreground underline-offset-4 hover:underline"
 						href={routes.deploy({ game: game.id })}
 					>
-						Deploy{" "}
-						<ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+						Deploy
 					</Link>
-				</div>
+				</span>
 			</div>
 		</div>
 	);

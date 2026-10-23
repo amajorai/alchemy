@@ -74,8 +74,13 @@ async function exists(path: string): Promise<boolean> {
  * the root: absolute paths, NUL bytes and `..` are rejected, and the deepest
  * existing ancestor is realpath()ed so a symlink cannot escape. Components
  * below the deepest existing ancestor do not exist yet, so they cannot be
- * symlinks (modulo races with the game process, which runs unprivileged
- * inside its container).
+ * symlinks at check time.
+ *
+ * This is a first-line check only: the game process (and plugin/mod code in
+ * its container) shares the data dir and can swap a directory for a symlink
+ * between this check and the syscall that uses the returned path. Containment
+ * against that race comes from running every mutation as the game's file
+ * owner (see owned.ts), not from this realpath.
  */
 export async function resolveSafePath(
 	root: string,

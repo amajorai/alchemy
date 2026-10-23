@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
-import { rename, rm } from "node:fs/promises";
 import { isIP } from "node:net";
 import { AgentError } from "./errors";
+import { createOwnedFile, type OwnerScope } from "./owned";
 import { randomId } from "./util";
 
 export const MAX_PULL_BYTES = 20 * 1024 * 1024 * 1024;
@@ -216,7 +216,11 @@ async function fetchFollowingRedirects(
 }
 
 /** Download `rawUrl` to `destAbs` via a temp file + atomic rename. */
-export async function pullUrl(rawUrl: string, destAbs: string): Promise<void> {
+export async function pullUrl(
+	scope: OwnerScope,
+	rawUrl: string,
+	destAbs: string
+): Promise<void> {
 	const url = await assertPublicUrl(rawUrl);
 	const controller = new AbortController();
 	let idle = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS);
@@ -239,8 +243,7 @@ export async function pullUrl(rawUrl: string, destAbs: string): Promise<void> {
 			await response.body?.cancel();
 			throw new AgentError("too_large", "File is larger than 20 GiB");
 		}
-		await Bun.write(temp, "");
-		const sink = Bun.file(temp).writer();
+		const sink = await createOwnedFile(scope.owner(), temp, 0);
 		let total = 0;
 		try {
 			if (response.body) {
@@ -250,14 +253,21 @@ export async function pullUrl(rawUrl: string, destAbs: string): Promise<void> {
 					if (total > MAX_PULL_BYTES) {
 						throw new AgentError("too_large", "File is larger than 20 GiB");
 					}
-					sink.write(chunk);
-					await sink.flush();
+					let written = 0;
+					while (written < chunk.byteLength) {
+						const { bytesWritten } = await sink.write(
+							chunk,
+							written,
+							chunk.byteLength - written
+						);
+						written += bytesWritten;
+					}
 				}
 			}
 		} finally {
-			await sink.end();
+			await sink.close();
 		}
-		await rename(temp, destAbs);
+		await scope.runOps([{ from: temp, op: "rename", to: destAbs }]);
 	} catch (error) {
 		if (controller.signal.aborted) {
 			throw new AgentError("timeout", "Download stalled", { cause: error });
@@ -265,6 +275,6 @@ export async function pullUrl(rawUrl: string, destAbs: string): Promise<void> {
 		throw error;
 	} finally {
 		clearTimeout(idle);
-		await rm(temp, { force: true });
+		await scope.runOps([{ op: "remove", path: temp }]).catch(() => undefined);
 	}
 }

@@ -32,9 +32,9 @@ export function PanelNav() {
 	return (
 		<nav
 			aria-label="Server panel"
-			className="-mx-4 overflow-x-auto border-b px-4 sm:mx-0 sm:px-0"
+			className="-mx-4 overflow-x-auto border-b px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"
 		>
-			<ul className="flex min-w-max gap-1">
+			<ul className="flex min-w-max gap-0.5">
 				{TABS.map((tab) => {
 					const href = tab.segment ? `${basePath}/${tab.segment}` : basePath;
 					const active = tab.segment
@@ -46,14 +46,16 @@ export function PanelNav() {
 							<Link
 								aria-current={active ? "page" : undefined}
 								className={cn(
-									"relative inline-flex h-10 items-center gap-1.5 px-3 font-medium text-muted-foreground text-xs transition-colors hover:text-foreground",
+									"group relative flex h-11 items-center px-0.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground",
 									active &&
-										"text-foreground after:absolute after:inset-x-2 after:bottom-[-1px] after:h-0.5 after:bg-foreground"
+										"text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground"
 								)}
 								href={href as Route}
 							>
-								<Icon className="size-3.5" />
-								{tab.label}
+								<span className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 transition-colors group-hover:bg-foreground/[0.06]">
+									<Icon className="size-3.5 opacity-70" />
+									{tab.label}
+								</span>
 							</Link>
 						</li>
 					);

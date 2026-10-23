@@ -9,8 +9,11 @@ import { Hono } from "hono";
 
 import type { BillingMode } from "../config";
 
+/** Public billing vocabulary (matches `GameServerDto.billing.mode`). */
+export type PublicBillingMode = "subscription" | "usage" | "free";
+
 export interface CatalogResponse {
-	billingMode: BillingMode;
+	billingMode: PublicBillingMode;
 	games: GameDefinition[];
 	locations: typeof LOCATION_LIST;
 	/** Plans that can run at least one game. */
@@ -26,7 +29,12 @@ export function buildCatalog(billingMode: BillingMode): CatalogResponse {
 	}))
 		.filter((plan) => plan.supportedGames.length > 0)
 		.sort((a, b) => a.priceMonthlyCents - b.priceMonthlyCents);
-	return { billingMode, games: GAME_LIST, locations: LOCATION_LIST, plans };
+	return {
+		billingMode: billingMode === "disabled" ? "free" : billingMode,
+		games: GAME_LIST,
+		locations: LOCATION_LIST,
+		plans,
+	};
 }
 
 /** `GET /api/catalog` (public). */

@@ -12,7 +12,6 @@ import { Check } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 
-import { GameIcon } from "@/components/game-icon";
 import { formatMemory, formatRate, HOURS_PER_MONTH } from "@/lib/format";
 import { routes } from "@/lib/routes";
 
@@ -29,7 +28,7 @@ export function PlanCards() {
 	return (
 		<div>
 			<div className="mb-10 flex justify-center">
-				<fieldset className="inline-flex border bg-muted/40 p-1">
+				<fieldset className="inline-flex rounded-full border p-1">
 					<legend className="sr-only">Billing model</legend>
 					{(
 						[
@@ -39,9 +38,9 @@ export function PlanCards() {
 					).map(([value, label]) => (
 						<label
 							className={cn(
-								"cursor-pointer px-4 py-1.5 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+								"cursor-pointer rounded-full px-4 py-1.5 text-[13px] transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
 								billing === value
-									? "bg-background font-medium text-foreground shadow-sm"
+									? "bg-foreground font-medium text-background"
 									: "text-muted-foreground hover:text-foreground"
 							)}
 							key={value}
@@ -60,42 +59,44 @@ export function PlanCards() {
 				</fieldset>
 			</div>
 
-			<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+			<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-5">
 				{PLAN_LIST.map((plan) => {
 					const supported = GAME_LIST.filter((g) => planSupportsGame(plan, g));
 					return (
 						<div
 							className={cn(
-								"relative flex flex-col border bg-card p-5",
+								"relative flex flex-col bg-background p-5",
 								plan.highlight &&
-									"border-violet-500/60 ring-1 ring-violet-500/30"
+									"bg-[color-mix(in_oklch,var(--foreground)_3%,var(--background))]"
 							)}
 							key={plan.id}
 						>
-							{plan.highlight ? (
-								<span className="absolute -top-2.5 left-5 bg-violet-600 px-2 py-0.5 font-medium text-[11px] text-white">
-									Most popular
-								</span>
-							) : null}
-							<h3 className="font-medium">{plan.name}</h3>
+							<div className="flex items-center justify-between gap-2">
+								<h3 className="font-medium text-[15px]">{plan.name}</h3>
+								{plan.highlight ? (
+									<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider">
+										Popular
+									</span>
+								) : null}
+							</div>
 							<p className="mt-1 font-mono text-muted-foreground text-xs">
 								Hetzner {plan.hetznerServerType}
 							</p>
-							<div className="mt-4 min-h-16">
+							<div className="mt-6 min-h-20">
 								{billing === "monthly" ? (
 									<>
-										<span className="font-semibold text-3xl">
+										<span className="font-semibold text-3xl tracking-[-0.04em]">
 											{formatCents(plan.priceMonthlyCents)}
 										</span>
 										<span className="text-muted-foreground text-sm">/mo</span>
 									</>
 								) : (
 									<>
-										<span className="font-semibold text-3xl">
+										<span className="font-semibold text-3xl tracking-[-0.04em]">
 											{formatRate(plan.priceHourlyCents)}
 										</span>
 										<span className="text-muted-foreground text-sm">/h</span>
-										<p className="mt-1 text-muted-foreground text-xs">
+										<p className="mt-1 font-mono text-[11px] text-muted-foreground">
 											{formatRate(plan.priceHibernatedHourlyCents)}/h hibernated
 											(≈
 											{formatCents(
@@ -106,7 +107,7 @@ export function PlanCards() {
 									</>
 								)}
 							</div>
-							<ul className="mt-4 flex-1 space-y-2 text-sm">
+							<ul className="mt-4 flex-1 space-y-2 border-t pt-4 text-[13px] text-muted-foreground">
 								{[
 									`${plan.vcpu} ${plan.dedicatedCpu ? "dedicated" : "shared"} vCPU`,
 									`${formatMemory(plan.memoryMb)} RAM`,
@@ -115,7 +116,7 @@ export function PlanCards() {
 									"Scale-to-zero hibernation",
 								].map((feature) => (
 									<li className="flex items-start gap-2" key={feature}>
-										<Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+										<Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />
 										{feature}
 									</li>
 								))}
@@ -124,9 +125,9 @@ export function PlanCards() {
 								{supported.map((game) => (
 									<span
 										className={cn(
-											"inline-flex items-center gap-1 border px-1.5 py-0.5 text-[11px]",
+											"inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px]",
 											plan.recommendedFor.includes(game.id)
-												? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+												? "border-foreground/30 text-foreground"
 												: "text-muted-foreground"
 										)}
 										key={game.id}
@@ -136,7 +137,6 @@ export function PlanCards() {
 												: `Supports ${game.name}`
 										}
 									>
-										<GameIcon className="size-3.5" gameId={game.id} />
 										{game.shortName}
 									</span>
 								))}

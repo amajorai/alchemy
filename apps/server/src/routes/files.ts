@@ -8,11 +8,12 @@ import {
 	rpcErrorToHttp,
 	tooManyRequests,
 } from "../lib/errors";
+import { extendRequestTimeout } from "../lib/request-timeout";
 import { readJson, readQuery } from "../lib/validate";
 import { logActivity } from "../services/activity";
 import { loadOwnedServer } from "../services/ownership";
 import { requireUser } from "../services/session";
-import { RpcError } from "../tunnel/rpc";
+import { RpcError, rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
 import {
 	joinUploadPath,
@@ -24,6 +25,7 @@ export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3;
 /** Multipart framing overhead allowance on top of the file bytes. */
 const MULTIPART_OVERHEAD = 1024 * 1024;
 
+const COPY_DELETE_TIMEOUT_MS = 5 * 60_000;
 const MODE_PATTERN = /^[0-7]{3,4}$/;
 const HTTP_URL = /^https?:\/\//i;
 const NON_PRINTABLE_OR_QUOTE = /[^\x20-\x7e]|["\\]/g;
@@ -136,7 +138,10 @@ export function createFileRoutes(deps: AppDeps) {
 			z.object({ from: PathSchema.min(1), to: PathSchema.min(1) })
 		);
 		limitWrites(c.var.user.id);
-		await hub.call(serverId, "fs.copy", body, { timeoutMs: 5 * 60_000 });
+		extendRequestTimeout(c, COPY_DELETE_TIMEOUT_MS);
+		await hub.call(serverId, "fs.copy", body, {
+			timeoutMs: COPY_DELETE_TIMEOUT_MS,
+		});
 		await activity(
 			serverId,
 			c.var.user.id,
@@ -154,7 +159,10 @@ export function createFileRoutes(deps: AppDeps) {
 			z.object({ paths: z.array(PathSchema.min(1)).min(1).max(1000) })
 		);
 		limitWrites(c.var.user.id);
-		await hub.call(serverId, "fs.delete", body, { timeoutMs: 5 * 60_000 });
+		extendRequestTimeout(c, COPY_DELETE_TIMEOUT_MS);
+		await hub.call(serverId, "fs.delete", body, {
+			timeoutMs: COPY_DELETE_TIMEOUT_MS,
+		});
 		await activity(
 			serverId,
 			c.var.user.id,
@@ -198,6 +206,7 @@ export function createFileRoutes(deps: AppDeps) {
 			})
 		);
 		limitWrites(c.var.user.id);
+		extendRequestTimeout(c, rpcTimeoutFor("fs.compress"));
 		await hub.call(serverId, "fs.compress", body);
 		await activity(
 			serverId,
@@ -218,6 +227,7 @@ export function createFileRoutes(deps: AppDeps) {
 			z.object({ destination: PathSchema, path: PathSchema.min(1) })
 		);
 		limitWrites(c.var.user.id);
+		extendRequestTimeout(c, rpcTimeoutFor("fs.extract"));
 		await hub.call(serverId, "fs.extract", body);
 		await activity(
 			serverId,
@@ -242,6 +252,7 @@ export function createFileRoutes(deps: AppDeps) {
 			})
 		);
 		limitWrites(c.var.user.id);
+		extendRequestTimeout(c, rpcTimeoutFor("fs.pull"));
 		await hub.call(serverId, "fs.pull", body);
 		await activity(
 			serverId,

@@ -17,10 +17,10 @@ const NEWLINES = /\r?\n/g;
 const FULL_RESET = "\u001bc";
 
 const THEME = {
-	background: "#09090b",
-	black: "#18181b",
+	background: "#000000",
+	black: "#171717",
 	blue: "#60a5fa",
-	brightBlack: "#52525b",
+	brightBlack: "#525252",
 	brightBlue: "#93c5fd",
 	brightCyan: "#67e8f9",
 	brightGreen: "#86efac",
@@ -28,14 +28,15 @@ const THEME = {
 	brightRed: "#fca5a5",
 	brightWhite: "#fafafa",
 	brightYellow: "#fde68a",
-	cursor: "#a1a1aa",
+	cursor: "#ffffff",
+	cursorAccent: "#000000",
 	cyan: "#22d3ee",
-	foreground: "#e4e4e7",
+	foreground: "#e5e5e5",
 	green: "#4ade80",
 	magenta: "#e879f9",
 	red: "#f87171",
-	selectionBackground: "#3f3f46",
-	white: "#e4e4e7",
+	selectionBackground: "rgba(255, 255, 255, 0.2)",
+	white: "#e5e5e5",
 	yellow: "#facc15",
 };
 

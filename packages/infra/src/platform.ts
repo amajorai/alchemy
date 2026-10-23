@@ -1,7 +1,7 @@
 /**
  * "Platform" control-plane stack (entrypoint: root `alchemy.run.ts`).
  *
- *   Hetzner.Server "control"  (cpx31, Ubuntu 24.04; cloud-init: git, Bun, Caddy)
+ *   Hetzner.Server "control"  (cpx32, Ubuntu 24.04; cloud-init: git, Bun, Caddy)
  *   Hetzner.Firewall          (80/443 tcp, 443 udp, ICMP, 22 tcp)
  *   Hetzner.Volume "state"    (/mnt/platform: repo checkout + `.alchemy/` state of every game server)
  *   Hetzner.Website.Nextjs    (apps/web, unit on :3000)
@@ -174,7 +174,7 @@ export const readPlatformInputs = (
 			new Date().toISOString(),
 		repoRef: optional(env, "PLATFORM_REPO_REF") ?? "main",
 		repoUrl: requireEnv(env, "PLATFORM_REPO_URL"),
-		serverType: optional(env, "PLATFORM_SERVER_TYPE") ?? "cpx31",
+		serverType: optional(env, "PLATFORM_SERVER_TYPE") ?? "cpx32",
 		sshAllowedCidrs: splitList(env.PLATFORM_SSH_ALLOWED_CIDRS),
 		sshKeys: splitList(env.PLATFORM_SSH_KEYS),
 		stateVolumeGb,
@@ -213,13 +213,6 @@ const platformProgram = Effect.gen(function* () {
 		);
 	}
 
-	const stateVolume = yield* Volume("State", {
-		format: "ext4",
-		labels,
-		location: inputs.location,
-		size: inputs.stateVolumeGb,
-	}).pipe(RemovalPolicy.retain(!inputs.destroyState));
-
 	const control = yield* Server("control", {
 		deleteProtection: true,
 		firewalls: [firewall],
@@ -229,8 +222,21 @@ const platformProgram = Effect.gen(function* () {
 		serverType: inputs.serverType,
 		sshKeys,
 		userData: controlPlaneUserData(),
-		volumes: [stateVolume],
 	});
+
+	// Attached through the Volume's own `server` (and the supervisor's
+	// MountVolume binding), not `Server({ volumes })`: a create-first Server
+	// replacement could not attach a Volume still held by the old VM, and a
+	// Volume without `server` detaches itself on any update (e.g. a resize).
+	// Hetzner rejects `location` together with `server`; the Volume lives in
+	// the Server's location.
+	const stateVolume = yield* Volume("State", {
+		automount: false,
+		format: "ext4",
+		labels,
+		server: control,
+		size: inputs.stateVolumeGb,
+	}).pipe(RemovalPolicy.retain(!inputs.destroyState));
 
 	const controlIpv4 = control.ipv4 as unknown as Output<string>;
 

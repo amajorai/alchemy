@@ -40,9 +40,9 @@ export function DeploySummary({
 			aria-label="Order summary"
 			className="lg:sticky lg:top-20 lg:self-start"
 		>
-			<div className="border bg-card">
-				<div className="border-b p-5">
-					<h2 className="font-medium">Summary</h2>
+			<div className="overflow-hidden rounded-xl border">
+				<div className="border-b px-5 py-4">
+					<h2 className="label-caps">Summary</h2>
 				</div>
 				<dl className="divide-y text-sm">
 					<SummaryRow label="Game">
@@ -59,7 +59,14 @@ export function DeploySummary({
 							: null}
 					</SummaryRow>
 					<SummaryRow label="Region">
-						{location ? `${location.flag} ${location.city}` : null}
+						{location ? (
+							<span>
+								{location.city}{" "}
+								<span className="font-mono text-muted-foreground text-xs">
+									{location.id}
+								</span>
+							</span>
+						) : null}
 					</SummaryRow>
 					<SummaryRow label="Name">{name.trim() || null}</SummaryRow>
 				</dl>
@@ -101,7 +108,7 @@ function PriceBlock({
 		return (
 			<p className="flex items-baseline justify-between">
 				<span className="text-muted-foreground text-sm">Total</span>
-				<span className="font-semibold text-xl">Free</span>
+				<span className="font-semibold text-2xl tracking-[-0.04em]">Free</span>
 			</p>
 		);
 	}
@@ -110,7 +117,7 @@ function PriceBlock({
 			<>
 				<p className="flex items-baseline justify-between">
 					<span className="text-muted-foreground text-sm">Running</span>
-					<span className="font-semibold text-xl">
+					<span className="font-semibold text-2xl tracking-[-0.04em]">
 						{formatRate(plan.priceHourlyCents)}/h
 					</span>
 				</p>
@@ -129,7 +136,7 @@ function PriceBlock({
 			<p className="flex items-baseline justify-between">
 				<span className="text-muted-foreground text-sm">Total</span>
 				<span>
-					<span className="font-semibold text-xl">
+					<span className="font-semibold text-2xl tracking-[-0.04em]">
 						{formatCents(plan.priceMonthlyCents)}
 					</span>
 					<span className="text-muted-foreground text-xs">/mo</span>
@@ -150,7 +157,7 @@ function SummaryRow({
 	children: React.ReactNode;
 }) {
 	return (
-		<div className="flex items-center justify-between gap-4 px-5 py-3">
+		<div className="flex items-center justify-between gap-4 px-5 py-3 text-[13px]">
 			<dt className="text-muted-foreground">{label}</dt>
 			<dd className="min-w-0 truncate text-right">
 				{children ?? <span className="text-muted-foreground">—</span>}

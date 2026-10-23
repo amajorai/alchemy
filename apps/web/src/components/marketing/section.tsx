@@ -11,7 +11,10 @@ export function Section({
 }) {
 	return (
 		<section
-			className={cn("mx-auto w-full max-w-7xl px-4 py-20 sm:py-24", className)}
+			className={cn(
+				"mx-auto w-full max-w-6xl scroll-mt-16 px-4 py-20 sm:px-6 sm:py-28",
+				className
+			)}
 			id={id}
 		>
 			{children}
@@ -23,25 +26,29 @@ export function SectionHeading({
 	eyebrow,
 	title,
 	description,
+	align = "left",
 	className,
 }: {
 	eyebrow?: string;
 	title: React.ReactNode;
 	description?: React.ReactNode;
+	align?: "left" | "center";
 	className?: string;
 }) {
 	return (
-		<div className={cn("mx-auto mb-12 max-w-2xl text-center", className)}>
-			{eyebrow ? (
-				<p className="mb-3 font-mono text-violet-500 text-xs uppercase tracking-[0.2em] dark:text-violet-400">
-					{eyebrow}
-				</p>
-			) : null}
-			<h2 className="text-balance font-semibold text-3xl tracking-tight sm:text-4xl">
+		<div
+			className={cn(
+				"mb-12 max-w-2xl",
+				align === "center" && "mx-auto text-center",
+				className
+			)}
+		>
+			{eyebrow ? <p className="label-caps mb-4">{eyebrow}</p> : null}
+			<h2 className="text-balance font-semibold text-3xl tracking-[-0.035em] sm:text-[40px] sm:leading-[1.1]">
 				{title}
 			</h2>
 			{description ? (
-				<p className="mt-4 text-balance text-base text-muted-foreground">
+				<p className="mt-4 text-balance text-base text-muted-foreground leading-relaxed">
 					{description}
 				</p>
 			) : null}

@@ -65,6 +65,7 @@ const PASSTHROUGH_ENV = [
 	"GS_STABLE_IP",
 	"GS_DNS_ZONE_ID",
 	"GS_RETAIN_VOLUME",
+	"GS_VOLUME_GB",
 ] as const;
 
 /**

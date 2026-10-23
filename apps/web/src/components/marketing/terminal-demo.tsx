@@ -44,11 +44,11 @@ const SCRIPT: Line[] = [
 ];
 
 const TONES: Record<NonNullable<Line["tone"]>, string> = {
-	cmd: "text-foreground",
-	dim: "text-zinc-500",
-	game: "text-zinc-300",
-	info: "text-sky-400",
-	ok: "text-emerald-400 font-medium",
+	cmd: "text-white",
+	dim: "text-neutral-500",
+	game: "text-neutral-300",
+	info: "text-neutral-400",
+	ok: "text-emerald-400",
 };
 
 const STEP_MS = 520;
@@ -72,41 +72,45 @@ export function TerminalDemo({ className }: { className?: string }) {
 	return (
 		<div
 			className={cn(
-				"overflow-hidden border border-white/10 bg-zinc-950 text-left shadow-2xl shadow-violet-500/10",
+				"overflow-hidden rounded-xl border border-white/[0.12] bg-black text-left text-neutral-300",
 				className
 			)}
 		>
-			<div className="flex items-center gap-2 border-white/10 border-b bg-zinc-900/80 px-4 py-2.5">
-				<span className="size-2.5 rounded-full bg-red-500/80" />
-				<span className="size-2.5 rounded-full bg-amber-500/80" />
-				<span className="size-2.5 rounded-full bg-emerald-500/80" />
-				<span className="ml-3 font-mono text-[11px] text-zinc-500">
-					console — survival-smp
+			<div className="flex items-center gap-2 border-white/[0.08] border-b px-4 py-3">
+				<span className="size-2.5 rounded-full border border-white/20" />
+				<span className="size-2.5 rounded-full border border-white/20" />
+				<span className="size-2.5 rounded-full border border-white/20" />
+				<span className="ml-auto font-mono text-[11px] text-neutral-500">
+					survival-smp — console
+				</span>
+				<span className="ml-auto flex items-center gap-1.5 font-mono text-[11px] text-neutral-500">
+					<span className="size-1.5 rounded-full bg-emerald-500" />
+					live
 				</span>
 			</div>
 			<div
 				aria-label="Example deployment log"
-				className="h-[300px] overflow-hidden p-4 font-mono text-[12px] leading-relaxed sm:text-[13px]"
+				className="h-[316px] overflow-hidden p-4 font-mono text-[11px] leading-[1.7] sm:p-5 sm:text-[13px]"
 				role="img"
 			>
 				{SCRIPT.slice(0, count).map((line, i) => (
 					<div
 						className={cn(
-							"fade-in slide-in-from-bottom-1 animate-in whitespace-pre-wrap break-all duration-300",
+							"fade-in slide-in-from-bottom-1 animate-in overflow-hidden text-ellipsis whitespace-pre duration-300 sm:whitespace-pre-wrap sm:break-all",
 							TONES[line.tone ?? "game"]
 						)}
 						key={line.text}
 					>
 						{line.text}
 						{i === count - 1 && count < SCRIPT.length ? (
-							<span className="ml-0.5 inline-block h-3.5 w-1.5 animate-caret bg-zinc-400 align-middle" />
+							<span className="ml-0.5 inline-block h-3.5 w-1.5 animate-caret bg-neutral-300 align-middle" />
 						) : null}
 					</div>
 				))}
 				{count >= SCRIPT.length ? (
-					<div className="mt-1 text-zinc-500">
+					<div className="mt-1 text-neutral-500">
 						&gt;{" "}
-						<span className="inline-block h-3.5 w-1.5 animate-caret bg-zinc-400 align-middle" />
+						<span className="inline-block h-3.5 w-1.5 animate-caret bg-neutral-300 align-middle" />
 					</div>
 				) : null}
 			</div>

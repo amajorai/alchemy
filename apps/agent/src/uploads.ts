@@ -1,9 +1,9 @@
-import { type FileHandle, open, rename, rm, stat } from "node:fs/promises";
+import { type FileHandle, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { AgentError, isErrno, toAgentError } from "./errors";
 import type { FileManager } from "./fs";
 import { createLogger } from "./log";
-import { chownPath } from "./owner";
+import { createOwnedFile } from "./owned";
 import { assertNotRoot } from "./paths";
 import { randomId } from "./util";
 
@@ -72,10 +72,7 @@ export class UploadManager {
 			await this.files.mkdirp(dirname(target.abs));
 			const id = randomId(12);
 			const temp = `${target.abs}.alchemy-upload-${id}`;
-			const handle = await open(temp, "wx", 0o644);
-			if (size > 0) {
-				await handle.truncate(size);
-			}
+			const handle = await createOwnedFile(this.files.owner(), temp, size);
 			this.uploads.set(id, {
 				chunks: new Map(),
 				handle,
@@ -182,10 +179,11 @@ export class UploadManager {
 						throw error;
 					}
 				}
-				await chownPath(upload.temp, this.files.owner());
-				await rename(upload.temp, upload.target);
+				await this.files.runOps([
+					{ from: upload.temp, op: "rename", to: upload.target },
+				]);
 			} catch (error) {
-				await rm(upload.temp, { force: true });
+				await this.removeTemp(upload.temp);
 				throw error;
 			}
 			return { ok: true as const };
@@ -202,8 +200,14 @@ export class UploadManager {
 		this.uploads.delete(id);
 		await upload.tail;
 		await upload.handle.close().catch(() => undefined);
-		await rm(upload.temp, { force: true });
+		await this.removeTemp(upload.temp);
 		return { ok: true };
+	}
+
+	private async removeTemp(temp: string): Promise<void> {
+		await this.files
+			.runOps([{ op: "remove", path: temp }])
+			.catch((error) => log.warn("failed to remove upload temp file", error));
 	}
 
 	async expire(now = Date.now()): Promise<void> {

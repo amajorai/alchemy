@@ -20,12 +20,14 @@ import { toast } from "sonner";
 
 import { authClient } from "@/lib/auth-client";
 import { routes } from "@/lib/routes";
+import { useBillingEnabled } from "@/lib/use-billing";
 
 export default function UserMenu() {
 	const router = useRouter();
 	const pathname = usePathname();
 	const queryClient = useQueryClient();
 	const { data: session, isPending } = authClient.useSession();
+	const billingEnabled = useBillingEnabled();
 
 	const openBillingPortal = useCallback(async () => {
 		try {
@@ -50,13 +52,17 @@ export default function UserMenu() {
 	}, [queryClient, router]);
 
 	if (isPending) {
-		return <Skeleton className="h-8 w-20" />;
+		return <Skeleton className="size-8 rounded-full" />;
 	}
 
 	if (!session) {
 		return (
 			<Link
-				className={buttonVariants({ size: "sm", variant: "outline" })}
+				className={buttonVariants({
+					className: "h-8 rounded-full px-3.5",
+					size: "sm",
+					variant: "outline",
+				})}
 				href={routes.login(
 					pathname === "/" || pathname === "/login" ? undefined : pathname
 				)}
@@ -77,19 +83,27 @@ export default function UserMenu() {
 		<DropdownMenu>
 			<DropdownMenuTrigger
 				render={
-					<Button aria-label="Account menu" size="sm" variant="outline" />
+					<Button
+						aria-label="Account menu"
+						className="h-8 rounded-full pr-1 pl-1 sm:pr-3"
+						size="sm"
+						variant="ghost"
+					/>
 				}
 			>
-				<span className="flex size-5 items-center justify-center bg-gradient-to-br from-violet-500 to-cyan-500 font-semibold text-[10px] text-white">
+				<span className="flex size-6 items-center justify-center rounded-full border bg-foreground/[0.06] font-medium font-mono text-[10px] text-foreground">
 					{initials || "?"}
 				</span>
-				<span className="hidden max-w-32 truncate sm:inline">
+				<span className="hidden max-w-32 truncate text-muted-foreground sm:inline">
 					{session.user.name}
 				</span>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-56 bg-card">
+			<DropdownMenuContent align="end" className="w-60">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel className="truncate">
+						<span className="block truncate font-medium text-foreground text-sm">
+							{session.user.name}
+						</span>
 						{session.user.email}
 					</DropdownMenuLabel>
 				</DropdownMenuGroup>
@@ -98,9 +112,11 @@ export default function UserMenu() {
 					<DropdownMenuItem render={<Link href={routes.dashboard} />}>
 						<LayoutDashboard /> Dashboard
 					</DropdownMenuItem>
-					<DropdownMenuItem onClick={openBillingPortal}>
-						<CreditCard /> Billing
-					</DropdownMenuItem>
+					{billingEnabled ? (
+						<DropdownMenuItem onClick={openBillingPortal}>
+							<CreditCard /> Billing
+						</DropdownMenuItem>
+					) : null}
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
 				<DropdownMenuItem onClick={signOut} variant="destructive">

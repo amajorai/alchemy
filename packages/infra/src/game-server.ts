@@ -5,7 +5,7 @@
  * server's provisioner through `buildGameServerCommand` (./commands.ts).
  *
  * Always declared (survive hibernation):
- *   Firewall · SshKey(s) · Volume (game data) · Floating IPv4 (stable address)
+ *   Firewall · Volume (game data) · Floating IPv4 (stable address)
  *   · DNS A record `<slug>.<GS_DNS_ZONE>` (when a zone is configured)
  * Only while GS_RUNNING=true:
  *   Server (VM) · FloatingIpAssignment · Agent Service (systemd unit)
@@ -22,7 +22,7 @@ import { GameServerStackEnvSchema } from "@alchemy/shared/api";
 import type { GameDefinition } from "@alchemy/shared/games";
 import { GAMES } from "@alchemy/shared/games";
 import type { Plan } from "@alchemy/shared/plans";
-import { PLANS } from "@alchemy/shared/plans";
+import { PLANS, planAvailableIn } from "@alchemy/shared/plans";
 import { RemovalPolicy, Stack } from "alchemy";
 import {
 	Firewall,
@@ -33,7 +33,6 @@ import {
 	RecordSet,
 	Server,
 	type Service,
-	SshKey,
 	Volume,
 } from "alchemy/Hetzner";
 import { map as mapOutput, type Output } from "alchemy/Output";
@@ -114,6 +113,11 @@ export const readGameServerInputs = (
 	const env = parsed.data;
 	const game = GAMES[env.GS_GAME_ID];
 	const plan = PLANS[env.GS_PLAN_ID];
+	if (!planAvailableIn(plan, env.GS_LOCATION)) {
+		throw new Error(
+			`Plan "${plan.id}" (${plan.hetznerServerType}) is not available in location "${env.GS_LOCATION}"`
+		);
+	}
 
 	const volumeGbFloor = source.GS_VOLUME_GB ? Number(source.GS_VOLUME_GB) : 0;
 	if (!Number.isInteger(volumeGbFloor) || volumeGbFloor < 0) {
@@ -206,18 +210,12 @@ const gameServerProgram = Effect.gen(function* () {
 		rules: gameFirewallRules(game, options.sshAllowedCidrs),
 	});
 
-	const operatorKeys = splitList(env.GS_SSH_KEYS);
-	const sshKeys: SshKey[] = [];
-	for (const [index, publicKey] of operatorKeys.entries()) {
-		sshKeys.push(yield* SshKey(`OperatorKey${index}`, { labels, publicKey }));
-	}
-
-	const volume = yield* Volume("Data", {
-		format: "ext4",
-		labels,
-		location,
-		size: Math.max(plan.volumeGb, options.volumeGbFloor, 10),
-	}).pipe(RemovalPolicy.retain(options.retainVolume));
+	// Operator keys (GS_SSH_KEYS) are written to root's authorized_keys by
+	// cloud-init, NOT declared as Hetzner SshKey resources: Hetzner keys are
+	// unique per fingerprint per project, so every stage after the first
+	// would find another stage's key and fail with OwnedBySomeoneElse.
+	const authorizedKeys = splitList(env.GS_SSH_KEYS);
+	const volumeSize = Math.max(plan.volumeGb, options.volumeGbFloor, 10);
 
 	const floatingIp = options.stableIp
 		? yield* FloatingIp("Ip", {
@@ -235,21 +233,42 @@ const gameServerProgram = Effect.gen(function* () {
 	if (running) {
 		const userData = floatingIp
 			? mapOutput(floatingIp.ip as unknown as Output<string>, (ip) =>
-					gameServerUserData({ floatingIpv4: ip, image: game.image })
+					gameServerUserData({
+						authorizedKeys,
+						floatingIpv4: ip,
+						image: game.image,
+					})
 				)
-			: gameServerUserData({ image: game.image });
+			: gameServerUserData({ authorizedKeys, image: game.image });
 
+		// No `volumes` here: a userData/serverType change replaces the Server
+		// create-first, and Hetzner refuses to attach a Volume that is still
+		// attached to the old VM. The Volume (below) and the agent's
+		// MountVolume binding own the attachment instead.
 		server = yield* Server("Vm", {
 			firewalls: [firewall],
 			image: GAME_SERVER_IMAGE,
 			labels,
 			location,
 			serverType: plan.hetznerServerType,
-			sshKeys,
 			userData: userData as unknown as string,
-			volumes: [volume],
 		});
+	}
 
+	// The Volume always declares the attachment it should have: the running
+	// VM, or none while hibernated. Without `server`, any Volume update while
+	// running (resize, label change, --force, adoption) would detach the
+	// block device from under the mounted filesystem. Hetzner rejects
+	// `location` together with `server` on create (the Volume then lives in
+	// the Server's location); omitting it never triggers a replacement.
+	const volume = yield* Volume("Data", {
+		format: "ext4",
+		labels,
+		size: volumeSize,
+		...(server ? { automount: false, server } : { location }),
+	}).pipe(RemovalPolicy.retain(options.retainVolume));
+
+	if (server) {
 		if (floatingIp) {
 			yield* FloatingIpAssignment("IpAssignment", {
 				floatingIp,

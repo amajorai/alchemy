@@ -132,7 +132,7 @@ function FileRow({
 	);
 	return (
 		<TableRow
-			className={cn("group", selected && "bg-muted/60")}
+			className={cn("group", selected && "bg-foreground/[0.06]")}
 			data-state={selected ? "selected" : undefined}
 			onContextMenu={onContextMenu}
 			onDoubleClick={onDoubleClick}

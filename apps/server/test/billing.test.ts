@@ -47,6 +47,8 @@ beforeEach(async () => {
 });
 
 const calls: { method: string; args: unknown }[] = [];
+let liveStatus = "active";
+let failIngest = false;
 const fakePolar = {
 	checkouts: {
 		create: (args: unknown) => {
@@ -59,11 +61,18 @@ const fakePolar = {
 	},
 	events: {
 		ingest: (args: unknown) => {
+			if (failIngest) {
+				return Promise.reject(new Error("polar down"));
+			}
 			calls.push({ args, method: "events.ingest" });
 			return Promise.resolve({ inserted: 1 });
 		},
 	},
 	subscriptions: {
+		get: (args: { id: string }) => {
+			calls.push({ args, method: "subscriptions.get" });
+			return Promise.resolve({ id: args.id, status: liveStatus });
+		},
 		revoke: (args: unknown) => {
 			calls.push({ args, method: "subscriptions.revoke" });
 			return Promise.resolve({});
@@ -140,8 +149,10 @@ describe("billing (mongo)", () => {
 			const order = {
 				data: {
 					checkoutId: "chk_1",
+					customer: { externalId: "user-9" },
 					customerId: "cus_1",
 					metadata: { serverId },
+					productId: "prod_ember",
 					subscription: {
 						currentPeriodEnd: new Date("2030-01-01"),
 						metadata: { serverId },
@@ -155,9 +166,11 @@ describe("billing (mongo)", () => {
 				data: {
 					checkoutId: "chk_1",
 					currentPeriodEnd: new Date("2030-01-01"),
+					customer: { externalId: "user-9" },
 					customerId: "cus_1",
 					id: "sub_1",
 					metadata: {},
+					productId: "prod_ember",
 				},
 			} as never);
 			let fresh = await GameServer.findById(serverId).lean();
@@ -198,9 +211,11 @@ describe("billing (mongo)", () => {
 			await handlers.onSubscriptionUpdated?.({
 				data: {
 					currentPeriodEnd: new Date("2030-02-01"),
+					customer: { externalId: "user-9" },
 					customerId: "cus_1",
 					id: "sub_1",
 					metadata: { serverId },
+					productId: "prod_ember",
 					status: "active",
 				},
 			} as never);
@@ -210,6 +225,110 @@ describe("billing (mongo)", () => {
 			expect(
 				await ProvisionJob.exists({ action: "wake", status: "queued" })
 			).not.toBeNull();
+		}
+	);
+
+	itMongo(
+		"ignores payments for the wrong product, customer or subscription",
+		async () => {
+			const { billing } = makeBilling();
+			const handlers = billing.webhookHandlers();
+			const server = await pendingServer({
+				billing: { checkoutId: "chk_1", mode: "subscription" },
+			});
+			const serverId = server._id.toString();
+			const paid = (data: Record<string, unknown>) =>
+				handlers.onOrderPaid?.({
+					data: {
+						checkoutId: "chk_1",
+						customer: { externalId: "user-9" },
+						customerId: "cus_1",
+						metadata: { serverId },
+						productId: "prod_ember",
+						subscriptionId: "sub_1",
+						...data,
+					},
+				} as never);
+			await paid({ productId: "prod_cheap" });
+			await paid({ customer: { externalId: "attacker" } });
+			await paid({ checkoutId: "chk_other" });
+			let fresh = await GameServer.findById(serverId).lean();
+			expect(fresh?.status).toBe("pending_payment");
+			expect(fresh?.billing.subscriptionId ?? null).toBeNull();
+
+			// Once bound, a foreign subscription pointing at this server cannot suspend it.
+			await paid({});
+			await GameServer.updateOne(
+				{ _id: serverId },
+				{ $set: { status: "active" } }
+			);
+			await handlers.onSubscriptionRevoked?.({
+				data: { id: "sub_attacker", metadata: { serverId } },
+			} as never);
+			fresh = await GameServer.findById(serverId).lean();
+			expect(fresh?.status).toBe("active");
+			expect(fresh?.suspendedAt ?? null).toBeNull();
+			expect(fresh?.billing.subscriptionId).toBe("sub_1");
+		}
+	);
+
+	itMongo(
+		"a stale active event does not lift a suspension after revoke",
+		async () => {
+			const { billing } = makeBilling();
+			const handlers = billing.webhookHandlers();
+			const server = await pendingServer({
+				billing: { mode: "subscription", subscriptionId: "sub_1" },
+				status: "suspended",
+				suspendedAt: new Date(),
+			});
+			liveStatus = "canceled";
+			try {
+				await handlers.onSubscriptionUpdated?.({
+					data: {
+						currentPeriodEnd: new Date("2030-02-01"),
+						customer: { externalId: "user-9" },
+						customerId: "cus_1",
+						id: "sub_1",
+						metadata: { serverId: server._id.toString() },
+						productId: "prod_ember",
+						status: "active",
+					},
+				} as never);
+			} finally {
+				liveStatus = "active";
+			}
+			const fresh = await GameServer.findById(server._id).lean();
+			expect(fresh?.suspendedAt).toBeInstanceOf(Date);
+			expect(await ProvisionJob.exists({ action: "wake" })).toBeNull();
+		}
+	);
+
+	itMongo(
+		"payment for a server deleted before checkout completed revokes it",
+		async () => {
+			calls.length = 0;
+			const { billing } = makeBilling();
+			const handlers = billing.webhookHandlers();
+			const server = await pendingServer({
+				billing: { checkoutId: "chk_1", mode: "subscription" },
+				deletedAt: new Date(),
+				status: "deleted",
+			});
+			await handlers.onOrderPaid?.({
+				data: {
+					checkoutId: "chk_1",
+					customer: { externalId: "user-9" },
+					customerId: "cus_1",
+					metadata: { serverId: server._id.toString() },
+					productId: "prod_ember",
+					subscriptionId: "sub_late",
+				},
+			} as never);
+			expect(calls).toContainEqual({
+				args: { id: "sub_late" },
+				method: "subscriptions.revoke",
+			});
 		}
 	);
 
@@ -258,4 +377,30 @@ describe("billing (mongo)", () => {
 			expect(records.every((r) => r.reportedAt instanceof Date)).toBe(true);
 		}
 	);
+
+	itMongo("usage meter retries minutes after a failed ingest", async () => {
+		calls.length = 0;
+		await pendingServer({ billing: { mode: "usage" }, status: "active" });
+		const meter = new UsageMeter(fakePolar);
+		const start = Date.now();
+		failIngest = true;
+		try {
+			expect(await meter.tick(new Date(start + 5 * 60_000))).toBe(0);
+		} finally {
+			failIngest = false;
+		}
+		let record = await UsageRecord.findOne().lean();
+		expect(record?.reportedAt ?? null).toBeNull();
+		expect(record?.reportedMinutesRunning).toBe(0);
+
+		expect(await meter.tick(new Date(start + 10 * 60_000))).toBe(1);
+		const ingest = calls[0] as {
+			args: { events: { externalId: string; metadata: { minutes: number } }[] };
+		};
+		expect(ingest.args.events[0]?.metadata.minutes).toBe(10);
+		expect(ingest.args.events[0]?.externalId).toContain(":running:10");
+		record = await UsageRecord.findOne().lean();
+		expect(record?.reportedMinutesRunning).toBe(10);
+		expect(record?.reportedAt).toBeInstanceOf(Date);
+	});
 });

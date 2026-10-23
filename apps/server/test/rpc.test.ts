@@ -231,6 +231,25 @@ describe("TunnelHub", () => {
 		expect(events).toContain("event:s3:idle");
 	});
 
+	test("events sent before welcome are replayed in order after hello", async () => {
+		const { events, hub } = makeHub();
+		const socket = new FakeSocket();
+		const conn = hub.attach("s6", socket, { usedNextToken: false });
+		const event = (idleSeconds: number) =>
+			JSON.stringify({
+				payload: { event: "idle", idleSeconds },
+				ts: idleSeconds,
+				type: "event",
+			});
+		// The agent drains its offline buffer right after hello, before welcome.
+		const helloDone = hub.handleMessage(conn, hello("s6"));
+		await hub.handleMessage(conn, event(1));
+		await hub.handleMessage(conn, event(2));
+		await helloDone;
+		await hub.handleMessage(conn, event(3));
+		expect(events.filter((e) => e === "event:s6:idle")).toHaveLength(3);
+	});
+
 	test("drops agents after missed heartbeats", async () => {
 		const { events, hub } = makeHub();
 		const socket = new FakeSocket();

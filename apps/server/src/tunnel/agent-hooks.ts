@@ -52,11 +52,14 @@ export function helloUpdate(
 ): Record<string, unknown> {
 	const set: Record<string, unknown> = {
 		agentConnected: true,
-		hostname: hello.hostname || server.hostname,
+		// The provisioner's stack outputs (DNS name, Floating IP) are authoritative;
+		// the agent's OS hostname and Hetzner metadata /public-ipv4 (the VM's
+		// ephemeral primary IP) only fill in when nothing was recorded (local/dev).
+		hostname: server.hostname || hello.hostname || null,
 		lastSeenAt: new Date(),
 		powerState: hello.state,
 	};
-	if (hello.publicIpv4) {
+	if (hello.publicIpv4 && !server.ipv4) {
 		set.ipv4 = hello.publicIpv4;
 	}
 	if (hello.publicIpv6) {

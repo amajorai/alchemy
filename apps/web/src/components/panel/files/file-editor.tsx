@@ -14,7 +14,7 @@ import {
 import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
-import type { OnMount } from "@monaco-editor/react";
+import type { BeforeMount, OnMount } from "@monaco-editor/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowLeft,
@@ -35,6 +35,39 @@ import { errorMessage } from "@/lib/errors";
 import { formatBytes } from "@/lib/panel/format";
 import { basename, dirname, languageForPath } from "@/lib/panel/paths";
 import { panelKeys } from "@/lib/panel/queries";
+
+/** Pure-black dark theme (vs-dark base) and a clean white light theme. */
+const defineEditorThemes: BeforeMount = (monaco) => {
+	monaco.editor.defineTheme("alchemy-dark", {
+		base: "vs-dark",
+		colors: {
+			"editor.background": "#000000",
+			"editor.lineHighlightBackground": "#0a0a0a",
+			"editor.lineHighlightBorder": "#00000000",
+			"editor.selectionBackground": "#ffffff33",
+			"editorCursor.foreground": "#ffffff",
+			"editorGutter.background": "#000000",
+			"editorLineNumber.activeForeground": "#e5e5e5",
+			"editorLineNumber.foreground": "#525252",
+			"editorWidget.background": "#0a0a0a",
+			"editorWidget.border": "#262626",
+			"scrollbarSlider.background": "#ffffff14",
+			"scrollbarSlider.hoverBackground": "#ffffff24",
+		},
+		inherit: true,
+		rules: [],
+	});
+	monaco.editor.defineTheme("alchemy-light", {
+		base: "vs",
+		colors: {
+			"editor.background": "#ffffff",
+			"editor.lineHighlightBackground": "#fafafa",
+			"editor.lineHighlightBorder": "#00000000",
+		},
+		inherit: true,
+		rules: [],
+	});
+};
 
 const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
 	loading: () => <Skeleton className="h-full w-full rounded-none" />,
@@ -68,7 +101,7 @@ function EditorFrame({
 	meta?: React.ReactNode;
 }) {
 	return (
-		<div className="flex flex-col border bg-card">
+		<div className="flex flex-col rounded-xl border">
 			<div className="flex flex-wrap items-center gap-2 border-b px-2 py-2">
 				<Button
 					aria-label="Back to files"
@@ -105,7 +138,7 @@ function FallbackView({
 }) {
 	return (
 		<div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-			<div className="flex size-12 items-center justify-center border bg-muted text-muted-foreground">
+			<div className="flex size-12 items-center justify-center rounded-lg border text-muted-foreground">
 				{icon}
 			</div>
 			<h3 className="font-medium">{title}</h3>
@@ -267,7 +300,11 @@ function TextEditor({
 			path={path}
 		>
 			<div className="h-[65vh] min-h-80">
+				{/* Uncontrolled: a controlled `value` lags fast typing and the wrapper
+				    then overwrites the model, dropping keystrokes. */}
 				<MonacoEditor
+					beforeMount={defineEditorThemes}
+					defaultValue={initial}
 					language={language}
 					onChange={onChange}
 					onMount={onMount}
@@ -279,8 +316,7 @@ function TextEditor({
 						wordWrap: wrap ? "on" : "off",
 					}}
 					path={`${serverId}/${path}`}
-					theme={resolvedTheme === "light" ? "light" : "vs-dark"}
-					value={content}
+					theme={resolvedTheme === "light" ? "alchemy-light" : "alchemy-dark"}
 				/>
 			</div>
 			<AlertDialog onOpenChange={onConfirmOpenChange} open={confirmClose}>

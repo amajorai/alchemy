@@ -15,6 +15,9 @@ import { type RpcCallOptions, RpcClient, RpcError } from "./rpc";
 
 const log = createLogger("tunnel");
 
+/** Events an agent may send between hello and welcome (its offline buffer). */
+const MAX_PENDING_EVENTS = 2000;
+
 /** What the hub needs from a server-side WebSocket. */
 export interface AgentSocket {
 	close: (code?: number, reason?: string) => void;
@@ -30,9 +33,13 @@ export interface ConnectionMeta {
 
 export interface AgentConnection {
 	readonly connectedAt: number;
+	/** Tail of the per-connection event chain: events are applied in arrival order. */
+	eventChain: Promise<void>;
 	lastMessageAt: number;
 	readonly meta: ConnectionMeta;
 	missedBeats: number;
+	/** Events received before `welcome`, replayed once the connection is ready. */
+	pendingEvents: AgentEvent[];
 	/** True once `welcome` has been sent; RPCs are only allowed afterwards. */
 	ready: boolean;
 	readonly rpc: RpcClient;
@@ -119,9 +126,11 @@ export class TunnelHub {
 		const now = Date.now();
 		const conn: AgentConnection = {
 			connectedAt: now,
+			eventChain: Promise.resolve(),
 			lastMessageAt: now,
 			meta,
 			missedBeats: 0,
+			pendingEvents: [],
 			ready: false,
 			rpc: new RpcClient(socket),
 			serverId,
@@ -165,22 +174,47 @@ export class TunnelHub {
 			case "pong":
 				return;
 			case "event":
-				if (this.connections.get(conn.serverId) !== conn || !conn.ready) {
+				if (this.connections.get(conn.serverId) !== conn) {
 					return;
 				}
-				try {
-					await this.hooks.onEvent(conn.serverId, message.payload);
-				} catch (error) {
-					log.error("agent event handler failed", {
-						error: errorMessage(error),
-						event: message.payload.event,
-						serverId: conn.serverId,
-					});
+				if (!conn.ready) {
+					// The agent drains its offline buffer right after hello; keep those
+					// events until the hello is processed instead of dropping them.
+					conn.pendingEvents.push(message.payload);
+					if (conn.pendingEvents.length > MAX_PENDING_EVENTS) {
+						conn.pendingEvents.shift();
+					}
+					return;
 				}
+				await this.enqueueEvent(conn, message.payload);
 				return;
 			default:
 				return;
 		}
+	}
+
+	/**
+	 * Apply agent events one at a time per connection (frames are handled
+	 * concurrently otherwise, so e.g. stopping/stopped writes could land out of
+	 * order). Only events are chained: hello/rpc_result must not wait on them.
+	 */
+	private enqueueEvent(
+		conn: AgentConnection,
+		event: AgentEvent
+	): Promise<void> {
+		const run = conn.eventChain.then(async () => {
+			try {
+				await this.hooks.onEvent(conn.serverId, event);
+			} catch (error) {
+				log.error("agent event handler failed", {
+					error: errorMessage(error),
+					event: event.event,
+					serverId: conn.serverId,
+				});
+			}
+		});
+		conn.eventChain = run;
+		return run;
 	}
 
 	/** Socket closed (by either side). Only the current connection triggers offline handling. */
@@ -293,6 +327,10 @@ export class TunnelHub {
 			})
 		);
 		conn.ready = true;
+		const pending = conn.pendingEvents.splice(0);
+		for (const event of pending) {
+			this.enqueueEvent(conn, event).catch(() => undefined);
+		}
 		log.info("agent connected", {
 			agentVersion: hello.agentVersion,
 			serverId: conn.serverId,

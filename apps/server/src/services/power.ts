@@ -13,12 +13,23 @@ export interface PowerResult {
 
 const WAKEABLE = new Set(["hibernated", "hibernating"]);
 
+/** A server whose deletion is pending (or failed) only accepts another DELETE. */
+function assertNotDeleting(server: GameServerDoc): void {
+	if (server.desiredState === "deleted") {
+		throw conflict(
+			"This server is being deleted; retry the deletion instead",
+			"invalid_state"
+		);
+	}
+}
+
 /** Queue a wake for a hibernated server (shared by /wake and power "start"). */
 export async function queueWake(
 	deps: Pick<AppDeps, "queue" | "store">,
 	server: GameServerDoc,
 	userId: string | null
 ): Promise<GameServerDoc> {
+	assertNotDeleting(server);
 	if (server.suspendedAt || server.status === "suspended") {
 		throw paymentRequired(
 			"This server is suspended until the subscription is paid"
@@ -57,6 +68,7 @@ export async function performPower(
 	action: PowerAction,
 	userId: string | null
 ): Promise<PowerResult> {
+	assertNotDeleting(server);
 	const serverId = server._id.toString();
 	if (
 		action === "start" &&

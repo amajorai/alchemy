@@ -44,7 +44,7 @@ export function Stepper({
 }) {
 	return (
 		<nav aria-label="Deploy progress">
-			<ol className="grid grid-cols-4 gap-2">
+			<ol className="grid grid-cols-4 gap-2 sm:gap-4">
 				{DEPLOY_STEPS.map((label, i) => (
 					<StepperItem
 						current={current}
@@ -81,9 +81,9 @@ function StepperItem({
 			<button
 				aria-current={active ? "step" : undefined}
 				className={cn(
-					"flex w-full flex-col gap-2 border-t-2 pt-3 text-left text-sm transition-colors disabled:cursor-not-allowed",
-					active && "border-violet-500 text-foreground",
-					done && "border-violet-500/50 text-foreground",
+					"flex w-full flex-col gap-1.5 border-t pt-3 text-left text-[13px] transition-colors disabled:cursor-not-allowed",
+					active && "border-foreground text-foreground",
+					done && "border-foreground/40 text-foreground",
 					!(active || done) && "border-border text-muted-foreground"
 				)}
 				disabled={disabled}
@@ -93,7 +93,7 @@ function StepperItem({
 				<span className="font-mono text-muted-foreground text-xs">
 					{done ? <Check className="inline size-3" /> : `0${index + 1}`}
 				</span>
-				<span className="font-medium">{label}</span>
+				<span className="truncate font-medium">{label}</span>
 			</button>
 		</li>
 	);
@@ -108,7 +108,7 @@ function StepHeading({
 }) {
 	return (
 		<div className="mb-5">
-			<h2 className="font-semibold text-xl tracking-tight">{title}</h2>
+			<h2 className="font-semibold text-xl tracking-[-0.03em]">{title}</h2>
 			{description ? (
 				<p className="mt-1 text-muted-foreground text-sm">{description}</p>
 			) : null}
@@ -144,7 +144,7 @@ export function StepGame({
 							<GameIcon className="size-11" gameId={game.id} />
 							<div>
 								<p className="font-medium">{game.name}</p>
-								<p className="text-muted-foreground text-xs">
+								<p className="font-mono text-[11px] text-muted-foreground">
 									min {formatMemory(game.minMemoryMb)} · ≈{game.installSizeGb}{" "}
 									GB install
 								</p>
@@ -208,13 +208,13 @@ export function StepPlan({
 									<p className="flex flex-wrap items-center gap-2 font-medium">
 										{plan.name}
 										{recommended ? (
-											<span className="inline-flex items-center gap-1 border border-emerald-500/40 px-1.5 py-0.5 font-normal text-[11px] text-emerald-600 dark:text-emerald-400">
+											<span className="inline-flex items-center gap-1 rounded-full border border-foreground/30 px-2 py-0.5 font-normal text-[11px] text-foreground">
 												<Star className="size-3 fill-current" /> Recommended for{" "}
 												{game.shortName}
 											</span>
 										) : null}
 										{plan.highlight ? (
-											<span className="bg-violet-600 px-1.5 py-0.5 font-normal text-[11px] text-white">
+											<span className="rounded-full border px-2 py-0.5 font-mono font-normal text-[10px] text-muted-foreground uppercase tracking-wider">
 												Popular
 											</span>
 										) : null}
@@ -233,12 +233,12 @@ export function StepPlan({
 								</div>
 								<div className="shrink-0 sm:text-right">
 									<p>
-										<span className="font-semibold text-lg">
+										<span className="font-medium font-mono text-base">
 											{formatCents(plan.priceMonthlyCents)}
 										</span>
 										<span className="text-muted-foreground text-xs">/mo</span>
 									</p>
-									<p className="text-muted-foreground text-xs">
+									<p className="font-mono text-[11px] text-muted-foreground">
 										or {formatRate(plan.priceHourlyCents)}/h
 									</p>
 								</div>
@@ -275,13 +275,11 @@ export function StepRegion({
 						onSelect={onSelect}
 						value={loc.id}
 					>
-						<span aria-hidden className="text-2xl">
-							{loc.flag}
+						<span className="font-mono text-[11px] text-muted-foreground uppercase">
+							{loc.id}
 						</span>
-						<span className="mt-2 font-medium">{loc.city}</span>
-						<span className="text-muted-foreground text-xs">
-							{loc.country} · <span className="font-mono">{loc.id}</span>
-						</span>
+						<span className="mt-3 font-medium">{loc.city}</span>
+						<span className="text-muted-foreground text-xs">{loc.country}</span>
 					</ChoiceCard>
 				))}
 			</div>
@@ -339,7 +337,7 @@ export function StepConfigure({
 				</p>
 			</div>
 
-			<h3 className="mt-8 mb-4 font-medium text-sm">Startup variables</h3>
+			<h3 className="label-caps mt-10 mb-5 border-t pt-8">Startup variables</h3>
 			<div className="grid gap-5 sm:grid-cols-2">
 				{game.variables
 					.filter((v) => v.userEditable)

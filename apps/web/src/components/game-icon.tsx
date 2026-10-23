@@ -2,7 +2,7 @@ import type { GameId } from "@alchemy/shared/games";
 import { cn } from "@alchemy/ui/lib/utils";
 
 interface GameArt {
-	/** Two-stop gradient colors. */
+	/** Legacy two-stop gradient colors (kept for API compatibility). */
 	from: string;
 	monogram: string;
 	to: string;
@@ -15,15 +15,17 @@ export const GAME_ART: Record<GameId, GameArt> = {
 	tf2: { from: "#f97316", monogram: "TF", to: "#991b1b" },
 };
 
-/** CSS gradient for a game, for banners/backgrounds. */
-export function gameGradient(gameId: GameId, angle = 135): string {
-	const art = GAME_ART[gameId];
-	return `linear-gradient(${angle}deg, ${art.from}, ${art.to})`;
+/**
+ * Background for a game banner. The design is monochrome, so this is a
+ * neutral hairline wash regardless of game (kept for API compatibility).
+ */
+export function gameGradient(_gameId: GameId, angle = 135): string {
+	return `linear-gradient(${angle}deg, color-mix(in oklch, var(--foreground) 6%, transparent), transparent)`;
 }
 
 /**
- * Monogram tile for a game. Size it with `className` (defaults to size-10);
- * the monogram scales with the tile via SVG viewBox.
+ * Monochrome monogram tile for a game. Size it with `className` (defaults to
+ * size-10); the monogram scales with the tile via SVG viewBox.
  */
 export function GameIcon({
 	gameId,
@@ -33,7 +35,6 @@ export function GameIcon({
 	className?: string;
 }) {
 	const art = GAME_ART[gameId];
-	const gradientId = `game-icon-${gameId}`;
 	return (
 		<svg
 			aria-hidden
@@ -42,34 +43,27 @@ export function GameIcon({
 			viewBox="0 0 40 40"
 			xmlns="http://www.w3.org/2000/svg"
 		>
-			<defs>
-				<linearGradient id={gradientId} x1="0" x2="1" y1="0" y2="1">
-					<stop offset="0%" stopColor={art.from} />
-					<stop offset="100%" stopColor={art.to} />
-				</linearGradient>
-			</defs>
-			<rect fill={`url(#${gradientId})`} height="40" rx="8" width="40" />
 			<rect
-				fill="none"
 				height="39"
-				rx="7.5"
-				stroke="white"
-				strokeOpacity="0.18"
+				rx="8.5"
+				style={{
+					fill: "var(--background)",
+					stroke: "color-mix(in oklch, var(--foreground) 18%, transparent)",
+				}}
 				width="39"
 				x="0.5"
 				y="0.5"
 			/>
-			<path d="M0 26 L40 14 L40 40 L0 40 Z" fill="black" fillOpacity="0.12" />
 			<text
 				dominantBaseline="central"
-				fill="white"
-				fontFamily="ui-sans-serif, system-ui, sans-serif"
-				fontSize="15"
-				fontWeight="800"
+				fontFamily="var(--font-geist-mono), ui-monospace, monospace"
+				fontSize="14"
+				fontWeight="600"
 				letterSpacing="-0.5"
+				style={{ fill: "var(--foreground)" }}
 				textAnchor="middle"
 				x="20"
-				y="21"
+				y="20.5"
 			>
 				{art.monogram}
 			</text>

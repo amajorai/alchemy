@@ -5,7 +5,8 @@
  * - Prints boot logs over ~2s ending with `Done (1.234s)! For help, type "help"`.
  * - stdin commands: help, list, say <msg>, op <name>, save-all, save-off,
  *   save-on, stop (graceful shutdown, exit 0); anything else -> Unknown command.
- * - Creates server.properties / ops.json / world/level.dat on first run.
+ * - Creates server.properties / ops.json / world/level.dat on first run;
+ *   motd / max-players in server.properties follow the env on every boot.
  * - Answers the Minecraft Server List Ping on FAKE_GAME_PORT (default 25565).
  * - Exits 0 on SIGTERM after shutdown logs.
  *
@@ -15,6 +16,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const WHITESPACE = /\s+/;
+const MOTD_LINE = /^motd=.*$/m;
+const MAX_PLAYERS_LINE = /^max-players=.*$/m;
 
 const port = Number(
 	process.env.FAKE_GAME_PORT ?? process.env.SERVER_PORT ?? "25565"
@@ -44,7 +47,13 @@ function sleep(ms: number): Promise<void> {
 }
 
 function ensureFiles(): void {
-	if (!existsSync("server.properties")) {
+	if (existsSync("server.properties")) {
+		// Like the itzg image, startup variables override server.properties on every boot.
+		const props = readFileSync("server.properties", "utf8")
+			.replace(MOTD_LINE, `motd=${motd}`)
+			.replace(MAX_PLAYERS_LINE, `max-players=${maxPlayers}`);
+		writeFileSync("server.properties", props);
+	} else {
 		writeFileSync(
 			"server.properties",
 			[

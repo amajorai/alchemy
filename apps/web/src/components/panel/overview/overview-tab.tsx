@@ -45,7 +45,9 @@ function ChartCard({
 		<Card size="sm">
 			<CardHeader>
 				<CardDescription>{title}</CardDescription>
-				<CardTitle className="text-lg tabular-nums">{value}</CardTitle>
+				<CardTitle className="font-semibold text-2xl tabular-nums tracking-[-0.03em]">
+					{value}
+				</CardTitle>
 				{sub ? (
 					<CardAction className="text-muted-foreground text-xs">
 						{sub}
@@ -70,7 +72,7 @@ function ResourceCharts() {
 				value={stats ? formatPercent(stats.cpuPercent) : "—"}
 			>
 				<AreaChart
-					className="text-sky-500"
+					className="text-foreground"
 					label="CPU usage over the last minutes"
 					max={cpuMax}
 					values={statsHistory.map((p) => p.cpuPercent)}
@@ -82,7 +84,7 @@ function ResourceCharts() {
 				value={stats ? formatBytes(stats.memoryBytes) : "—"}
 			>
 				<AreaChart
-					className="text-violet-500"
+					className="text-muted-foreground"
 					label="Memory usage over the last minutes"
 					max={100}
 					values={statsHistory.map((p) => p.memoryPercent)}
@@ -94,7 +96,7 @@ function ResourceCharts() {
 				value={last ? `↓ ${formatRate(last.netRxRate)}` : "—"}
 			>
 				<AreaChart
-					className="text-emerald-500"
+					className="text-foreground/70"
 					label="Network receive (solid) and transmit (dashed) rate"
 					secondary={statsHistory.map((p) => p.netTxRate)}
 					values={statsHistory.map((p) => p.netRxRate)}
@@ -111,7 +113,7 @@ function PlayersCard() {
 		<Card>
 			<CardHeader>
 				<CardTitle className="flex items-center gap-2">
-					<Users className="size-4" /> Players
+					<Users className="size-4 text-muted-foreground" /> Players
 				</CardTitle>
 				<CardDescription>
 					{stats
@@ -131,7 +133,7 @@ function PlayersCard() {
 							</span>
 						</div>
 						<AreaChart
-							className="text-amber-500"
+							className="text-foreground"
 							height={32}
 							label="Players online over the last minutes"
 							max={Math.max(1, players.max)}
@@ -158,13 +160,13 @@ function ConnectCard() {
 		<Card>
 			<CardHeader>
 				<CardTitle className="flex items-center gap-2">
-					<Gamepad2 className="size-4" /> How to connect
+					<Gamepad2 className="size-4 text-muted-foreground" /> How to connect
 				</CardTitle>
 				<CardDescription>{game.name}</CardDescription>
 			</CardHeader>
 			<CardContent className="space-y-3">
 				{info.copyValue ? (
-					<div className="flex items-center gap-1 border bg-muted/40 px-2 py-1.5">
+					<div className="flex items-center gap-1 rounded-lg border px-2.5 py-1.5">
 						<code className="min-w-0 flex-1 truncate font-mono text-sm">
 							{info.copyValue}
 						</code>
@@ -197,7 +199,7 @@ function QuickConfigCard() {
 		<Card>
 			<CardHeader>
 				<CardTitle className="flex items-center gap-2">
-					<FileCog className="size-4" /> Quick config
+					<FileCog className="size-4 text-muted-foreground" /> Quick config
 				</CardTitle>
 				<CardDescription>Jump straight into the editor.</CardDescription>
 			</CardHeader>
@@ -206,7 +208,7 @@ function QuickConfigCard() {
 					{game.configFiles.map((file) => (
 						<li key={file.path}>
 							<Link
-								className="flex items-center justify-between gap-2 px-2 py-1.5 text-sm hover:bg-muted"
+								className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/[0.05]"
 								href={
 									filesHref(`${basePath}/files`, {
 										edit: file.path,

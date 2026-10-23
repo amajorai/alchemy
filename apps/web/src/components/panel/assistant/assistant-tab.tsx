@@ -126,7 +126,7 @@ function SuggestionButton({
 	const onClick = useCallback(() => onPick(prompt), [onPick, prompt]);
 	return (
 		<button
-			className="border bg-card px-3 py-2 text-left text-xs transition-colors hover:bg-muted disabled:opacity-50"
+			className="rounded-xl border px-3 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.05] disabled:opacity-50"
 			disabled={disabled}
 			onClick={onClick}
 			type="button"
@@ -201,10 +201,10 @@ export function AssistantTab() {
 
 	return (
 		<MessageScrollerProvider>
-			<div className="flex h-[70vh] min-h-[28rem] flex-col border bg-card">
+			<div className="flex h-[70vh] min-h-[28rem] flex-col rounded-xl border">
 				<header className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
 					<div className="flex min-w-0 items-center gap-2">
-						<div className="flex size-7 items-center justify-center border bg-muted">
+						<div className="flex size-7 items-center justify-center rounded-lg border">
 							<Bot className="size-4" />
 						</div>
 						<div className="min-w-0">
@@ -228,7 +228,7 @@ export function AssistantTab() {
 				<div className="min-h-0 flex-1">
 					{messages.length === 0 ? (
 						<div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 overflow-auto px-4 py-6 text-center">
-							<div className="flex size-12 items-center justify-center border bg-muted">
+							<div className="flex size-12 items-center justify-center rounded-lg border">
 								<Sparkles className="size-5" />
 							</div>
 							<div className="space-y-1">

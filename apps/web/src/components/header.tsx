@@ -29,7 +29,7 @@ import { ModeToggle } from "./mode-toggle";
 import UserMenu from "./user-menu";
 
 const NAV_LINK =
-	"px-3 py-1.5 text-muted-foreground text-sm transition-colors hover:text-foreground";
+	"rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground";
 
 export default function Header() {
 	const pathname = usePathname();
@@ -37,13 +37,16 @@ export default function Header() {
 		pathname === prefix || pathname.startsWith(`${prefix}/`);
 
 	return (
-		<header className="sticky top-0 z-40 border-border/60 border-b bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/60">
-			<div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4">
-				<div className="flex items-center gap-6">
+		<header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/70">
+			<div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
+				<div className="flex items-center gap-5">
 					<Link aria-label="Alchemy home" href={routes.home}>
 						<Logo />
 					</Link>
-					<nav aria-label="Main" className="hidden items-center md:flex">
+					<nav
+						aria-label="Main"
+						className="hidden items-center gap-0.5 md:flex"
+					>
 						<DropdownMenu>
 							<DropdownMenuTrigger
 								className={cn(
@@ -52,9 +55,9 @@ export default function Header() {
 									isActive("/games") && "text-foreground"
 								)}
 							>
-								Games <ChevronDown className="size-3.5" />
+								Games <ChevronDown className="size-3 opacity-60" />
 							</DropdownMenuTrigger>
-							<DropdownMenuContent align="start" className="w-64">
+							<DropdownMenuContent align="start" className="w-72">
 								<DropdownMenuGroup>
 									{GAME_LIST.map((game) => (
 										<DropdownMenuItem
@@ -62,10 +65,10 @@ export default function Header() {
 											key={game.id}
 											render={<Link href={routes.game(game.id)} />}
 										>
-											<GameIcon className="size-7" gameId={game.id} />
+											<GameIcon className="size-8" gameId={game.id} />
 											<span className="flex flex-col">
 												<span className="font-medium">{game.name}</span>
-												<span className="text-muted-foreground">
+												<span className="font-mono text-[11px] text-muted-foreground">
 													{game.shortName}
 												</span>
 											</span>
@@ -89,7 +92,7 @@ export default function Header() {
 							rel="noopener"
 							target="_blank"
 						>
-							Docs <ExternalLink className="size-3" />
+							Docs <ExternalLink className="size-3 opacity-60" />
 						</a>
 						<Link
 							className={cn(
@@ -104,17 +107,17 @@ export default function Header() {
 					</nav>
 				</div>
 				<div className="flex items-center gap-2">
+					<ModeToggle />
+					<UserMenu />
 					<Link
 						className={cn(
 							buttonVariants({ size: "sm" }),
-							"hidden sm:inline-flex"
+							"hidden h-8 rounded-full px-3.5 sm:inline-flex"
 						)}
 						href={routes.deploy()}
 					>
-						Deploy a server
+						Deploy
 					</Link>
-					<ModeToggle />
-					<UserMenu />
 					<MobileNav />
 				</div>
 			</div>
@@ -131,7 +134,7 @@ function MobileNav() {
 						aria-label="Open navigation"
 						className="md:hidden"
 						size="icon"
-						variant="outline"
+						variant="ghost"
 					/>
 				}
 			>
@@ -144,12 +147,10 @@ function MobileNav() {
 					</SheetTitle>
 				</SheetHeader>
 				<nav aria-label="Mobile" className="flex flex-col gap-1 px-4 pb-6">
-					<p className="px-2 pt-2 pb-1 text-muted-foreground text-xs uppercase tracking-wider">
-						Games
-					</p>
+					<p className="label-caps px-2 pt-2 pb-1">Games</p>
 					{GAME_LIST.map((game) => (
 						<Link
-							className="flex items-center gap-3 px-2 py-2 text-sm hover:bg-muted"
+							className="flex items-center gap-3 rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
 							href={routes.game(game.id)}
 							key={game.id}
 						>
@@ -159,13 +160,13 @@ function MobileNav() {
 					))}
 					<div className="my-2 border-t" />
 					<Link
-						className="px-2 py-2 text-sm hover:bg-muted"
+						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
 						href={routes.pricing}
 					>
 						Pricing
 					</Link>
 					<a
-						className="px-2 py-2 text-sm hover:bg-muted"
+						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
 						href={DOCS_URL}
 						rel="noopener"
 						target="_blank"
@@ -173,12 +174,15 @@ function MobileNav() {
 						Docs
 					</a>
 					<Link
-						className="px-2 py-2 text-sm hover:bg-muted"
+						className="rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05]"
 						href={routes.dashboard}
 					>
 						Dashboard
 					</Link>
-					<Link className={cn(buttonVariants(), "mt-3")} href={routes.deploy()}>
+					<Link
+						className={cn(buttonVariants({ size: "lg" }), "mt-3 rounded-full")}
+						href={routes.deploy()}
+					>
 						Deploy a server
 					</Link>
 				</nav>

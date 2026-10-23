@@ -1,21 +1,11 @@
-import {
-	chmod,
-	cp,
-	lstat,
-	mkdir,
-	open,
-	readdir,
-	rename,
-	rm,
-	stat,
-	writeFile,
-} from "node:fs/promises";
+import { lchown, lstat, open, readdir, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { FileEntry } from "@alchemy/shared/protocol";
 import { FILE_CHUNK_BYTES } from "@alchemy/shared/protocol";
 import { compressPaths, extractArchive } from "./archive";
 import { AgentError, isErrno, toAgentError } from "./errors";
-import { chownPath, type Owner } from "./owner";
+import { dropsTo, type FsOp, type FsOpResult, runFsOps } from "./owned";
+import type { Owner } from "./owner";
 import {
 	assertNotRoot,
 	isInternalName,
@@ -111,6 +101,23 @@ export class FileManager {
 		return this.getOwner();
 	}
 
+	/**
+	 * Run mutating operations as the game's file owner (see owned.ts). The
+	 * data root itself is handed to the owner first so it can create entries
+	 * at the top level; its parent is root-owned, so this chown cannot race.
+	 */
+	async runOps(ops: FsOp[]): Promise<FsOpResult[]> {
+		const owner = this.owner();
+		if (dropsTo(owner)) {
+			const realRoot = (await this.resolve("")).abs;
+			const st = await lstat(realRoot);
+			if (st.uid !== owner.uid || st.gid !== owner.gid) {
+				await lchown(realRoot, owner.uid, owner.gid);
+			}
+		}
+		return await runFsOps(owner, ops);
+	}
+
 	private async wrap<T>(fn: () => Promise<T>): Promise<T> {
 		try {
 			return await fn();
@@ -198,18 +205,15 @@ export class FileManager {
 				}
 				await this.mkdirp(dirname(target.abs));
 			}
-			const temp = `${target.abs}.alchemy-tmp-${randomId()}`;
-			try {
-				await writeFile(temp, content, { encoding: "utf8", flag: "wx" });
-				if (mode !== undefined) {
-					await chmod(temp, mode);
-				}
-				await chownPath(temp, this.owner());
-				await rename(temp, target.abs);
-			} catch (error) {
-				await rm(temp, { force: true });
-				throw error;
-			}
+			await this.runOps([
+				{
+					data: Buffer.from(content, "utf8").toString("base64"),
+					mode: mode ?? null,
+					op: "write",
+					path: target.abs,
+					temp: `${target.abs}.alchemy-tmp-${randomId()}`,
+				},
+			]);
 			return { ok: true as const };
 		});
 	}
@@ -257,24 +261,9 @@ export class FileManager {
 		});
 	}
 
-	/** mkdir -p inside the root, chowning every directory created. */
+	/** mkdir -p inside the root, as the file owner. */
 	async mkdirp(abs: string): Promise<void> {
-		const first = await mkdir(abs, { recursive: true });
-		if (first) {
-			// chown each newly created directory from `first` down to `abs`.
-			let current = abs;
-			const created: string[] = [];
-			while (isWithin(current, first)) {
-				created.push(current);
-				if (current === first) {
-					break;
-				}
-				current = dirname(current);
-			}
-			for (const dir of created) {
-				await chownPath(dir, this.owner());
-			}
-		}
+		await this.runOps([{ op: "mkdirp", path: abs }]);
 	}
 
 	mkdir(rel: string): Promise<{ ok: true }> {
@@ -313,8 +302,10 @@ export class FileManager {
 			if (await pathExists(dest.abs)) {
 				throw new AgentError("already_exists", "Destination already exists");
 			}
-			await this.mkdirp(dirname(dest.abs));
-			await rename(source.abs, dest.abs);
+			await this.runOps([
+				{ op: "mkdirp", path: dirname(dest.abs) },
+				{ from: source.abs, op: "rename", to: dest.abs },
+			]);
 			return { ok: true as const };
 		});
 	}
@@ -333,15 +324,10 @@ export class FileManager {
 			if (await pathExists(dest.abs)) {
 				throw new AgentError("already_exists", "Destination already exists");
 			}
-			await this.mkdirp(dirname(dest.abs));
-			await cp(source.abs, dest.abs, {
-				errorOnExist: true,
-				force: false,
-				preserveTimestamps: true,
-				recursive: true,
-				verbatimSymlinks: true,
-			});
-			await chownPath(dest.abs, this.owner(), true);
+			await this.runOps([
+				{ op: "mkdirp", path: dirname(dest.abs) },
+				{ from: source.abs, op: "copy", to: dest.abs },
+			]);
 			return { ok: true as const };
 		});
 	}
@@ -357,9 +343,9 @@ export class FileManager {
 			for (const target of targets) {
 				await lstat(target.abs);
 			}
-			for (const target of targets) {
-				await rm(target.abs, { force: true, recursive: true });
-			}
+			await this.runOps(
+				targets.map((target) => ({ op: "remove", path: target.abs }))
+			);
 			return { ok: true as const };
 		});
 	}
@@ -370,7 +356,7 @@ export class FileManager {
 			assertNotRoot(target, "chmod");
 			// Never allow setuid/setgid bits; keep the sticky bit.
 			const parsed = Number.parseInt(mode, 8) & 0o1777;
-			await chmod(target.abs, parsed);
+			await this.runOps([{ mode: parsed, op: "chmod", path: target.abs }]);
 			return { ok: true as const };
 		});
 	}
@@ -390,8 +376,7 @@ export class FileManager {
 				throw new AgentError("already_exists", "Destination already exists");
 			}
 			await this.mkdirp(dirname(dest.abs));
-			await compressPaths(this.root, sources, dest.abs);
-			await chownPath(dest.abs, this.owner());
+			await compressPaths(this, sources, dest.abs);
 			return { ok: true as const };
 		});
 	}
@@ -419,10 +404,9 @@ export class FileManager {
 				await this.mkdirp(dest.abs);
 			}
 			const realRoot = (await this.resolve("")).abs;
-			await extractArchive({
+			await extractArchive(this, {
 				archive: archive.abs,
 				destination: dest.abs,
-				owner: this.owner(),
 				root: realRoot,
 			});
 			return { ok: true as const };
@@ -446,8 +430,7 @@ export class FileManager {
 			}
 			assertNotRoot(target, "replace");
 			await this.mkdirp(dirname(target.abs));
-			await pullUrl(url, target.abs);
-			await chownPath(target.abs, this.owner());
+			await pullUrl(this, url, target.abs);
 			return { ok: true as const };
 		});
 	}

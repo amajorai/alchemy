@@ -24,6 +24,7 @@ import {
 	statusAfterFailure,
 	statusAfterSuccess,
 } from "../src/provisioner/lifecycle";
+import { redactSecrets, restoreRedacted } from "../src/routes/ai";
 import { buildCatalog } from "../src/routes/catalog";
 import { isAllowedOrigin } from "../src/routes/socket";
 import {
@@ -297,6 +298,7 @@ describe("misc helpers", () => {
 
 	test("catalog only lists plans that support a game", () => {
 		const catalog = buildCatalog("disabled");
+		expect(catalog.billingMode).toBe("free");
 		expect(catalog.plans.length).toBeGreaterThan(0);
 		for (const plan of catalog.plans) {
 			expect(plan.supportedGames.length).toBeGreaterThan(0);
@@ -320,5 +322,35 @@ describe("misc helpers", () => {
 		expect(
 			isAllowedOrigin("https://evil.example", ["http://localhost:3001"])
 		).toBe(false);
+	});
+});
+
+describe("AI file redaction", () => {
+	const original = [
+		"motd=Hello",
+		"rcon.password=hunter2",
+		"api_token: abc",
+		"server-port=25565",
+	].join("\n");
+
+	test("hides secret values but keeps other lines", () => {
+		const redacted = redactSecrets(original);
+		expect(redacted).not.toContain("hunter2");
+		expect(redacted).not.toContain("abc");
+		expect(redacted).toContain("rcon.password=[redacted]");
+		expect(redacted).toContain("motd=Hello");
+		expect(redacted).toContain("server-port=25565");
+	});
+
+	test("restores real secrets when the model writes back a redacted copy", () => {
+		const edited = redactSecrets(original).replace("motd=Hello", "motd=Hi");
+		const restored = restoreRedacted(edited, original);
+		expect(restored).toContain("rcon.password=hunter2");
+		expect(restored).toContain("api_token: abc");
+		expect(restored).toContain("motd=Hi");
+		// An explicitly new value is kept.
+		expect(restoreRedacted("rcon.password=newpass", original)).toBe(
+			"rcon.password=newpass"
+		);
 	});
 });

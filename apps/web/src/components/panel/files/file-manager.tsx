@@ -181,7 +181,7 @@ function SelectionBar({
 		[onDialog, selected]
 	);
 	return (
-		<div className="flex flex-wrap items-center gap-1 border-b bg-muted/40 px-3 py-1.5">
+		<div className="flex flex-wrap items-center gap-1 border-b px-3 py-1.5">
 			<span className="mr-2 font-medium text-xs">
 				{selected.length} selected
 			</span>
@@ -591,7 +591,7 @@ function FileBrowser({
 
 			<ContextMenu>
 				<ContextMenuTrigger
-					className="relative block select-auto border bg-card"
+					className="relative block select-auto rounded-xl border"
 					onContextMenu={onBackgroundContext}
 					onDragEnter={onDragEnter}
 					onDragLeave={onDragLeave}
@@ -609,8 +609,8 @@ function FileBrowser({
 					) : null}
 					{body}
 					{dragging ? (
-						<div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 border-2 border-sky-500 border-dashed bg-sky-500/10 backdrop-blur-[1px]">
-							<Upload className="size-8 text-sky-500" />
+						<div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-xl border border-foreground/60 border-dashed bg-background/80 backdrop-blur-[1px]">
+							<Upload className="size-6 text-foreground" />
 							<p className="font-medium text-sm">Drop to upload to /{dir}</p>
 							<p className="text-muted-foreground text-xs">
 								Folders keep their structure

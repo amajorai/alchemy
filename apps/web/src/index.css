@@ -9,22 +9,59 @@
 @layer base {
 	html {
 		scroll-behavior: smooth;
+		color-scheme: light;
 	}
+	html.dark {
+		color-scheme: dark;
+	}
+	body {
+		font-feature-settings:
+			"rlig" 1,
+			"calt" 1;
+	}
+	h1,
+	h2,
+	h3 {
+		letter-spacing: -0.02em;
+	}
+	::selection {
+		background: color-mix(in oklch, var(--foreground) 20%, transparent);
+	}
+}
+
+/* Small uppercase label in muted gray (Vercel-style section/field labels). */
+@utility label-caps {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	line-height: 1rem;
+	color: var(--muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+}
+
+/* Radial fade for decorative backgrounds (use with bg-grid). */
+@utility mask-radial-fade {
+	mask-image: radial-gradient(ellipse at top, black 10%, transparent 70%);
+}
+
+/* Subtle surface: the faintest raise on a black canvas. */
+@utility bg-subtle {
+	background-color: color-mix(in oklch, var(--foreground) 3%, transparent);
 }
 
 @utility bg-grid {
 	background-image:
 		linear-gradient(
 			to right,
-			color-mix(in oklch, var(--foreground) 6%, transparent) 1px,
+			color-mix(in oklch, var(--foreground) 5%, transparent) 1px,
 			transparent 1px
 		),
 		linear-gradient(
 			to bottom,
-			color-mix(in oklch, var(--foreground) 6%, transparent) 1px,
+			color-mix(in oklch, var(--foreground) 5%, transparent) 1px,
 			transparent 1px
 		);
-	background-size: 48px 48px;
+	background-size: 64px 64px;
 }
 
 @keyframes caret-blink {
@@ -46,4 +83,18 @@
 	html {
 		scroll-behavior: auto;
 	}
+}
+
+@keyframes status-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@utility animate-status {
+	animation: status-pulse 1.6s ease-in-out infinite;
 }

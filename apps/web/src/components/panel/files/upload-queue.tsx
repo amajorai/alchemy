@@ -38,7 +38,7 @@ function UploadRow({
 					<XCircle className="size-3.5 shrink-0 text-red-500" />
 				) : null}
 				{item.status === "uploading" ? (
-					<Loader2 className="size-3.5 shrink-0 animate-spin text-sky-500" />
+					<Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
 				) : null}
 				{item.status === "queued" ? (
 					<Upload className="size-3.5 shrink-0 text-muted-foreground" />
@@ -71,9 +71,9 @@ function UploadRow({
 				)}
 			</div>
 			{item.status === "uploading" || item.status === "queued" ? (
-				<div className="h-0.5 w-full overflow-hidden bg-muted">
+				<div className="h-0.5 w-full overflow-hidden bg-foreground/10">
 					<div
-						className="h-full bg-sky-500 transition-[width]"
+						className="h-full bg-foreground transition-[width]"
 						style={{ width: `${percent}%` }}
 					/>
 				</div>
@@ -121,7 +121,7 @@ export function UploadQueue({
 	return (
 		<section
 			aria-label="Uploads"
-			className="fixed right-4 bottom-4 left-4 z-40 border bg-popover shadow-lg sm:left-auto sm:w-96"
+			className="fixed right-4 bottom-4 left-4 z-40 overflow-hidden rounded-xl border bg-popover shadow-2xl shadow-black/50 sm:left-auto sm:w-96"
 		>
 			<header className="flex items-center gap-2 border-b px-3 py-2">
 				<span className="flex-1 font-medium text-xs">{title}</span>
@@ -147,9 +147,9 @@ export function UploadQueue({
 				</Button>
 			</header>
 			{active > 0 ? (
-				<div className="h-0.5 w-full bg-muted">
+				<div className="h-0.5 w-full bg-foreground/10">
 					<div
-						className="h-full bg-sky-500 transition-[width]"
+						className="h-full bg-foreground transition-[width]"
 						style={{ width: `${overall}%` }}
 					/>
 				</div>

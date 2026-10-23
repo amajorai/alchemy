@@ -38,6 +38,18 @@ export interface CheckoutUser {
 	name?: string | null;
 }
 
+/** Fields of an order/subscription webhook used to bind a payment to a server. */
+interface PaymentEvent {
+	checkoutId?: string | null;
+	currentPeriodEnd?: Date | null;
+	customerId?: string | null;
+	/** Polar customer `externalId` (our user id, set at checkout creation). */
+	externalCustomerId?: string | null;
+	productId?: string | null;
+	serverId: string | null;
+	subscriptionId?: string | null;
+}
+
 type MetadataValue = string | number | boolean | Date | null | undefined;
 
 function metadataServerId(
@@ -150,26 +162,23 @@ export class BillingService {
 	}
 
 	/** Mark a server paid; queue the first deploy (idempotent) or lift a suspension. */
-	async markPaid(input: {
-		checkoutId?: string | null;
-		currentPeriodEnd?: Date | null;
-		customerId?: string | null;
-		serverId: string | null;
-		subscriptionId?: string | null;
-	}): Promise<void> {
+	async markPaid(input: PaymentEvent): Promise<void> {
 		const server = await this.findServer(
 			input.serverId,
 			input.subscriptionId ?? null
 		);
-		if (
-			!server ||
-			server.status === "deleted" ||
-			server.status === "deleting"
-		) {
-			log.warn("payment for unknown or deleted server", {
+		if (!server) {
+			log.warn("payment for unknown server", {
 				serverId: input.serverId,
 				subscriptionId: input.subscriptionId,
 			});
+			return;
+		}
+		if (!this.verifyBinding(server, input)) {
+			return;
+		}
+		if (server.status === "deleted" || server.status === "deleting") {
+			await this.revokeOrphan(server, input.subscriptionId ?? null);
 			return;
 		}
 		const serverId = server._id.toString();
@@ -205,13 +214,18 @@ export class BillingService {
 			await this.options.queue.enqueue(serverId, "deploy");
 			await logActivity({
 				message: "Payment received; server queued",
-				metadata: input,
+				metadata: { ...input },
 				serverId,
 				type: "billing.paid",
 			});
 			return;
 		}
 		if (server.suspendedAt) {
+			// Webhooks may arrive late or out of order (retries); only lift a
+			// suspension when Polar says the subscription is active right now.
+			if (!(await this.subscriptionIsLive(server, input.subscriptionId))) {
+				return;
+			}
 			const lifted = await this.options.store.update(
 				serverId,
 				{
@@ -242,6 +256,14 @@ export class BillingService {
 		reason: string
 	): Promise<void> {
 		const server = await this.findServer(serverIdHint, subscriptionId);
+		if (server && server.billing?.subscriptionId !== subscriptionId) {
+			// Only the subscription recorded for this server may suspend it.
+			log.warn("lapse event does not match the server's subscription", {
+				serverId: server._id.toString(),
+				subscriptionId,
+			});
+			return;
+		}
 		if (
 			!server ||
 			["deleted", "deleting", "suspended"].includes(server.status) ||
@@ -286,6 +308,8 @@ export class BillingService {
 					checkoutId: order.checkoutId,
 					currentPeriodEnd: order.subscription?.currentPeriodEnd ?? null,
 					customerId: order.customerId,
+					externalCustomerId: order.customer?.externalId ?? null,
+					productId: order.productId,
 					serverId:
 						metadataServerId(order.metadata) ??
 						metadataServerId(order.subscription?.metadata),
@@ -298,16 +322,15 @@ export class BillingService {
 					checkoutId: sub.checkoutId,
 					currentPeriodEnd: sub.currentPeriodEnd,
 					customerId: sub.customerId,
+					externalCustomerId: sub.customer?.externalId ?? null,
+					productId: sub.productId,
 					serverId: metadataServerId(sub.metadata),
 					subscriptionId: sub.id,
 				});
 			},
 			onSubscriptionCanceled: async (payload) => {
 				const sub = payload.data;
-				const server = await this.findServer(
-					metadataServerId(sub.metadata),
-					sub.id
-				);
+				const server = await this.findBoundServer(sub.id);
 				if (!server) {
 					return;
 				}
@@ -334,10 +357,7 @@ export class BillingService {
 			},
 			onSubscriptionUncanceled: async (payload) => {
 				const sub = payload.data;
-				const server = await this.findServer(
-					metadataServerId(sub.metadata),
-					sub.id
-				);
+				const server = await this.findBoundServer(sub.id);
 				if (server) {
 					await logActivity({
 						message: "Subscription renewed",
@@ -359,8 +379,11 @@ export class BillingService {
 				}
 				if (sub.status === "active") {
 					await this.markPaid({
+						checkoutId: sub.checkoutId,
 						currentPeriodEnd: sub.currentPeriodEnd,
 						customerId: sub.customerId,
+						externalCustomerId: sub.customer?.externalId ?? null,
+						productId: sub.productId,
 						serverId,
 						subscriptionId: sub.id,
 					});
@@ -369,20 +392,132 @@ export class BillingService {
 		};
 	}
 
+	/**
+	 * Check that a payment event really belongs to this server: the product must
+	 * be the server's plan product, the paying customer its owner, and the
+	 * subscription/checkout the ones recorded for it. Metadata alone never binds.
+	 */
+	private verifyBinding(server: GameServerDoc, ev: PaymentEvent): boolean {
+		const expected = this.productIdForPlan(server.planId);
+		const recordedSub = server.billing?.subscriptionId ?? null;
+		const recordedCheckout = server.billing?.checkoutId ?? null;
+		let reason: string | null = null;
+		if (!expected || ev.productId !== expected) {
+			reason = "product does not match the server's plan";
+		} else if (ev.externalCustomerId !== server.userId.toString()) {
+			reason = "customer is not the server owner";
+		} else if (
+			recordedSub &&
+			ev.subscriptionId &&
+			recordedSub !== ev.subscriptionId
+		) {
+			reason = "subscription does not match";
+		} else if (
+			recordedCheckout &&
+			ev.checkoutId &&
+			recordedCheckout !== ev.checkoutId
+		) {
+			reason = "checkout does not match";
+		}
+		if (reason) {
+			log.warn("billing event does not match server", {
+				checkoutId: ev.checkoutId,
+				productId: ev.productId,
+				reason,
+				serverId: server._id.toString(),
+				subscriptionId: ev.subscriptionId,
+			});
+			return false;
+		}
+		return true;
+	}
+
+	/** Re-fetch the subscription from Polar; true only when it is currently active. */
+	private async subscriptionIsLive(
+		server: GameServerDoc,
+		eventSubscriptionId: string | null | undefined
+	): Promise<boolean> {
+		const subscriptionId =
+			eventSubscriptionId ?? server.billing?.subscriptionId ?? null;
+		const { polar } = this.options;
+		if (!(polar && subscriptionId)) {
+			return false;
+		}
+		try {
+			const live = await polar.subscriptions.get({ id: subscriptionId });
+			if (live.status === "active" || live.status === "trialing") {
+				return true;
+			}
+			log.warn("ignoring stale payment event for suspended server", {
+				serverId: server._id.toString(),
+				status: live.status,
+				subscriptionId,
+			});
+			return false;
+		} catch (error) {
+			// Fail closed and let Polar retry the webhook rather than wake an unpaid server.
+			log.error("subscription lookup failed", {
+				error: errorMessage(error),
+				serverId: server._id.toString(),
+				subscriptionId,
+			});
+			throw error;
+		}
+	}
+
+	/** A paid checkout for a server deleted before payment: revoke the orphan subscription. */
+	private async revokeOrphan(
+		server: GameServerDoc,
+		subscriptionId: string | null
+	): Promise<void> {
+		log.warn("payment for deleted server", {
+			serverId: server._id.toString(),
+			subscriptionId,
+		});
+		const { polar } = this.options;
+		if (!(polar && subscriptionId)) {
+			return;
+		}
+		try {
+			await polar.subscriptions.revoke({ id: subscriptionId });
+			await logActivity({
+				message: "Subscription revoked: server was deleted before payment",
+				metadata: { subscriptionId },
+				serverId: server._id.toString(),
+				type: "billing.revoked",
+			});
+		} catch (error) {
+			// Duplicate webhooks revoke again; Polar answers 4xx, which is fine.
+			log.warn("orphan subscription revoke failed", {
+				error: errorMessage(error),
+				serverId: server._id.toString(),
+				subscriptionId,
+			});
+		}
+	}
+
+	/** The server whose recorded subscription is `subscriptionId` (no metadata fallback). */
+	private findBoundServer(
+		subscriptionId: string
+	): Promise<GameServerDoc | null> {
+		return GameServer.findOne({
+			"billing.subscriptionId": subscriptionId,
+		}).exec();
+	}
+
 	private async findServer(
 		serverId: string | null,
 		subscriptionId: string | null
 	): Promise<GameServerDoc | null> {
-		if (serverId) {
-			const byId = await this.options.store.findById(serverId);
-			if (byId) {
-				return byId;
+		// A stored subscription binding always wins over the metadata hint.
+		if (subscriptionId) {
+			const bySubscription = await this.findBoundServer(subscriptionId);
+			if (bySubscription) {
+				return bySubscription;
 			}
 		}
-		if (subscriptionId) {
-			return GameServer.findOne({
-				"billing.subscriptionId": subscriptionId,
-			}).exec();
+		if (serverId) {
+			return this.options.store.findById(serverId);
 		}
 		return null;
 	}

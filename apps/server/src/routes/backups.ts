@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
 
+import { extendRequestTimeout } from "../lib/request-timeout";
 import { readJson } from "../lib/validate";
 import { logActivity } from "../services/activity";
 import { loadOwnedServer } from "../services/ownership";
 import { requireUser } from "../services/session";
+import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
 
 export function createBackupRoutes(deps: AppDeps) {
@@ -34,6 +36,7 @@ export function createBackupRoutes(deps: AppDeps) {
 					),
 			})
 		);
+		extendRequestTimeout(c, rpcTimeoutFor("backup.create"));
 		const backup = await hub.call(serverId, "backup.create", { name });
 		await logActivity({
 			message: `Backup "${backup.name}" started`,
@@ -49,6 +52,7 @@ export function createBackupRoutes(deps: AppDeps) {
 		const server = await loadOwnedServer(c.req.param("id"), c.var.user.id);
 		const serverId = server._id.toString();
 		const backupId = c.req.param("backupId");
+		extendRequestTimeout(c, rpcTimeoutFor("backup.restore"));
 		await hub.call(serverId, "backup.restore", { id: backupId });
 		await logActivity({
 			message: "Backup restored",

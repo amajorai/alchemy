@@ -13,6 +13,7 @@ import { routes } from "@/lib/routes";
 
 import { AuthField } from "./auth-field";
 import Loader from "./loader";
+import { LogoMark } from "./logo";
 
 const submitSelector = (state: {
 	canSubmit: boolean;
@@ -71,11 +72,12 @@ export default function SignUpForm({
 	}
 
 	return (
-		<div className="mx-auto mt-10 w-full max-w-md border bg-card p-8">
-			<h1 className="mb-1 text-center font-semibold text-2xl tracking-tight">
+		<div className="mx-auto mt-16 w-full max-w-sm">
+			<LogoMark className="mx-auto mb-8 size-7" />
+			<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.04em]">
 				Create your account
 			</h1>
-			<p className="mb-6 text-center text-muted-foreground text-sm">
+			<p className="mb-8 text-center text-muted-foreground text-sm">
 				Deploy your first game server in about a minute.
 			</p>
 			<form className="space-y-4" noValidate onSubmit={onSubmit}>
@@ -117,8 +119,12 @@ export default function SignUpForm({
 					)}
 				</form.Subscribe>
 			</form>
-			<div className="mt-4 text-center">
-				<Button onClick={onSwitchToSignIn} variant="link">
+			<div className="mt-6 border-t pt-4 text-center">
+				<Button
+					className="text-muted-foreground hover:text-foreground"
+					onClick={onSwitchToSignIn}
+					variant="link"
+				>
 					Already have an account? Sign in
 				</Button>
 			</div>

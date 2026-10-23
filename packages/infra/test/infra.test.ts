@@ -172,6 +172,23 @@ describe("helpers", () => {
 		expect(() =>
 			gameServerUserData({ floatingIpv4: "1.2.3", image: "x" })
 		).toThrow();
+		const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample op@example";
+		const withKeys = gameServerUserData({
+			authorizedKeys: [key],
+			image: "x",
+		});
+		expect(withKeys).toContain("/root/.ssh/authorized_keys");
+		expect(withKeys).toContain(`\n${key}\n`);
+		expect(gameServerUserData({ image: "x" })).not.toContain("authorized_keys");
+		for (const bad of [
+			"not-a-key AAAA",
+			"ssh-ed25519 AAAA\nrm -rf /",
+			"ssh-ed25519 AAAA ALCHEMY_AUTHORIZED_KEYS",
+		]) {
+			expect(() =>
+				gameServerUserData({ authorizedKeys: [bad], image: "x" })
+			).toThrow();
+		}
 	});
 	test("repo layout", () => {
 		expect(existsSync(join(repoRoot, "alchemy.run.ts"))).toBe(true);

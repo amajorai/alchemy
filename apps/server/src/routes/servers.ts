@@ -11,7 +11,12 @@ import {
 	UpdateServerInputSchema,
 } from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
-import { getPlan, planSupportsGame } from "@alchemy/shared/plans";
+import {
+	getPlan,
+	LOCATIONS,
+	planAvailableIn,
+	planSupportsGame,
+} from "@alchemy/shared/plans";
 import { Hono } from "hono";
 import { z } from "zod";
 
@@ -22,6 +27,7 @@ import {
 	tooManyRequests,
 } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
+import { extendRequestTimeout } from "../lib/request-timeout";
 import { buildRuntimeConfig } from "../lib/runtime-config";
 import { generateSlug } from "../lib/slug";
 import { readJson, readQuery } from "../lib/validate";
@@ -29,12 +35,15 @@ import { listActivity, logActivity } from "../services/activity";
 import { loadOwnedServer } from "../services/ownership";
 import { performPower, queueWake } from "../services/power";
 import { requireUser } from "../services/session";
+import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
 
 const log = createLogger("routes.servers");
 
 const HIBERNATABLE = new Set(["active", "installing", "unreachable", "error"]);
 const REDEPLOYABLE = new Set(["active", "installing", "unreachable", "error"]);
+/** VM is up but the agent never said hello; recoverable once no job is pending. */
+const STUCK_STARTING = new Set(["provisioning", "waking"]);
 const MAX_SLUG_ATTEMPTS = 5;
 
 export function createServerRoutes(deps: AppDeps) {
@@ -194,7 +203,16 @@ export function createServerRoutes(deps: AppDeps) {
 		if (server.status === "hibernated" || server.status === "hibernating") {
 			return c.json(store.toDto(server));
 		}
-		if (!HIBERNATABLE.has(server.status)) {
+		if (server.desiredState === "deleted") {
+			throw conflict(
+				"This server is being deleted; retry the deletion instead",
+				"invalid_state"
+			);
+		}
+		const stuck =
+			STUCK_STARTING.has(server.status) &&
+			!(await queue.hasPendingJob(serverId));
+		if (!(HIBERNATABLE.has(server.status) || stuck)) {
 			throw conflict(
 				`Cannot hibernate a server that is ${server.status}`,
 				"invalid_state"
@@ -228,13 +246,19 @@ export function createServerRoutes(deps: AppDeps) {
 	app.post("/:id/redeploy", async (c) => {
 		const { user } = c.var;
 		const server = await loadOwnedServer(c.req.param("id"), user.id);
-		if (!REDEPLOYABLE.has(server.status) || server.desiredState !== "running") {
+		const serverId = server._id.toString();
+		const stuck =
+			STUCK_STARTING.has(server.status) &&
+			!(await queue.hasPendingJob(serverId));
+		if (
+			!(REDEPLOYABLE.has(server.status) || stuck) ||
+			server.desiredState !== "running"
+		) {
 			throw conflict(
 				`Cannot redeploy a server that is ${server.status}`,
 				"invalid_state"
 			);
 		}
-		const serverId = server._id.toString();
 		await queue.enqueue(serverId, "redeploy");
 		await logActivity({
 			message: "Redeploy requested",
@@ -256,6 +280,7 @@ export function createServerRoutes(deps: AppDeps) {
 			z.object({ wipeData: z.boolean().default(false) })
 		);
 		const serverId = server._id.toString();
+		extendRequestTimeout(c, rpcTimeoutFor("game.reinstall"));
 		await hub.call(serverId, "game.reinstall", { wipeData });
 		await logActivity({
 			message: wipeData ? "Reinstalled game (data wiped)" : "Reinstalled game",
@@ -360,6 +385,11 @@ function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
 	if (!planSupportsGame(plan, game)) {
 		throw badRequest(
 			`The ${plan.name} plan does not have enough resources for ${game.name}`
+		);
+	}
+	if (!planAvailableIn(plan, input.location)) {
+		throw badRequest(
+			`The ${plan.name} plan is not available in ${LOCATIONS[input.location].city}`
 		);
 	}
 	const issues = validateVariables(game, input.variables);

@@ -153,10 +153,11 @@ export class JobQueue {
 
 	/**
 	 * Requeue jobs left "running" by a crashed or restarted worker: everything
-	 * locked by this host's previous process, or stale beyond `staleMs`.
+	 * locked by this host's previous process (when `hostPrefix` is given), or
+	 * whose lock (refreshed by the owning worker's heartbeat) is older than `staleMs`.
 	 */
 	async recoverStale(
-		hostPrefix: string,
+		hostPrefix: string | null,
 		currentWorkerId: string,
 		staleMs: number
 	): Promise<number> {
@@ -164,7 +165,9 @@ export class JobQueue {
 		const result = await ProvisionJob.updateMany(
 			{
 				$or: [
-					{ lockedBy: { $regex: `^${escapeRegex(hostPrefix)}` } },
+					...(hostPrefix
+						? [{ lockedBy: { $regex: `^${escapeRegex(hostPrefix)}` } }]
+						: []),
 					{ lockedAt: { $lt: cutoff } },
 				],
 				lockedBy: { $ne: currentWorkerId },

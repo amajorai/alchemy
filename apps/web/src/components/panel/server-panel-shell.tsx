@@ -63,23 +63,23 @@ function fatalStatus(error: unknown): number | null {
 export function PanelSkeleton() {
 	return (
 		<div className="space-y-4">
-			<div className="space-y-4 border bg-card p-4">
+			<div className="space-y-6 pt-2">
 				<div className="flex items-center gap-3">
-					<Skeleton className="size-12" />
+					<Skeleton className="size-14 rounded-lg" />
 					<div className="space-y-2">
 						<Skeleton className="h-5 w-48" />
 						<Skeleton className="h-3 w-72" />
 					</div>
 				</div>
 				<div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-					<Skeleton className="h-6" />
-					<Skeleton className="h-6" />
-					<Skeleton className="h-6" />
-					<Skeleton className="h-6" />
+					<Skeleton className="h-20 rounded-xl" />
+					<Skeleton className="h-20 rounded-xl" />
+					<Skeleton className="h-20 rounded-xl" />
+					<Skeleton className="h-20 rounded-xl" />
 				</div>
 			</div>
 			<Skeleton className="h-10 w-full" />
-			<Skeleton className="h-80 w-full" />
+			<Skeleton className="h-80 w-full rounded-xl" />
 		</div>
 	);
 }
@@ -96,11 +96,11 @@ function FullPageMessage({
 	action?: ReactNode;
 }) {
 	return (
-		<div className="flex flex-col items-center gap-3 border bg-card px-6 py-16 text-center">
-			<div className="flex size-12 items-center justify-center border bg-muted text-muted-foreground">
+		<div className="flex flex-col items-center gap-3 rounded-xl border px-6 py-16 text-center">
+			<div className="flex size-12 items-center justify-center rounded-lg border text-muted-foreground">
 				{icon}
 			</div>
-			<h1 className="font-semibold text-lg">{title}</h1>
+			<h1 className="font-semibold text-lg tracking-[-0.02em]">{title}</h1>
 			<p className="max-w-md text-muted-foreground text-sm">{description}</p>
 			{action}
 		</div>
@@ -172,7 +172,7 @@ export function ServerPanelShell({
 	} else if (panel) {
 		content = (
 			<PanelContext.Provider value={panel}>
-				<div className="space-y-4">
+				<div className="space-y-6">
 					<PanelHeader />
 					<ConnectionBanner />
 					<PanelNav />
@@ -200,8 +200,8 @@ export function ServerPanelShell({
 
 	return (
 		<ServerSocketContext.Provider value={socket}>
-			<div className="mx-auto w-full max-w-7xl space-y-4 px-4 py-6">
-				<Breadcrumb>
+			<div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+				<Breadcrumb className="font-mono text-xs">
 					<BreadcrumbList>
 						<BreadcrumbItem>
 							<BreadcrumbLink render={<Link href={routes.dashboard} />}>

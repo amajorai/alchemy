@@ -38,8 +38,20 @@ const log = createLogger("provisioner");
 
 const POLL_INTERVAL_MS = 2000;
 const GRACEFUL_STOP_TIMEOUT_MS = 90_000;
+const STOP_POLL_MS = 2000;
+const STOPPED_STATES = new Set<string>(["stopped", "crashed"]);
 const STALE_JOB_MS = ALCHEMY_TIMEOUT_MS + 5 * 60_000;
+/** Running jobs refresh `lockedAt` this often... */
+const HEARTBEAT_MS = 30_000;
+/** ...so a lock older than this belongs to a dead worker (swept while running). */
+const HEARTBEAT_STALE_MS = 10 * 60_000;
+/** How often a live worker sweeps jobs abandoned by dead workers. */
+const SWEEP_INTERVAL_MS = 60_000;
 const MAX_CONCURRENT_JOBS = 4;
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface ProvisionerDeps {
 	bus: ServerBus;
@@ -64,6 +76,8 @@ export class ProvisionerWorker {
 		{ abort: AbortController; done: Promise<void> }
 	>();
 	private stopped = false;
+	private lastHeartbeat = Date.now();
+	private lastSweep = Date.now();
 
 	constructor(deps: ProvisionerDeps) {
 		this.deps = deps;
@@ -114,6 +128,7 @@ export class ProvisionerWorker {
 		this.ticking = true;
 		let started = 0;
 		try {
+			await this.maintainLocks();
 			while (this.active.size < MAX_CONCURRENT_JOBS) {
 				const job = await this.deps.queue.claimNext(this.workerId);
 				if (!job) {
@@ -122,9 +137,7 @@ export class ProvisionerWorker {
 				const abort = new AbortController();
 				const id = job._id.toString();
 				const done = this.runJob(job, abort.signal)
-					.catch((error) =>
-						log.error("job crashed", { error: errorMessage(error), jobId: id })
-					)
+					.catch((error) => this.releaseCrashed(job, error))
 					.finally(() => this.active.delete(id));
 				this.active.set(id, { abort, done });
 				started += 1;
@@ -133,6 +146,84 @@ export class ProvisionerWorker {
 			this.ticking = false;
 		}
 		return started;
+	}
+
+	/** Heartbeat this worker's running jobs and periodically requeue abandoned ones. */
+	private async maintainLocks(): Promise<void> {
+		const now = Date.now();
+		if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
+			this.lastHeartbeat = now;
+			if (this.active.size > 0) {
+				await ProvisionJob.updateMany(
+					{
+						_id: { $in: [...this.active.keys()] },
+						lockedBy: this.workerId,
+						status: "running",
+					},
+					{ $set: { lockedAt: new Date(now) } }
+				).exec();
+			}
+		}
+		if (now - this.lastSweep >= SWEEP_INTERVAL_MS) {
+			this.lastSweep = now;
+			const recovered = await this.deps.queue.recoverStale(
+				null,
+				this.workerId,
+				HEARTBEAT_STALE_MS
+			);
+			if (recovered > 0) {
+				log.warn("requeued abandoned provision jobs", { count: recovered });
+			}
+		}
+	}
+
+	/** runJob threw outside the driver (e.g. a Mongo blip): never leave the job "running". */
+	private async releaseCrashed(
+		job: ProvisionJobDoc,
+		error: unknown
+	): Promise<void> {
+		const message = errorMessage(error);
+		log.error("job crashed", { error: message, jobId: job._id.toString() });
+		const released = {
+			lockedAt: null,
+			lockedBy: null,
+			runAfter: new Date(),
+			status: "queued",
+		};
+		let set: Record<string, unknown>;
+		if (this.stopped) {
+			// Shutdown: requeue without counting the attempt.
+			set = released;
+		} else if (job.attempts < job.maxAttempts) {
+			set = {
+				...released,
+				error: message,
+				runAfter: new Date(Date.now() + retryDelayMs(job.attempts)),
+			};
+		} else {
+			set = {
+				error: message,
+				finishedAt: new Date(),
+				lockedAt: null,
+				lockedBy: null,
+				status: "failed",
+			};
+		}
+		await ProvisionJob.updateOne(
+			// No-op when finish()/applyFailure already moved the job on.
+			{ _id: job._id, lockedBy: this.workerId, status: "running" },
+			{
+				$set: set,
+				...(this.stopped ? { $inc: { attempts: -1 } } : {}),
+			}
+		)
+			.exec()
+			.catch((releaseError) =>
+				log.error("could not release crashed job", {
+					error: errorMessage(releaseError),
+					jobId: job._id.toString(),
+				})
+			);
 	}
 
 	/** Wait for every running job (tests). */
@@ -168,7 +259,11 @@ export class ProvisionerWorker {
 		);
 
 		const server = await GameServer.findById(serverId).exec();
-		if (!server || (server.status === "deleted" && action !== "destroy")) {
+		if (
+			!server ||
+			((server.status === "deleted" || server.desiredState === "deleted") &&
+				action !== "destroy")
+		) {
 			await this.finish(job, jobLog, "canceled", "Server no longer exists");
 			return;
 		}
@@ -202,13 +297,12 @@ export class ProvisionerWorker {
 		) {
 			jobLog.line("Stopping the game gracefully…");
 			try {
-				await hub.call(
-					serverId,
-					"power.stop",
-					{},
-					{ timeoutMs: GRACEFUL_STOP_TIMEOUT_MS }
+				const stopped = await this.stopGame(serverId, signal);
+				jobLog.line(
+					stopped
+						? "Game stopped."
+						: "Game did not report stopped in time; continuing."
 				);
-				jobLog.line("Game stopped.");
 			} catch (error) {
 				jobLog.line(
 					`Graceful stop failed (${errorMessage(error)}); continuing.`
@@ -218,6 +312,9 @@ export class ProvisionerWorker {
 
 		const snapshot = (running ?? server).toObject() as DriverServer;
 		try {
+			if (signal.aborted) {
+				throw new Error(`${action} was aborted`);
+			}
 			const result = await driver.run({
 				action,
 				agentToken: token,
@@ -236,6 +333,41 @@ export class ProvisionerWorker {
 		} catch (error) {
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
+	}
+
+	/**
+	 * Ask the agent to stop the game and wait until it reports stopped. The
+	 * agent answers `power.stop` after a short grace window while the game may
+	 * still be saving, so poll the real state before the VM is deleted.
+	 */
+	private async stopGame(
+		serverId: string,
+		signal: AbortSignal
+	): Promise<boolean> {
+		const { hub } = this.deps;
+		const deadline = Date.now() + GRACEFUL_STOP_TIMEOUT_MS;
+		await hub.call(
+			serverId,
+			"power.stop",
+			{},
+			{ timeoutMs: GRACEFUL_STOP_TIMEOUT_MS }
+		);
+		while (Date.now() < deadline && !signal.aborted) {
+			if (!hub.isConnected(serverId)) {
+				return false;
+			}
+			const status = await hub.call(
+				serverId,
+				"status.get",
+				{},
+				{ timeoutMs: Math.max(1000, deadline - Date.now()) }
+			);
+			if (STOPPED_STATES.has(status.state)) {
+				return true;
+			}
+			await sleep(Math.min(STOP_POLL_MS, Math.max(0, deadline - Date.now())));
+		}
+		return false;
 	}
 
 	private async applySuccess(
@@ -321,6 +453,27 @@ export class ProvisionerWorker {
 		const serverId = job.serverId.toString();
 		const jobId = job._id.toString();
 		const message = errorMessage(error);
+		if (aborted && this.stopped) {
+			// Control-plane shutdown / hot reload, not a real failure: requeue the
+			// job untouched (attempt not counted) so the next process resumes it.
+			jobLog.line(
+				`[${new Date().toISOString()}] ${action} interrupted by control-plane shutdown; requeued`
+			);
+			await jobLog.flush();
+			await ProvisionJob.updateOne(
+				{ _id: job._id },
+				{
+					$inc: { attempts: -1 },
+					$set: {
+						lockedAt: null,
+						lockedBy: null,
+						runAfter: new Date(),
+						status: "queued",
+					},
+				}
+			).exec();
+			return;
+		}
 		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
 		const willRetry = !aborted && job.attempts < job.maxAttempts;
 		const delayMs = retryDelayMs(job.attempts);

@@ -1,7 +1,6 @@
 import type { Database } from "@alchemy/db";
 import { expo } from "@better-auth/expo";
 import {
-	checkout,
 	polar,
 	portal,
 	type WebhooksOptions,
@@ -11,19 +10,18 @@ import { type BetterAuthOptions, betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { bearer } from "better-auth/plugins";
 
-import {
-	createPolarClient,
-	type PolarServer,
-	parsePolarProducts,
-} from "./lib/payments";
+import { createPolarClient, type PolarServer } from "./lib/payments";
 
 export interface AuthConfig {
 	BETTER_AUTH_SECRET: string;
 	BETTER_AUTH_URL: string;
 	CORS_ORIGIN: string;
-	/** When unset, the Polar plugin (checkout, portal, webhooks) is disabled. */
+	/** When unset, the Polar plugin (portal, webhooks) is disabled. */
 	POLAR_ACCESS_TOKEN?: string | null;
-	/** JSON `{ "<plan slug>": "<polar product id>" }`; overridden by `options.polarProducts`. */
+	/**
+	 * JSON `{ "<plan slug>": "<polar product id>" }`. Unused here: checkouts are
+	 * created server-side (BillingService.createCheckout), never by the client.
+	 */
 	POLAR_PRODUCTS?: string | Record<string, string> | null;
 	POLAR_SERVER?: PolarServer | null;
 	POLAR_SUCCESS_URL: string;
@@ -37,7 +35,10 @@ export type PolarWebhookHandlers = Omit<WebhooksOptions, "secret">;
 export interface CreateAuthOptions {
 	/** Extra trusted origins (desktop apps, browser extension, additional web origins). */
 	desktopOrigins?: readonly string[];
-	/** Plan slug -> Polar product id map for the checkout plugin. */
+	/**
+	 * @deprecated The generic client checkout endpoint is not mounted (it let
+	 * clients attach arbitrary metadata to checkouts); kept for compatibility.
+	 */
 	polarProducts?: Record<string, string>;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
@@ -47,8 +48,9 @@ function polarPlugins(env: AuthConfig, options: CreateAuthOptions) {
 	if (!env.POLAR_ACCESS_TOKEN) {
 		return [];
 	}
-	const products =
-		options.polarProducts ?? parsePolarProducts(env.POLAR_PRODUCTS);
+	// No `checkout()` plugin: it accepts client-chosen products and arbitrary
+	// metadata, which webhooks would otherwise trust. Checkouts are created
+	// server-side by the API (BillingService.createCheckout).
 	return [
 		polar({
 			client: createPolarClient({
@@ -57,14 +59,6 @@ function polarPlugins(env: AuthConfig, options: CreateAuthOptions) {
 			}),
 			createCustomerOnSignUp: true,
 			use: [
-				checkout({
-					authenticatedUsersOnly: true,
-					products: Object.entries(products).map(([slug, productId]) => ({
-						productId,
-						slug,
-					})),
-					successUrl: env.POLAR_SUCCESS_URL,
-				}),
 				portal(),
 				...(env.POLAR_WEBHOOK_SECRET
 					? [

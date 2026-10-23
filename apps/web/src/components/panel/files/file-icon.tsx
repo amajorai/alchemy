@@ -72,7 +72,9 @@ export function FileIcon({
 }) {
 	const base = cn("size-4 shrink-0", className);
 	if (entry.type === "directory") {
-		return <Folder className={cn(base, "fill-sky-500/20 text-sky-500")} />;
+		return (
+			<Folder className={cn(base, "fill-foreground/15 text-foreground/80")} />
+		);
 	}
 	if (entry.type === "symlink") {
 		return <Link2 className={cn(base, "text-muted-foreground")} />;
@@ -88,16 +90,16 @@ export function FileIcon({
 		return <ScrollText className={cn(base, "text-muted-foreground")} />;
 	}
 	if (CONFIG.has(ext)) {
-		return <FileCog className={cn(base, "text-violet-500")} />;
+		return <FileCog className={cn(base, "text-foreground/70")} />;
 	}
 	if (CODE.has(ext)) {
 		return <FileCode className={cn(base, "text-emerald-500")} />;
 	}
 	if (IMAGES.has(ext)) {
-		return <FileImage className={cn(base, "text-pink-500")} />;
+		return <FileImage className={cn(base, "text-foreground/70")} />;
 	}
 	if (PACKAGES.has(ext)) {
-		return <Package className={cn(base, "text-orange-500")} />;
+		return <Package className={cn(base, "text-foreground/70")} />;
 	}
 	if (TEXT.has(ext)) {
 		return <FileText className={cn(base, "text-muted-foreground")} />;

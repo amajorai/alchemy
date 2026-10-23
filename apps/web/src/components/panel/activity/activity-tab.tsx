@@ -91,7 +91,7 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 	const Icon = iconFor(entry);
 	return (
 		<li className="flex gap-3 py-2.5">
-			<div className="flex size-7 shrink-0 items-center justify-center border bg-muted text-muted-foreground">
+			<div className="flex size-7 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
 				<Icon className="size-3.5" />
 			</div>
 			<div className="min-w-0 flex-1">
@@ -195,7 +195,7 @@ export function ActivityTab() {
 			<div className="space-y-4">
 				{groups.map(([label, entries]) => (
 					<section key={label}>
-						<h3 className="sticky top-0 bg-card py-1 font-medium text-muted-foreground text-xs">
+						<h3 className="sticky top-0 bg-background py-1 font-medium text-muted-foreground text-xs">
 							{label}
 						</h3>
 						<ul className="divide-y">

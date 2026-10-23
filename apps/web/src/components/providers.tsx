@@ -44,7 +44,7 @@ export default function Providers({ children }: { children: React.ReactNode }) {
 			<QueryClientProvider client={queryClient}>
 				<TooltipProvider>
 					{children}
-					<Toaster richColors />
+					<Toaster />
 				</TooltipProvider>
 			</QueryClientProvider>
 		</ThemeProvider>

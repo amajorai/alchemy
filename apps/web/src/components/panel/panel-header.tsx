@@ -78,7 +78,7 @@ function InlineRename() {
 	if (!editing) {
 		return (
 			<div className="group flex min-w-0 items-center gap-1">
-				<h1 className="truncate font-semibold text-xl tracking-tight">
+				<h1 className="truncate font-semibold text-2xl tracking-[-0.04em]">
 					{server.name}
 				</h1>
 				<Button
@@ -137,11 +137,11 @@ function MiniMeter({
 	percent: number | null;
 }) {
 	return (
-		<div className="min-w-0 space-y-1">
-			<div className="flex items-baseline justify-between gap-2 text-xs">
-				<span className="text-muted-foreground">{label}</span>
-				<span className="truncate font-medium tabular-nums">{value}</span>
-			</div>
+		<div className="min-w-0 space-y-2.5 bg-background p-4">
+			<span className="label-caps block">{label}</span>
+			<span className="block truncate font-mono text-[13px] tabular-nums">
+				{value}
+			</span>
 			<MeterBar percent={percent ?? 0} />
 		</div>
 	);
@@ -152,7 +152,7 @@ function LiveMeters() {
 	const { stats } = useServerSocket();
 	if (!stats) {
 		return (
-			<div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+			<div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
 				<MiniMeter label="CPU" percent={null} value="—" />
 				<MiniMeter label="Memory" percent={null} value="—" />
 				<MiniMeter label="Disk" percent={null} value="—" />
@@ -172,7 +172,7 @@ function LiveMeters() {
 			: 0;
 	const { players } = stats;
 	return (
-		<div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+		<div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4">
 			<MiniMeter
 				label="CPU"
 				percent={cpuPct}
@@ -206,11 +206,11 @@ export function PanelHeader() {
 	const socket = useServerSocket();
 	const powerState = socket.powerState ?? server.powerState;
 	return (
-		<header className="space-y-4 border bg-card p-4">
+		<header className="space-y-6 pt-2">
 			<div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
 				<div className="flex min-w-0 items-start gap-3">
-					<GameIcon className="size-12" gameId={server.gameId} />
-					<div className="min-w-0 space-y-1.5">
+					<GameIcon className="size-14" gameId={server.gameId} />
+					<div className="min-w-0 space-y-2">
 						<div className="flex flex-wrap items-center gap-2">
 							<InlineRename />
 							<ServerStatusBadge
@@ -219,7 +219,7 @@ export function PanelHeader() {
 							/>
 							<span
 								className={cn(
-									"inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+									"inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
 								)}
 								title={
 									socket.connected
@@ -238,11 +238,11 @@ export function PanelHeader() {
 								{socket.connected ? "live" : "offline"}
 							</span>
 						</div>
-						<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
+						<div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground text-xs">
 							<span>{game.name}</span>
 							<span className="inline-flex items-center gap-1">
 								<MapPin className="size-3" />
-								{location.flag} {location.city}
+								{location.city} <span className="uppercase">{location.id}</span>
 							</span>
 							<span className="inline-flex items-center gap-1">
 								<Cpu className="size-3" />
@@ -251,7 +251,7 @@ export function PanelHeader() {
 						</div>
 						{server.connectAddress ? (
 							<div className="flex items-center gap-1">
-								<code className="truncate border bg-muted/50 px-1.5 py-0.5 font-mono text-xs">
+								<code className="truncate rounded-md border px-2 py-0.5 font-mono text-xs">
 									{server.connectAddress}
 								</code>
 								<CopyButton

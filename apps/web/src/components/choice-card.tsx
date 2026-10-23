@@ -27,10 +27,10 @@ export function ChoiceCard({
 	return (
 		<label
 			className={cn(
-				"relative flex cursor-pointer flex-col border bg-card p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+				"relative flex cursor-pointer flex-col rounded-xl border bg-background p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
 				checked
-					? "border-violet-500 ring-1 ring-violet-500/40"
-					: "hover:border-foreground/30",
+					? "border-foreground bg-foreground/[0.03] ring-1 ring-foreground"
+					: "hover:border-foreground/25 hover:bg-foreground/[0.02]",
 				disabled && "cursor-not-allowed opacity-50 hover:border-border",
 				className
 			)}
@@ -46,8 +46,8 @@ export function ChoiceCard({
 				value={value}
 			/>
 			{checked ? (
-				<span className="absolute top-3 right-3 flex size-5 items-center justify-center bg-violet-600 text-white">
-					<Check className="size-3.5" />
+				<span className="absolute top-3 right-3 flex size-5 items-center justify-center rounded-full bg-foreground text-background">
+					<Check className="size-3" strokeWidth={3} />
 				</span>
 			) : null}
 			{children}

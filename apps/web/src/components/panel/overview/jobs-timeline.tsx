@@ -78,7 +78,7 @@ function JobLog({ log }: { log: string }) {
 	}, [log]);
 	return (
 		<pre
-			className="max-h-80 overflow-auto whitespace-pre-wrap break-all bg-zinc-950 p-3 font-mono text-[11px] text-zinc-200 leading-relaxed"
+			className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-black p-3 font-mono text-[11px] text-neutral-300 leading-relaxed"
 			onScroll={onScroll}
 			ref={ref}
 		>
@@ -106,7 +106,7 @@ function JobRow({
 		<li className="border-b last:border-b-0">
 			<button
 				aria-expanded={open}
-				className="flex w-full items-center gap-3 px-1 py-2.5 text-left hover:bg-muted/40"
+				className="flex w-full items-center gap-3 px-1 py-2.5 text-left hover:bg-foreground/[0.03]"
 				onClick={toggle}
 				type="button"
 			>

@@ -22,6 +22,17 @@ export const MAX_BACKUPS = 20;
 const BACKUP_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const ID_PATTERN = /^bk_[A-Za-z0-9_-]{1,64}$/;
 const SAVE_DONE = /Saved the game|Saved the world|save complete/i;
+/**
+ * Restore journal, encoded in the name of the sibling directory holding the
+ * pre-restore data. The phase is switched with an atomic rename, so after a
+ * crash `init()` knows exactly what state the data dir is in:
+ * - MOVING: entries are being moved aside; dataDir holds only original data.
+ * - EXTRACTING: everything is aside; dataDir holds (partial) backup data.
+ * - DONE: extraction finished; the aside copy is only waiting to be deleted.
+ */
+const RESTORE_MOVING = ".alchemy-restore-move-";
+const RESTORE_EXTRACTING = ".alchemy-restore-";
+const RESTORE_DONE = ".alchemy-restored-";
 
 const MetadataSchema = BackupSchema.extend({
 	gameId: z.string().nullable().optional(),
@@ -89,6 +100,7 @@ export class BackupManager {
 	/** Mark operations interrupted by an agent crash as failed / ready again. */
 	async init(): Promise<void> {
 		await mkdir(this.options.backupDir, { recursive: true });
+		const rolledBack = await this.recoverRestore();
 		for (const meta of await this.all()) {
 			if (meta.status === "creating") {
 				await rm(`${this.archivePath(meta.id)}.partial`, { force: true });
@@ -98,20 +110,56 @@ export class BackupManager {
 					status: "failed",
 				});
 			} else if (meta.status === "restoring") {
-				await this.writeMeta({ ...meta, status: "ready" });
+				await this.writeMeta({
+					...meta,
+					error: rolledBack
+						? "Restore interrupted; previous data restored"
+						: meta.error,
+					status: "ready",
+				});
 			}
 		}
-		// Drop any stale restore aside directories from a crash mid-restore.
-		const parent = dirname(this.options.dataDir);
-		try {
-			for (const name of await readdir(parent)) {
-				if (name.startsWith(".alchemy-restore-")) {
-					log.warn("found leftover restore directory", { name });
+	}
+
+	/**
+	 * Finish or roll back a restore interrupted by a crash (runs before the
+	 * game starts). Returns true when pre-restore data was put back.
+	 */
+	private async recoverRestore(): Promise<boolean> {
+		let rolledBack = false;
+		const { dataDir } = this.options;
+		const parent = dirname(dataDir);
+		const names = await readdir(parent).catch(() => [] as string[]);
+		for (const name of names) {
+			const path = join(parent, name);
+			if (name.startsWith(RESTORE_DONE)) {
+				// Restore finished; the old data is no longer needed.
+				await rm(path, { force: true, recursive: true });
+			} else if (name.startsWith(RESTORE_MOVING)) {
+				log.warn("rolling back interrupted restore (moving)", { name });
+				// dataDir holds only original entries; move the rest back.
+				await this.moveBack(path, dataDir);
+				rolledBack = true;
+			} else if (name.startsWith(RESTORE_EXTRACTING)) {
+				log.warn("rolling back interrupted restore (extracting)", { name });
+				// dataDir holds a partial extraction; discard it.
+				await mkdir(dataDir, { recursive: true });
+				for (const entry of await readdir(dataDir)) {
+					await rm(join(dataDir, entry), { force: true, recursive: true });
 				}
+				await this.moveBack(path, dataDir);
+				rolledBack = true;
 			}
-		} catch {
-			// Parent not readable.
 		}
+		return rolledBack;
+	}
+
+	private async moveBack(aside: string, dataDir: string): Promise<void> {
+		await mkdir(dataDir, { recursive: true });
+		for (const entry of await readdir(aside)) {
+			await rename(join(aside, entry), join(dataDir, entry));
+		}
+		await rm(aside, { force: true, recursive: true });
 	}
 
 	private async all(): Promise<Metadata[]> {
@@ -285,14 +333,21 @@ export class BackupManager {
 	private async swapIn(id: string): Promise<void> {
 		const { dataDir } = this.options;
 		await mkdir(dataDir, { recursive: true });
-		const aside = join(dirname(dataDir), `.alchemy-restore-${randomId(6)}`);
+		const parent = dirname(dataDir);
+		const suffix = randomId(6);
+		let aside = join(parent, `${RESTORE_MOVING}${suffix}`);
 		await mkdir(aside, { recursive: true });
 		const moved: string[] = [];
+		let extracting = false;
 		try {
 			for (const name of await readdir(dataDir)) {
 				await rename(join(dataDir, name), join(aside, name));
 				moved.push(name);
 			}
+			const next = join(parent, `${RESTORE_EXTRACTING}${suffix}`);
+			await rename(aside, next);
+			aside = next;
+			extracting = true;
 			const result = await exec(
 				["tar", "-xzf", this.archivePath(id), "-C", dataDir],
 				{ timeoutMs: BACKUP_TIMEOUT_MS }
@@ -302,8 +357,11 @@ export class BackupManager {
 			}
 		} catch (error) {
 			log.error("restore failed, rolling back", error);
-			for (const name of await readdir(dataDir).catch(() => [] as string[])) {
-				await rm(join(dataDir, name), { force: true, recursive: true });
+			// Before extraction starts dataDir holds only original entries.
+			if (extracting) {
+				for (const name of await readdir(dataDir).catch(() => [] as string[])) {
+					await rm(join(dataDir, name), { force: true, recursive: true });
+				}
 			}
 			for (const name of moved) {
 				await rename(join(aside, name), join(dataDir, name));
@@ -311,6 +369,8 @@ export class BackupManager {
 			await rm(aside, { force: true, recursive: true });
 			throw error;
 		}
-		await rm(aside, { force: true, recursive: true });
+		const done = join(parent, `${RESTORE_DONE}${suffix}`);
+		await rename(aside, done);
+		await rm(done, { force: true, recursive: true });
 	}
 }

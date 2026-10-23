@@ -9,7 +9,6 @@ import {
 	DatabaseBackup,
 	FileCode2,
 	FolderUp,
-	Globe2,
 	MoonStar,
 	ShieldCheck,
 	SlidersHorizontal,
@@ -143,73 +142,68 @@ export default function Home() {
 			<div className="relative overflow-hidden border-b">
 				<div
 					aria-hidden
-					className="absolute inset-0 bg-grid [mask-image:radial-gradient(ellipse_at_top,black_30%,transparent_75%)]"
+					className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
 				/>
-				<div
-					aria-hidden
-					className="absolute -top-40 left-1/2 h-[480px] w-[900px] -translate-x-1/2 rounded-full bg-gradient-to-r from-violet-600/25 via-fuchsia-500/15 to-cyan-500/25 blur-3xl"
-				/>
-				<div className="relative mx-auto grid max-w-7xl items-center gap-12 px-4 py-20 sm:py-28 lg:grid-cols-2">
-					<div>
+				<div className="relative mx-auto max-w-6xl px-4 pt-20 pb-16 text-center sm:px-6 sm:pt-28 sm:pb-24">
+					<Link
+						className="inline-flex items-center gap-2 rounded-full border bg-background px-3 py-1 text-muted-foreground text-xs transition-colors hover:border-foreground/25 hover:text-foreground"
+						href={routes.pricing}
+					>
+						<span className="size-1.5 rounded-full bg-emerald-500" />
+						Usage pricing from {formatCents(cheapestHourly)}/hour
+						<ArrowRight className="size-3" />
+					</Link>
+					<h1 className="mx-auto mt-8 max-w-4xl text-balance font-semibold text-[44px] leading-[1.02] tracking-[-0.045em] sm:text-7xl">
+						Game servers that deploy like Vercel.
+					</h1>
+					<p className="mx-auto mt-6 max-w-xl text-balance text-base text-muted-foreground leading-relaxed sm:text-lg">
+						Minecraft, Counter-Strike 2 and Team Fortress 2 on isolated Hetzner
+						VMs in under a minute. Full panel, live console, scale-to-zero.
+					</p>
+					<div className="mt-10 flex flex-wrap justify-center gap-3">
 						<Link
-							className="mb-6 inline-flex items-center gap-2 border bg-background/60 px-3 py-1 text-muted-foreground text-xs backdrop-blur hover:text-foreground"
+							className={cn(
+								buttonVariants({ size: "lg" }),
+								"h-10 rounded-full px-5 text-sm"
+							)}
+							href={routes.deploy()}
+						>
+							Deploy a server
+						</Link>
+						<Link
+							className={cn(
+								buttonVariants({ size: "lg", variant: "outline" }),
+								"h-10 rounded-full bg-transparent px-5 text-sm dark:bg-transparent"
+							)}
 							href={routes.pricing}
 						>
-							<span className="size-1.5 rounded-full bg-emerald-500" />
-							Usage pricing from {formatCents(cheapestHourly)}/hour
-							<ArrowRight className="size-3" />
+							See pricing
 						</Link>
-						<h1 className="text-balance font-semibold text-4xl tracking-tight sm:text-6xl">
-							Game servers that deploy{" "}
-							<span className="bg-gradient-to-r from-violet-500 to-cyan-400 bg-clip-text text-transparent">
-								like Vercel
-							</span>
-						</h1>
-						<p className="mt-6 max-w-xl text-balance text-lg text-muted-foreground">
-							Spin up Minecraft, Counter-Strike 2 and Team Fortress 2 servers on
-							isolated Hetzner VMs in under a minute. A full control panel, live
-							console and scale-to-zero hibernation included.
-						</p>
-						<div className="mt-8 flex flex-wrap gap-3">
-							<Link
-								className={cn(
-									buttonVariants({ size: "lg" }),
-									"h-11 px-5 text-sm"
-								)}
-								href={routes.deploy()}
-							>
-								Deploy a server <ArrowRight />
-							</Link>
-							<Link
-								className={cn(
-									buttonVariants({ size: "lg", variant: "outline" }),
-									"h-11 px-5 text-sm"
-								)}
-								href={routes.pricing}
-							>
-								See pricing
-							</Link>
-						</div>
-						<dl className="mt-10 grid max-w-md grid-cols-3 gap-6 text-sm">
-							<div>
-								<dt className="text-muted-foreground">Starting at</dt>
-								<dd className="font-semibold text-lg">
-									{formatCents(cheapest)}/mo
-								</dd>
-							</div>
-							<div>
-								<dt className="text-muted-foreground">Regions</dt>
-								<dd className="font-semibold text-lg">
-									{LOCATION_LIST.length}
-								</dd>
-							</div>
-							<div>
-								<dt className="text-muted-foreground">Games</dt>
-								<dd className="font-semibold text-lg">{GAME_LIST.length}</dd>
-							</div>
-						</dl>
 					</div>
-					<TerminalDemo />
+					<dl className="mx-auto mt-12 flex max-w-md items-center justify-center divide-x font-mono text-xs">
+						<div className="px-5">
+							<dt className="sr-only">Starting at</dt>
+							<dd>
+								<span className="text-foreground">{formatCents(cheapest)}</span>
+								<span className="text-muted-foreground">/mo</span>
+							</dd>
+						</div>
+						<div className="px-5">
+							<dt className="sr-only">Regions</dt>
+							<dd>
+								<span className="text-foreground">{LOCATION_LIST.length}</span>
+								<span className="text-muted-foreground"> regions</span>
+							</dd>
+						</div>
+						<div className="px-5">
+							<dt className="sr-only">Games</dt>
+							<dd>
+								<span className="text-foreground">{GAME_LIST.length}</span>
+								<span className="text-muted-foreground"> games</span>
+							</dd>
+						</div>
+					</dl>
+					<TerminalDemo className="mx-auto mt-16 max-w-3xl" />
 				</div>
 			</div>
 
@@ -220,7 +214,7 @@ export default function Home() {
 					eyebrow="Games"
 					title="Pick your game"
 				/>
-				<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+				<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-4">
 					{GAME_LIST.map((game) => (
 						<GameCard game={game} key={game.id} />
 					))}
@@ -228,37 +222,38 @@ export default function Home() {
 			</Section>
 
 			{/* Features */}
-			<div className="border-y bg-muted/20">
+			<div className="border-t">
 				<Section id="features">
 					<SectionHeading
 						description="Everything you expect from a premium game host, rebuilt on infrastructure-as-code."
 						eyebrow="Platform"
 						title="A fully featured panel on dedicated infrastructure"
 					/>
-					<div className="grid gap-px overflow-hidden border bg-border sm:grid-cols-2 lg:grid-cols-3">
+					<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-3">
 						{FEATURES.map(({ icon: Icon, title, description }) => (
-							<div className="bg-background p-6" key={title}>
-								<div className="mb-4 flex size-9 items-center justify-center border bg-muted/50">
-									<Icon className="size-4 text-violet-500 dark:text-violet-400" />
-								</div>
-								<h3 className="font-medium text-base">{title}</h3>
+							<div
+								className="bg-background p-6 transition-colors hover:bg-foreground/[0.02] sm:p-8"
+								key={title}
+							>
+								<Icon
+									className="size-5 text-muted-foreground"
+									strokeWidth={1.5}
+								/>
+								<h3 className="mt-5 font-medium text-[15px]">{title}</h3>
 								<p className="mt-2 text-muted-foreground text-sm leading-relaxed">
 									{description}
 								</p>
 							</div>
 						))}
 					</div>
-					<div className="mt-10 flex flex-col items-center gap-4">
-						<p className="flex items-center gap-2 text-muted-foreground text-sm">
-							<Globe2 className="size-4" /> Deploy close to your players
-						</p>
-						<ul className="flex flex-wrap justify-center gap-2">
+					<div className="mt-12 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+						<p className="label-caps">Deploy close to your players</p>
+						<ul className="flex flex-wrap gap-2">
 							{LOCATION_LIST.map((loc) => (
 								<li
-									className="flex items-center gap-2 border bg-background px-3 py-1.5 text-sm"
+									className="flex items-center gap-2 rounded-full border px-3 py-1 text-[13px]"
 									key={loc.id}
 								>
-									<span aria-hidden>{loc.flag}</span>
 									{loc.city}
 									<span className="font-mono text-muted-foreground text-xs">
 										{loc.id}
@@ -271,61 +266,61 @@ export default function Home() {
 			</div>
 
 			{/* How it works */}
-			<Section id="how-it-works">
-				<SectionHeading
-					eyebrow="How it works"
-					title="From zero to online in four steps"
-				/>
-				<ol className="grid gap-6 md:grid-cols-4">
-					{STEPS.map((step, i) => (
-						<li className="relative border p-6" key={step.title}>
-							<span className="font-mono text-muted-foreground text-xs">
-								0{i + 1}
-							</span>
-							<h3 className="mt-3 font-medium text-base">{step.title}</h3>
-							<p className="mt-2 text-muted-foreground text-sm leading-relaxed">
-								{step.body}
-							</p>
-						</li>
-					))}
-				</ol>
-			</Section>
+			<div className="border-t">
+				<Section id="how-it-works">
+					<SectionHeading
+						eyebrow="How it works"
+						title="From zero to online in four steps"
+					/>
+					<ol className="grid gap-px overflow-hidden rounded-xl border bg-border md:grid-cols-4">
+						{STEPS.map((step, i) => (
+							<li className="bg-background p-6 sm:p-8" key={step.title}>
+								<span className="font-mono text-muted-foreground text-xs">
+									0{i + 1}
+								</span>
+								<h3 className="mt-6 font-medium text-[15px]">{step.title}</h3>
+								<p className="mt-2 text-muted-foreground text-sm leading-relaxed">
+									{step.body}
+								</p>
+							</li>
+						))}
+					</ol>
+				</Section>
+			</div>
 
 			{/* Pricing teaser */}
-			<div className="border-y bg-muted/20">
+			<div className="border-t">
 				<Section id="pricing">
 					<SectionHeading
 						description="Flat monthly plans, or usage billing where you pay by the running hour and almost nothing while hibernated."
 						eyebrow="Pricing"
 						title="Simple, transparent pricing"
 					/>
-					<div className="grid gap-4 md:grid-cols-3">
+					<div className="grid gap-px overflow-hidden rounded-xl border bg-border md:grid-cols-3">
 						{teaserPlans.map((plan) => (
 							<div
-								className={cn(
-									"relative flex flex-col border bg-background p-6",
-									plan.highlight &&
-										"border-violet-500/60 ring-1 ring-violet-500/30"
-								)}
+								className="relative flex flex-col bg-background p-6 sm:p-8"
 								key={plan.id}
 							>
-								{plan.highlight ? (
-									<span className="absolute -top-2.5 left-6 bg-violet-600 px-2 py-0.5 font-medium text-[11px] text-white">
-										Most popular
-									</span>
-								) : null}
-								<h3 className="font-medium">{plan.name}</h3>
-								<p className="mt-3">
-									<span className="font-semibold text-3xl">
+								<div className="flex items-center justify-between">
+									<h3 className="font-medium text-[15px]">{plan.name}</h3>
+									{plan.highlight ? (
+										<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] text-foreground uppercase tracking-wider">
+											Popular
+										</span>
+									) : null}
+								</div>
+								<p className="mt-6 flex items-baseline gap-1">
+									<span className="font-semibold text-4xl tracking-[-0.04em]">
 										{formatCents(plan.priceMonthlyCents)}
 									</span>
 									<span className="text-muted-foreground text-sm">/mo</span>
 								</p>
-								<p className="mt-1 text-muted-foreground text-xs">
-									or {formatCents(plan.priceHourlyCents)}/h running ·{" "}
+								<p className="mt-2 font-mono text-muted-foreground text-xs">
+									{formatCents(plan.priceHourlyCents)}/h running ·{" "}
 									{formatCents(plan.priceHibernatedHourlyCents)}/h hibernated
 								</p>
-								<ul className="mt-5 space-y-1.5 text-sm">
+								<ul className="mt-6 space-y-2 border-t pt-6 text-muted-foreground text-sm">
 									<li>
 										{plan.vcpu} vCPU{plan.dedicatedCpu ? " (dedicated)" : ""}
 									</li>
@@ -335,9 +330,12 @@ export default function Home() {
 							</div>
 						))}
 					</div>
-					<div className="mt-8 text-center">
+					<div className="mt-8">
 						<Link
-							className={buttonVariants({ variant: "outline" })}
+							className={cn(
+								buttonVariants({ variant: "outline" }),
+								"rounded-full bg-transparent px-4 dark:bg-transparent"
+							)}
 							href={routes.pricing}
 						>
 							Compare all {PLAN_LIST.length} plans <ArrowRight />
@@ -347,38 +345,49 @@ export default function Home() {
 			</div>
 
 			{/* FAQ */}
-			<Section id="faq">
-				<SectionHeading eyebrow="FAQ" title="Questions, answered" />
-				<Faq items={FAQ} />
-			</Section>
+			<div className="border-t">
+				<Section
+					className="grid gap-10 lg:grid-cols-[1fr_2fr] lg:gap-16"
+					id="faq"
+				>
+					<SectionHeading
+						className="mb-0"
+						eyebrow="FAQ"
+						title="Questions, answered"
+					/>
+					<Faq items={FAQ} />
+				</Section>
+			</div>
 
 			{/* CTA */}
-			<Section className="pt-0">
-				<div className="relative overflow-hidden border bg-zinc-950 px-6 py-16 text-center text-white">
-					<div
-						aria-hidden
-						className="absolute inset-0 bg-gradient-to-br from-violet-600/30 via-transparent to-cyan-500/20"
-					/>
-					<div className="relative">
-						<h2 className="text-balance font-semibold text-3xl tracking-tight">
-							Your server is one click away
-						</h2>
-						<p className="mx-auto mt-3 max-w-lg text-zinc-400">
-							Pick a game, a plan and a region. We handle the VM, the firewall,
-							the volume and the install.
-						</p>
-						<Link
-							className={cn(
-								buttonVariants({ size: "lg" }),
-								"mt-8 h-11 bg-white px-6 text-sm text-zinc-950 hover:bg-zinc-200"
-							)}
-							href={routes.deploy()}
-						>
-							Deploy now <ArrowRight />
-						</Link>
+			<div className="border-t">
+				<Section>
+					<div className="relative overflow-hidden rounded-xl border px-6 py-20 text-center">
+						<div
+							aria-hidden
+							className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
+						/>
+						<div className="relative">
+							<h2 className="text-balance font-semibold text-3xl tracking-[-0.04em] sm:text-5xl">
+								Your server is one click away.
+							</h2>
+							<p className="mx-auto mt-4 max-w-lg text-muted-foreground">
+								Pick a game, a plan and a region. We handle the VM, the
+								firewall, the volume and the install.
+							</p>
+							<Link
+								className={cn(
+									buttonVariants({ size: "lg" }),
+									"mt-8 h-10 rounded-full px-5 text-sm"
+								)}
+								href={routes.deploy()}
+							>
+								Deploy now <ArrowRight />
+							</Link>
+						</div>
 					</div>
-				</div>
-			</Section>
+				</Section>
+			</div>
 
 			<SiteFooter />
 		</>

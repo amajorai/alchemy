@@ -7,11 +7,11 @@ import { Logo } from "./logo";
 
 export function SiteFooter() {
 	return (
-		<footer className="border-t bg-muted/20">
-			<div className="mx-auto grid max-w-7xl gap-10 px-4 py-14 sm:grid-cols-2 lg:grid-cols-4">
+		<footer className="border-t">
+			<div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:grid-cols-2 sm:px-6 lg:grid-cols-4">
 				<div className="space-y-3">
 					<Logo />
-					<p className="max-w-xs text-muted-foreground text-sm">
+					<p className="max-w-xs text-muted-foreground text-sm leading-relaxed">
 						Game servers that deploy like Vercel. Every server is its own
 						Hetzner Cloud VM, provisioned with Alchemy.
 					</p>
@@ -79,7 +79,7 @@ export function SiteFooter() {
 				</FooterColumn>
 			</div>
 			<div className="border-t">
-				<div className="mx-auto flex max-w-7xl flex-col justify-between gap-2 px-4 py-6 text-muted-foreground text-xs sm:flex-row">
+				<div className="mx-auto flex max-w-6xl flex-col justify-between gap-2 px-4 py-6 text-muted-foreground text-xs sm:flex-row sm:px-6">
 					<span>© {new Date().getFullYear()} Alchemy Game Cloud</span>
 					<span>
 						Minecraft, Counter-Strike 2 and Team Fortress 2 are trademarks of
@@ -100,8 +100,10 @@ function FooterColumn({
 }) {
 	return (
 		<div>
-			<h3 className="mb-3 font-medium text-sm">{title}</h3>
-			<ul className="space-y-2 text-muted-foreground text-sm">{children}</ul>
+			<h3 className="mb-4 font-medium text-[13px]">{title}</h3>
+			<ul className="space-y-2.5 text-[13px] text-muted-foreground [&_a]:transition-colors">
+				{children}
+			</ul>
 		</div>
 	);
 }

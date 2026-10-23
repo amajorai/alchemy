@@ -3,6 +3,7 @@ import type { GameServerStackEnv } from "@alchemy/shared/api";
 
 import { createLogger } from "../../lib/logger";
 import { stripAnsi } from "../job-log";
+import { startsVm } from "../lifecycle";
 import { pipeLines } from "./process-output";
 import type { DriverContext, DriverResult, ProvisionDriver } from "./types";
 
@@ -10,6 +11,8 @@ const log = createLogger("provisioner.alchemy");
 
 export const ALCHEMY_TIMEOUT_MS = 30 * 60_000;
 const KILL_GRACE_MS = 15_000;
+/** How long a fresh VM may take to boot, run cloud-init (Bun + docker) and say hello. */
+export const AGENT_CONNECT_TIMEOUT_MS = 10 * 60_000;
 
 const OUTPUT_KEYS = [
 	"ipv4",
@@ -27,6 +30,8 @@ const OUTPUT_PATTERN = new RegExp(
 const NULLISH = new Set(["null", "undefined", "none", ""]);
 
 export interface AlchemyDriverOptions {
+	/** Wait this long for the agent after a VM-starting deploy (default 10 min). */
+	agentConnectTimeoutMs?: number;
 	controlPlaneUrl: string;
 	dnsZone: string | null;
 	hcloudToken: string;
@@ -185,6 +190,42 @@ export class AlchemyDriver implements ProvisionDriver {
 		if (outputs.hostname) {
 			result.hostname = outputs.hostname;
 		}
+		if (startsVm(ctx.action)) {
+			await this.awaitAgent(ctx, result);
+		}
 		return result;
+	}
+
+	/**
+	 * The CLI exiting only means the VM exists. Wait for the agent's hello so a
+	 * broken boot (cloud-init, control-plane URL, TLS) fails the job (retry, then
+	 * `error`) instead of leaving the server in provisioning/waking forever.
+	 */
+	private async awaitAgent(
+		ctx: DriverContext,
+		result: DriverResult
+	): Promise<void> {
+		// Persist the stack outputs first: a failure does not apply DriverResult.
+		await ctx.updateServer({
+			...(result.ipv4 ? { ipv4: result.ipv4 } : {}),
+			...(result.ipv6 ? { ipv6: result.ipv6 } : {}),
+			...(result.hostname ? { hostname: result.hostname } : {}),
+			hetzner: { ...ctx.server.hetzner, ...result.hetzner },
+		});
+		const timeoutMs =
+			this.options.agentConnectTimeoutMs ?? AGENT_CONNECT_TIMEOUT_MS;
+		ctx.log(
+			`Waiting for the agent to connect (up to ${Math.round(timeoutMs / 60_000)} min)…`
+		);
+		if (await ctx.waitForAgent(timeoutMs)) {
+			ctx.log("Agent connected.");
+			return;
+		}
+		if (ctx.signal.aborted) {
+			throw new Error("alchemy deploy was aborted");
+		}
+		throw new Error(
+			"The VM is up but its agent never connected (check cloud-init and GS_CONTROL_PLANE_URL)"
+		);
 	}
 }

@@ -1,18 +1,8 @@
-import {
-	chmod,
-	lstat,
-	mkdir,
-	readdir,
-	readlink,
-	rename,
-	rm,
-	unlink,
-} from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { AgentError } from "./errors";
 import { createLogger } from "./log";
-import { chownPath, type Owner } from "./owner";
-import { isWithin, type SafePath } from "./paths";
+import { type OwnerScope, spawnIdentity } from "./owned";
+import type { SafePath } from "./paths";
 import { exec, lastLine, randomId } from "./util";
 
 const WINDOWS_DRIVE = /^[a-zA-Z]:\//;
@@ -37,12 +27,14 @@ export function archiveKind(name: string): ArchiveKind | null {
 	return null;
 }
 
-/** Create a .zip / .tar.gz / .tgz / .tar archive of root-relative sources. */
+/** Create a .zip / .tar.gz / .tgz / .tar archive of root-relative sources (as the owner). */
 export async function compressPaths(
-	root: string,
+	scope: OwnerScope,
 	sources: SafePath[],
 	destAbs: string
 ): Promise<void> {
+	const { root } = scope;
+	const identity = spawnIdentity(scope.owner());
 	const isZip = ZIP_EXT.test(destAbs);
 	const isTarGz = COMPRESS_TAR_EXT.test(destAbs);
 	const isTar = COMPRESS_PLAIN_TAR_EXT.test(destAbs);
@@ -73,7 +65,7 @@ export async function compressPaths(
 					"*.alchemy-upload-*",
 					"*.alchemy-tmp-*",
 				],
-				{ cwd: root, timeoutMs: ARCHIVE_TIMEOUT_MS }
+				{ ...identity, cwd: root, timeoutMs: ARCHIVE_TIMEOUT_MS }
 			);
 		} else {
 			result = await exec(
@@ -88,7 +80,7 @@ export async function compressPaths(
 					"--",
 					...rels,
 				],
-				{ timeoutMs: ARCHIVE_TIMEOUT_MS }
+				{ ...identity, timeoutMs: ARCHIVE_TIMEOUT_MS }
 			);
 		}
 		// tar exits 1 when files changed while being read (live game data).
@@ -99,9 +91,9 @@ export async function compressPaths(
 				`Compression failed: ${lastLine(result.stderr) || `exit ${result.code}`}`
 			);
 		}
-		await rename(temp, destAbs);
+		await scope.runOps([{ from: temp, op: "rename", to: destAbs }]);
 	} finally {
-		await rm(temp, { force: true });
+		await scope.runOps([{ op: "remove", path: temp }]);
 	}
 }
 
@@ -134,76 +126,22 @@ async function listMembers(
 	return result.stdout.split("\n").filter((line) => line.length > 0);
 }
 
-/**
- * Walk an extracted tree: remove symlinks whose target is absolute or escapes
- * `jail`, remove device nodes/FIFOs/sockets, and strip setuid/setgid bits.
- * Returns the number of skipped entries.
- */
-export async function sanitizeTree(dir: string, jail: string): Promise<number> {
-	let skipped = 0;
-	const entries = await readdir(dir);
-	for (const name of entries) {
-		const path = join(dir, name);
-		const st = await lstat(path);
-		if (st.isSymbolicLink()) {
-			const target = await readlink(path);
-			const resolvedTarget = resolve(dirname(path), target);
-			if (isAbsolute(target) || !isWithin(resolvedTarget, jail)) {
-				await unlink(path);
-				skipped += 1;
-			}
-		} else if (st.isDirectory()) {
-			skipped += await sanitizeTree(path, jail);
-		} else if (st.isFile()) {
-			if (st.mode & 0o6000) {
-				await chmod(path, st.mode & 0o1777);
-			}
-		} else {
-			await rm(path, { force: true });
-			skipped += 1;
-		}
-	}
-	return skipped;
-}
-
-/**
- * Move every entry of `from` into `to`, merging directories and replacing
- * files. Never follows symlinks in the destination (a destination symlink is
- * replaced, not written through).
- */
-export async function mergeInto(from: string, to: string): Promise<void> {
-	const entries = await readdir(from);
-	for (const name of entries) {
-		const src = join(from, name);
-		const dst = join(to, name);
-		const srcStat = await lstat(src);
-		let dstStat: Awaited<ReturnType<typeof lstat>> | null = null;
-		try {
-			dstStat = await lstat(dst);
-		} catch {
-			dstStat = null;
-		}
-		if (dstStat === null) {
-			await rename(src, dst);
-		} else if (srcStat.isDirectory() && dstStat.isDirectory()) {
-			await mergeInto(src, dst);
-		} else {
-			await rm(dst, { force: true, recursive: true });
-			await rename(src, dst);
-		}
-	}
-}
-
 export interface ExtractOptions {
 	archive: string;
 	destination: string;
-	owner: Owner | null;
 	/** Real path of the data root; the staging dir is created directly inside it. */
 	root: string;
 }
 
-/** Zip-slip safe extraction: list + validate, extract to staging, sanitize, merge. */
-export async function extractArchive(options: ExtractOptions): Promise<void> {
+/**
+ * Zip-slip safe extraction: list + validate, extract to staging, sanitize,
+ * merge. Everything that writes runs as the data owner (see owned.ts).
+ */
+export async function extractArchive(
+	scope: OwnerScope,
+	options: ExtractOptions
+): Promise<void> {
+	const identity = spawnIdentity(scope.owner());
 	const kind = archiveKind(options.archive);
 	if (!kind) {
 		throw new AgentError(
@@ -220,16 +158,14 @@ export async function extractArchive(options: ExtractOptions): Promise<void> {
 		);
 	}
 	const staging = join(options.root, `.alchemy-extract-${randomId()}`);
-	await mkdir(staging, { mode: 0o700 });
+	await scope.runOps([{ mode: 0o700, op: "mkdir", path: staging }]);
 	try {
 		const result =
 			kind === "zip"
-				? await exec(
-						["unzip", "-q", "-o", "-X", options.archive, "-d", staging],
-						{
-							timeoutMs: ARCHIVE_TIMEOUT_MS,
-						}
-					)
+				? await exec(["unzip", "-q", "-o", options.archive, "-d", staging], {
+						...identity,
+						timeoutMs: ARCHIVE_TIMEOUT_MS,
+					})
 				: await exec(
 						[
 							"tar",
@@ -241,7 +177,7 @@ export async function extractArchive(options: ExtractOptions): Promise<void> {
 							"--no-same-permissions",
 							"--no-overwrite-dir",
 						],
-						{ timeoutMs: ARCHIVE_TIMEOUT_MS }
+						{ ...identity, timeoutMs: ARCHIVE_TIMEOUT_MS }
 					);
 		// unzip exit 1 = warnings only.
 		const ok = result.code === 0 || (kind === "zip" && result.code === 1);
@@ -251,14 +187,15 @@ export async function extractArchive(options: ExtractOptions): Promise<void> {
 				`Extraction failed: ${lastLine(result.stderr) || `exit ${result.code}`}`
 			);
 		}
-		await chmod(staging, 0o755);
-		const skipped = await sanitizeTree(staging, staging);
-		if (skipped > 0) {
+		const [, skipped] = await scope.runOps([
+			{ mode: 0o755, op: "chmod", path: staging },
+			{ dir: staging, jail: staging, op: "sanitize" },
+			{ from: staging, op: "merge", to: options.destination },
+		]);
+		if (typeof skipped === "number" && skipped > 0) {
 			log.warn("skipped unsafe archive entries", { skipped });
 		}
-		await chownPath(staging, options.owner, true);
-		await mergeInto(staging, options.destination);
 	} finally {
-		await rm(staging, { force: true, recursive: true });
+		await scope.runOps([{ op: "remove", path: staging }]);
 	}
 }

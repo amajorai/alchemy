@@ -54,7 +54,7 @@ function linesOf(value: unknown): string[] {
 
 function Pre({ children }: { children: string }) {
 	return (
-		<pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all bg-zinc-950 p-2 font-mono text-[11px] text-zinc-200">
+		<pre className="max-h-56 overflow-auto whitespace-pre-wrap break-all bg-black p-2 font-mono text-[11px] text-neutral-300">
 			{children}
 		</pre>
 	);
@@ -190,19 +190,19 @@ export function ToolCard({ part, name }: { part: ToolPart; name: string }) {
 	const Icon = view.icon;
 	const expandable = Boolean(view.detail) || failed;
 	return (
-		<div className="w-full max-w-xl border bg-muted/30 text-xs">
+		<div className="w-full max-w-xl overflow-hidden rounded-lg border text-xs">
 			<button
 				aria-expanded={expandable ? open : undefined}
 				className={cn(
 					"flex w-full items-center gap-2 px-2.5 py-1.5 text-left",
-					expandable && "hover:bg-muted/60"
+					expandable && "hover:bg-foreground/[0.05]"
 				)}
 				disabled={!expandable}
 				onClick={toggle}
 				type="button"
 			>
 				{running ? (
-					<Loader2 className="size-3.5 shrink-0 animate-spin text-sky-500" />
+					<Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
 				) : null}
 				{failed ? (
 					<AlertCircle className="size-3.5 shrink-0 text-red-500" />

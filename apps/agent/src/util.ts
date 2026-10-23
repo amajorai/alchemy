@@ -110,9 +110,13 @@ export interface ExecResult {
 export interface ExecOptions {
 	cwd?: string;
 	env?: Record<string, string | undefined>;
+	/** Run as this gid (with `uid`; the agent must be root). */
+	gid?: number;
 	signal?: AbortSignal;
 	/** Kill the process after this many ms (default 10 minutes). */
 	timeoutMs?: number;
+	/** Run as this uid (with `gid`; the agent must be root). */
+	uid?: number;
 }
 
 /** Run a command (no shell) and collect its output. Never throws for non-zero exits. */
@@ -123,9 +127,11 @@ export async function exec(
 	const proc = Bun.spawn(cmd, {
 		cwd: options.cwd,
 		env: options.env,
+		gid: options.gid,
 		stderr: "pipe",
 		stdin: "ignore",
 		stdout: "pipe",
+		uid: options.uid,
 	});
 	let timedOut = false;
 	const timer = setTimeout(() => {

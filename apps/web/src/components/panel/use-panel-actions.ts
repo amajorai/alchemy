@@ -16,7 +16,7 @@ const POWER_LABELS: Record<PowerAction, string> = {
 	stop: "Stop",
 };
 
-/** Power / wake / hibernate mutations shared by the header and state screens. */
+/** Power / wake / hibernate / redeploy mutations shared by the header and state screens. */
 export function usePanelActions(server: GameServerDto) {
 	const queryClient = useQueryClient();
 	const socket = useServerSocket();
@@ -52,11 +52,25 @@ export function usePanelActions(server: GameServerDto) {
 		},
 	});
 
+	const redeploy = useMutation({
+		mutationFn: () => api.redeploy(server.id),
+		onError: (error) => toast.error(`Redeploy failed: ${errorMessage(error)}`),
+		onSuccess: (next) => {
+			setServer(next);
+			toast.success("Redeploy queued — your VM is being recreated");
+		},
+	});
+
 	return {
-		busy: power.isPending || wake.isPending || hibernate.isPending,
+		busy:
+			power.isPending ||
+			wake.isPending ||
+			hibernate.isPending ||
+			redeploy.isPending,
 		hibernate,
 		pendingPower: power.isPending ? power.variables : undefined,
 		power,
+		redeploy,
 		wake,
 	};
 }

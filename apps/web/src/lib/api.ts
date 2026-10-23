@@ -218,6 +218,9 @@ export const api = {
 
 	power: (id: string, action: PowerAction) =>
 		request<{ ok: true }>("POST", `/servers/${id}/power`, { action }),
+	/** Re-run provisioning for a server whose deploy failed or whose agent is gone. */
+	redeploy: (id: string) =>
+		request<GameServerDto>("POST", `/servers/${id}/redeploy`),
 	reinstall: (id: string, wipeData: boolean) =>
 		request<{ ok: true }>("POST", `/servers/${id}/reinstall`, { wipeData }),
 

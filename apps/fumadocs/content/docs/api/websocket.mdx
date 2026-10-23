@@ -10,8 +10,10 @@ GET /api/servers/:id/ws   (WebSocket upgrade)
 
 Authentication works the same way as REST: the Better Auth session cookie, or
 `Authorization: Bearer <token>`. Browsers must connect from an allowed origin
-(`CORS_ORIGIN` / `CORS_EXTRA_ORIGINS`). Clients that send no `Origin` header, such as
-native apps and scripts, are accepted. Every frame is a JSON text message.
+(`CORS_ORIGIN` / `CORS_EXTRA_ORIGINS`). The API's own origin (`PUBLIC_API_URL` / `BETTER_AUTH_URL`)
+is also accepted: React Native's WebSocket sets `Origin` to the socket URL's origin,
+so the mobile app connects with it. Clients that send no `Origin` header, such as
+scripts, are accepted. Every frame is a JSON text message.
 
 ## Server → client
 

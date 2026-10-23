@@ -46,19 +46,19 @@ function ScreenFrame({
 	tone?: "default" | "danger" | "info";
 }) {
 	return (
-		<section className="flex flex-col items-center gap-4 border bg-card px-6 py-12 text-center">
+		<section className="flex flex-col items-center gap-4 rounded-xl border px-6 py-12 text-center">
 			<div
 				className={cn(
-					"flex size-14 items-center justify-center border",
-					tone === "danger" && "border-red-500/30 bg-red-500/10 text-red-500",
-					tone === "info" && "border-sky-500/30 bg-sky-500/10 text-sky-500",
-					tone === "default" && "bg-muted text-muted-foreground"
+					"flex size-14 items-center justify-center rounded-full border",
+					tone === "danger" && "border-red-500/40 text-red-500",
+					tone === "info" && "text-foreground",
+					tone === "default" && "text-muted-foreground"
 				)}
 			>
 				{icon}
 			</div>
 			<div className="max-w-lg space-y-2">
-				<h2 className="font-semibold text-lg">{title}</h2>
+				<h2 className="font-semibold text-lg tracking-[-0.02em]">{title}</h2>
 				<div className="text-muted-foreground text-sm leading-relaxed">
 					{children}
 				</div>
@@ -224,18 +224,57 @@ export function SuspendedScreen() {
 	);
 }
 
+/**
+ * Redeploy is only accepted while the server should be running. `desiredState`
+ * isn't part of GameServerDto yet; when absent, show the action and let the
+ * server reject it (409 invalid_state, surfaced as a toast).
+ */
+function wantsRunning(server: GameServerDto): boolean {
+	const { desiredState } = server as { desiredState?: string };
+	return desiredState === undefined || desiredState === "running";
+}
+
+/** Re-runs provisioning via POST /servers/:id/redeploy (works without an agent). */
+function RetryDeployButton({
+	variant = "default",
+}: {
+	variant?: "default" | "outline";
+}) {
+	const { server } = usePanel();
+	const { redeploy } = usePanelActions(server);
+	const onRedeploy = useCallback(() => redeploy.mutate(), [redeploy]);
+	return (
+		<Button
+			disabled={redeploy.isPending}
+			onClick={onRedeploy}
+			variant={variant}
+		>
+			{redeploy.isPending ? (
+				<Loader2 className="animate-spin" />
+			) : (
+				<RefreshCw />
+			)}
+			Retry deployment
+		</Button>
+	);
+}
+
 export function ErrorScreen() {
 	const { server, basePath } = usePanel();
+	const canRedeploy = wantsRunning(server);
 	return (
 		<ScreenFrame
 			actions={
-				<Button
-					nativeButton={false}
-					render={<Link href={`${basePath}/settings` as Route} />}
-					variant="outline"
-				>
-					Open settings
-				</Button>
+				<>
+					{canRedeploy ? <RetryDeployButton /> : null}
+					<Button
+						nativeButton={false}
+						render={<Link href={`${basePath}/settings` as Route} />}
+						variant="outline"
+					>
+						Open settings
+					</Button>
+				</>
 			}
 			icon={<ServerCrash className="size-6" />}
 			title="Something went wrong"
@@ -243,7 +282,7 @@ export function ErrorScreen() {
 		>
 			<p>
 				{server.statusMessage ??
-					"The last infrastructure job failed. Check the Overview tab for job logs; you can retry by reinstalling from Settings."}
+					"The last infrastructure job failed. Check the Overview tab for job logs, then retry the deployment."}
 			</p>
 		</ScreenFrame>
 	);
@@ -286,13 +325,17 @@ export function DeletedScreen() {
 export function UnreachableScreen() {
 	const { server } = usePanel();
 	const socket = useServerSocket();
+	const canRedeploy = server.status === "unreachable" && wantsRunning(server);
 	return (
 		<ScreenFrame
 			actions={
-				<Button onClick={socket.reconnect} variant="outline">
-					<RefreshCw />
-					Retry
-				</Button>
+				<>
+					<Button onClick={socket.reconnect} variant="outline">
+						<RefreshCw />
+						Retry
+					</Button>
+					{canRedeploy ? <RetryDeployButton /> : null}
+				</>
 			}
 			icon={<WifiOff className="size-6" />}
 			title={
@@ -308,7 +351,7 @@ export function UnreachableScreen() {
 					? `since ${formatRelativeTime(server.lastSeenAt)}`
 					: "yet"}
 				. This usually resolves itself after a reboot or network blip. If it
-				persists for more than a few minutes, try reinstalling from Settings.
+				persists for more than a few minutes, redeploy the server.
 			</p>
 		</ScreenFrame>
 	);

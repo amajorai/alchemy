@@ -19,6 +19,29 @@ export const PlanIdSchema = z.enum([
 ]);
 export type PlanId = z.infer<typeof PlanIdSchema>;
 
+export const LocationIdSchema = z.enum([
+	"fsn1",
+	"nbg1",
+	"hel1",
+	"ash",
+	"hil",
+	"sin",
+]);
+export type LocationId = z.infer<typeof LocationIdSchema>;
+
+/**
+ * Hetzner locations that sell the cost-optimized CX server types. The US
+ * (ash, hil) and Singapore (sin) locations only offer CPX/CCX types.
+ */
+export const EU_LOCATIONS = [
+	"fsn1",
+	"nbg1",
+	"hel1",
+] as const satisfies readonly LocationId[];
+
+/** Every location (for server types sold everywhere, e.g. CCX). */
+export const ALL_LOCATIONS = LocationIdSchema.options;
+
 export const PlanSchema = z.object({
 	dedicatedCpu: z.boolean(),
 	/** Local NVMe disk of the server type (OS + docker images). */
@@ -26,6 +49,8 @@ export const PlanSchema = z.object({
 	hetznerServerType: z.string(),
 	highlight: z.boolean().default(false),
 	id: PlanIdSchema,
+	/** Locations where `hetznerServerType` can be created. */
+	locations: z.array(LocationIdSchema),
 	memoryMb: z.number().int(),
 	name: z.string(),
 	polarSlug: z.string(),
@@ -52,6 +77,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		hetznerServerType: "cx43",
 		highlight: false,
 		id: "blaze",
+		locations: [...EU_LOCATIONS],
 		memoryMb: 16_384,
 		name: "Blaze",
 		polarSlug: "blaze",
@@ -68,6 +94,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		hetznerServerType: "cx33",
 		highlight: true,
 		id: "ember",
+		locations: [...EU_LOCATIONS],
 		memoryMb: 8192,
 		name: "Ember",
 		polarSlug: "ember",
@@ -84,6 +111,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		hetznerServerType: "ccx23",
 		highlight: false,
 		id: "inferno",
+		locations: [...ALL_LOCATIONS],
 		memoryMb: 16_384,
 		name: "Inferno (dedicated vCPU)",
 		polarSlug: "inferno",
@@ -100,6 +128,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		hetznerServerType: "cx23",
 		highlight: false,
 		id: "spark",
+		locations: [...EU_LOCATIONS],
 		memoryMb: 4096,
 		name: "Spark",
 		polarSlug: "spark",
@@ -116,6 +145,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		hetznerServerType: "ccx33",
 		highlight: false,
 		id: "titan",
+		locations: [...ALL_LOCATIONS],
 		memoryMb: 32_768,
 		name: "Titan (dedicated vCPU)",
 		polarSlug: "titan",
@@ -146,15 +176,10 @@ export function planSupportsGame(plan: Plan, game: GameDefinition): boolean {
 	);
 }
 
-export const LocationIdSchema = z.enum([
-	"fsn1",
-	"nbg1",
-	"hel1",
-	"ash",
-	"hil",
-	"sin",
-]);
-export type LocationId = z.infer<typeof LocationIdSchema>;
+/** Whether a plan's server type can be created in a location. */
+export function planAvailableIn(plan: Plan, location: LocationId): boolean {
+	return plan.locations.includes(location);
+}
 
 export const LOCATIONS: Record<
 	LocationId,

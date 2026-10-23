@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type {
 	AgentToControlMessage,
@@ -154,6 +155,9 @@ async function launch(
 	reuse?: Awaited<ReturnType<typeof tempDir>>
 ): Promise<Env> {
 	const t = reuse ?? (await tempDir());
+	// When the suite runs as root, file operations drop to the game's file
+	// owner (1000:1000), which must be able to reach the data dir.
+	await chmod(t.dir, 0o755);
 	const dataDir = join(t.dir, "data");
 	const cp = new FakeControlPlane();
 	const cpPort = cp.start();
@@ -459,6 +463,24 @@ describe("agent integration (process runtime + fake game)", () => {
 		// the persisted config before any welcome arrives.
 		const rebooted = await launch(first.base);
 		await rebooted.cp.waitFor((m) => m.type === "hello");
+		const deadline = Date.now() + 20_000;
+		let state = "";
+		while (state !== "running" && Date.now() < deadline) {
+			const status = await rebooted.cp.rpc("status.get", {});
+			({ state } = status.result as { state: string });
+			if (state !== "running") {
+				await Bun.sleep(200);
+			}
+		}
+		expect(state).toBe("running");
+		// Events are held until the control plane has welcomed the agent (it
+		// drops events before that), then the buffered ones are flushed.
+		expect(rebooted.cp.messages.some((m) => m.type === "event")).toBe(false);
+		rebooted.cp.send({
+			config: gameConfig(gamePort),
+			protocolVersion: 1,
+			type: "welcome",
+		});
 		await rebooted.cp.waitFor(isState("running"), 20_000);
 		rebooted.agent.kill("SIGTERM");
 		expect(await rebooted.agent.exited).toBe(0);

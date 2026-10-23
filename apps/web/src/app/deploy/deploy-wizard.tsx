@@ -216,12 +216,12 @@ export function DeployWizard() {
 		billingMode === "free" ? "Deploy server" : "Continue to checkout";
 
 	return (
-		<div className="mx-auto w-full max-w-7xl px-4 py-10">
-			<div className="mb-8">
-				<h1 className="font-semibold text-3xl tracking-tight">
+		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-14">
+			<div className="mb-10">
+				<h1 className="font-semibold text-3xl tracking-[-0.04em] sm:text-4xl">
 					Deploy a game server
 				</h1>
-				<p className="mt-1 text-muted-foreground">
+				<p className="mt-2 text-muted-foreground">
 					A dedicated Hetzner VM, ready in about a minute.
 				</p>
 			</div>
@@ -232,7 +232,7 @@ export function DeployWizard() {
 				onGoTo={setStep}
 			/>
 
-			<div className="mt-8 grid gap-8 lg:grid-cols-[1fr_340px]">
+			<div className="mt-10 grid gap-8 lg:grid-cols-[1fr_340px] lg:gap-12">
 				<form
 					aria-label={DEPLOY_STEPS[step]}
 					className="min-w-0"

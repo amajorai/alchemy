@@ -37,6 +37,7 @@ import { errorMessage } from "@/lib/errors";
 import { formatMemory, formatRelativeTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
+import { useBillingEnabled } from "@/lib/use-billing";
 
 const POLL_MS = 5000;
 const VIEW_KEY = "alchemy.dashboard.view";
@@ -64,14 +65,14 @@ function ServerCollection({
 		return (
 			<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
 				{[0, 1, 2].map((i) => (
-					<Skeleton className="h-48" key={i} />
+					<Skeleton className="h-48 rounded-xl" key={i} />
 				))}
 			</div>
 		);
 	}
 	if (error || !data) {
 		return (
-			<Empty className="border">
+			<Empty className="rounded-xl border">
 				<EmptyHeader>
 					<EmptyMedia variant="icon">
 						<ServerCrash />
@@ -89,7 +90,7 @@ function ServerCollection({
 	}
 	if (data.length === 0) {
 		return (
-			<Empty className="border border-dashed py-16">
+			<Empty className="rounded-xl border border-dashed py-20">
 				<EmptyHeader>
 					<EmptyMedia variant="icon">
 						<Server />
@@ -101,7 +102,10 @@ function ServerCollection({
 					</EmptyDescription>
 				</EmptyHeader>
 				<EmptyContent>
-					<Link className={buttonVariants()} href={routes.deploy()}>
+					<Link
+						className={buttonVariants({ className: "rounded-full px-4" })}
+						href={routes.deploy()}
+					>
 						<Plus /> Deploy a server
 					</Link>
 				</EmptyContent>
@@ -110,7 +114,7 @@ function ServerCollection({
 	}
 	if (view === "list") {
 		return (
-			<div className="divide-y border">
+			<div className="divide-y overflow-hidden rounded-xl border">
 				{data.map((server) => (
 					<ServerRow key={server.id} server={server} />
 				))}
@@ -160,15 +164,16 @@ export function DashboardView() {
 		refetchInterval: POLL_MS,
 		select: selectVisibleServers,
 	});
+	const billingEnabled = useBillingEnabled();
 	const { refetch } = servers;
 	const retry = useCallback(() => refetch(), [refetch]);
 
 	return (
-		<div className="mx-auto w-full max-w-7xl px-4 py-10">
-			<div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
+			<div className="flex flex-col justify-between gap-4 border-b pb-8 sm:flex-row sm:items-end">
 				<div>
-					<h1 className="font-semibold text-3xl tracking-tight">Servers</h1>
-					<p className="mt-1 text-muted-foreground">
+					<h1 className="font-semibold text-3xl tracking-[-0.04em]">Servers</h1>
+					<p className="mt-1.5 text-muted-foreground text-sm">
 						{session
 							? `Welcome back, ${session.user.name.split(" ")[0]}.`
 							: null}{" "}
@@ -178,11 +183,12 @@ export function DashboardView() {
 					</p>
 				</div>
 				<div className="flex items-center gap-2">
-					<fieldset className="hidden border p-0.5 sm:flex">
+					<fieldset className="hidden rounded-md border p-0.5 sm:flex">
 						<legend className="sr-only">Layout</legend>
 						<Button
 							aria-label="Grid view"
 							aria-pressed={view === "grid"}
+							className="rounded-sm"
 							onClick={changeView}
 							size="icon-sm"
 							value="grid"
@@ -193,6 +199,7 @@ export function DashboardView() {
 						<Button
 							aria-label="List view"
 							aria-pressed={view === "list"}
+							className="rounded-sm"
 							onClick={changeView}
 							size="icon-sm"
 							value="list"
@@ -201,7 +208,10 @@ export function DashboardView() {
 							<List />
 						</Button>
 					</fieldset>
-					<Link className={buttonVariants()} href={routes.deploy()}>
+					<Link
+						className={buttonVariants({ size: "lg" })}
+						href={routes.deploy()}
+					>
 						<Plus /> New server
 					</Link>
 				</div>
@@ -217,7 +227,7 @@ export function DashboardView() {
 				/>
 			</div>
 
-			<BillingSection />
+			{billingEnabled ? <BillingSection /> : null}
 		</div>
 	);
 }
@@ -258,12 +268,12 @@ function ConnectAddress({ server }: { server: GameServerDto }) {
 function ServerCard({ server }: { server: GameServerDto }) {
 	const { game, location, planLabel } = serverMeta(server);
 	return (
-		<article className="group relative flex flex-col border bg-card transition-colors hover:border-foreground/25">
+		<article className="group relative flex flex-col rounded-xl border bg-background transition-colors hover:border-foreground/25 hover:bg-foreground/[0.02]">
 			<div className="flex items-start justify-between gap-3 p-5">
 				<div className="flex min-w-0 items-center gap-3">
 					<GameIcon className="size-10" gameId={server.gameId} />
 					<div className="min-w-0">
-						<h2 className="truncate font-medium">
+						<h2 className="truncate font-medium text-sm">
 							<Link
 								className="after:absolute after:inset-0"
 								href={routes.server(server.id)}
@@ -283,9 +293,9 @@ function ServerCard({ server }: { server: GameServerDto }) {
 			</div>
 			<div className="relative z-10 space-y-2 px-5 pb-4 text-sm">
 				<ConnectAddress server={server} />
-				<p className="text-muted-foreground text-xs">
-					{planLabel} ·{" "}
-					{location ? `${location.flag} ${location.city}` : server.location}
+				<p className="truncate font-mono text-[11px] text-muted-foreground">
+					{planLabel} · {location ? location.city : server.location}{" "}
+					<span className="uppercase">{server.location}</span>
 				</p>
 				{server.statusMessage &&
 				(server.status === "error" ||
@@ -298,7 +308,7 @@ function ServerCard({ server }: { server: GameServerDto }) {
 				) : null}
 			</div>
 			<div className="relative z-10 mt-auto flex min-h-12 items-center justify-between gap-2 border-t px-5 py-2.5">
-				<span className="text-muted-foreground text-xs">
+				<span className="text-[11px] text-muted-foreground">
 					{server.lastSeenAt
 						? `Seen ${formatRelativeTime(server.lastSeenAt)}`
 						: `Created ${formatRelativeTime(server.createdAt)}`}
@@ -326,18 +336,18 @@ function ServerActionsOrLink({ server }: { server: GameServerDto }) {
 function ServerRow({ server }: { server: GameServerDto }) {
 	const { game, location, planLabel } = serverMeta(server);
 	return (
-		<div className="relative flex flex-col gap-3 p-4 transition-colors hover:bg-muted/40 md:flex-row md:items-center">
+		<div className="relative flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-foreground/[0.03] md:flex-row md:items-center">
 			<div className="flex min-w-0 flex-1 items-center gap-3">
 				<GameIcon className="size-8" gameId={server.gameId} />
 				<div className="min-w-0">
 					<Link
-						className="truncate font-medium after:absolute after:inset-0"
+						className="truncate font-medium text-sm after:absolute after:inset-0"
 						href={routes.server(server.id)}
 					>
 						{server.name}
 					</Link>
-					<p className="truncate text-muted-foreground text-xs">
-						{game?.shortName} · {planLabel} · {location?.flag} {location?.city}
+					<p className="truncate font-mono text-[11px] text-muted-foreground">
+						{game?.shortName} · {planLabel} · {location?.city}
 					</p>
 				</div>
 			</div>
@@ -404,14 +414,14 @@ function BillingSection() {
 	}, []);
 
 	return (
-		<section aria-labelledby="billing-heading" className="mt-14">
-			<h2 className="font-semibold text-xl tracking-tight" id="billing-heading">
+		<section aria-labelledby="billing-heading" className="mt-16">
+			<h2 className="label-caps" id="billing-heading">
 				Billing
 			</h2>
-			<div className="mt-4 flex flex-col justify-between gap-4 border bg-card p-5 sm:flex-row sm:items-center">
+			<div className="mt-4 flex flex-col justify-between gap-4 rounded-xl border p-5 sm:flex-row sm:items-center">
 				<div className="flex items-start gap-3">
-					<div className="flex size-9 items-center justify-center border bg-muted/50">
-						<CreditCard className="size-4" />
+					<div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
+						<CreditCard className="size-4 text-muted-foreground" />
 					</div>
 					<div>
 						<p className="font-medium text-sm">Subscriptions & invoices</p>
