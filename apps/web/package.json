@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@ai-sdk/react": "catalog:",
+    "@alchemy/shared": "workspace:*",
     "@alchemy/ui": "workspace:*",
     "@monaco-editor/react": "^4.7.0",
     "@polar-sh/better-auth": "catalog:",
