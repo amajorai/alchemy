@@ -69,7 +69,11 @@ kept, and it wakes on demand).
   control plane with a per-server random token (control plane stores only its
   sha256) and the server id.
 - All file paths are relative to the data root; the agent rejects absolute
-  paths, `..` escapes and symlinks that resolve outside the root.
+  paths, `..` escapes and symlinks that resolve outside the root. Because the
+  game container can swap symlinks between that check and the operation, the
+  real containment is that every file-manager write runs in a helper process
+  that drops to the game's uid/gid first — it can only touch what the game
+  itself could.
 - Every `/api/servers/:id/*` route checks the session user owns the server.
 - Hetzner Firewall opens only the game's public ports (+ SSH only if
   `GS_SSH_KEYS` is set).
