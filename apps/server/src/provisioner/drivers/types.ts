@@ -1,0 +1,41 @@
+import type {
+	GameServerFields,
+	GameServerHetzner,
+} from "@alchemy/db/models/game-server.model";
+import type { ProvisionAction } from "@alchemy/shared/api";
+
+export type DriverServer = GameServerFields & {
+	_id: { toString: () => string };
+};
+
+export interface DriverContext {
+	action: ProvisionAction;
+	/** Plain agent token for this deployment (only its sha256 is stored). */
+	agentToken: string;
+	/** Append a line to the job log (streamed to the panel). */
+	log: (line: string) => void;
+	server: DriverServer;
+	signal: AbortSignal;
+	/** Persist fields on the server document before the agent connects (e.g. localPort). */
+	updateServer: (patch: Partial<GameServerFields>) => Promise<void>;
+	/** Resolve true once the server's agent tunnel is up. */
+	waitForAgent: (timeoutMs: number) => Promise<boolean>;
+}
+
+export interface DriverResult {
+	hetzner?: Partial<GameServerHetzner>;
+	hostname?: string | null;
+	ipv4?: string | null;
+	ipv6?: string | null;
+}
+
+export interface ProvisionDriver {
+	readonly name: "local" | "alchemy";
+	/** Re-attach to servers that should be running after an API restart (local driver). */
+	recover?: (
+		servers: DriverServer[],
+		tokenFor: (server: DriverServer) => Promise<string>
+	) => Promise<void>;
+	run: (ctx: DriverContext) => Promise<DriverResult>;
+	shutdown?: () => Promise<void>;
+}

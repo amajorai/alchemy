@@ -7,25 +7,29 @@
     "check-types": "tsc --noEmit",
     "compile": "bun build --compile --no-compile-autoload-dotenv --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "bun run --hot src/index.ts",
+    "env:generate": "varlock codegen",
     "start": "bun run dist/index.mjs",
-    "env:generate": "varlock codegen"
+    "test": "bun test"
   },
   "dependencies": {
     "@ai-sdk/devtools": "^1.0.15",
     "@ai-sdk/google": "^4.0.64",
     "@alchemy/auth": "workspace:*",
     "@alchemy/db": "workspace:*",
+    "@alchemy/infra": "workspace:*",
     "@alchemy/shared": "workspace:*",
     "ai": "catalog:",
     "better-auth": "catalog:",
     "evlog": "catalog:",
     "hono": "^4.13.7",
+    "mongoose": "^9.9.5",
     "varlock": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@alchemy/config": "workspace:*",
     "@types/bun": "catalog:",
+    "mongodb-memory-server": "^11.3.0",
     "tsdown": "^0.23.0",
     "typescript": "^6.0.3"
   }

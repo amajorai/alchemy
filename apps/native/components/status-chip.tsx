@@ -1,0 +1,23 @@
+import type { ServerStatus } from "@alchemy/shared/api";
+import type { PowerState } from "@alchemy/shared/protocol";
+import { Chip } from "heroui-native";
+
+import { powerMeta, statusMeta } from "@/lib/format";
+
+export function StatusChip({ status }: { status: ServerStatus }) {
+	const meta = statusMeta(status);
+	return (
+		<Chip color={meta.tone} size="sm" variant="soft">
+			<Chip.Label>{meta.label}</Chip.Label>
+		</Chip>
+	);
+}
+
+export function PowerChip({ state }: { state: PowerState }) {
+	const meta = powerMeta(state);
+	return (
+		<Chip color={meta.tone} size="sm" variant="secondary">
+			<Chip.Label>{meta.label}</Chip.Label>
+		</Chip>
+	);
+}

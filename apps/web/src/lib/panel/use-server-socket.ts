@@ -1,0 +1,554 @@
+"use client";
+
+import {
+	type ClientSocketMessage,
+	type GameServerDto,
+	type PowerAction,
+	type ProvisionJobDto,
+	type ServerSocketMessage,
+	ServerSocketMessageSchema,
+} from "@alchemy/shared/api";
+import type { Backup, PowerState, Stats } from "@alchemy/shared/protocol";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+	createContext,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { toast } from "sonner";
+
+import { api } from "@/lib/api";
+import { queryKeys } from "@/lib/query-keys";
+
+import { panelKeys } from "./queries";
+import { appendStats, type StatsPoint } from "./stats-history";
+
+/** Lines of console scrollback kept in the browser. */
+export const CONSOLE_BUFFER_LINES = 5000;
+const PING_INTERVAL_MS = 25_000;
+const BACKOFF_BASE_MS = 1000;
+const BACKOFF_MAX_MS = 15_000;
+
+export type ConsoleEvent =
+	| { type: "reset"; lines: string[] }
+	| { type: "append"; lines: string[] };
+export type ConsoleListener = (event: ConsoleEvent) => void;
+
+export interface InstallProgress {
+	message: string;
+	/** 0..1 */
+	progress: number;
+	updatedAt: number;
+}
+
+export interface LiveJob {
+	/** Log text appended over the socket since the page loaded. */
+	logAppend: string;
+	status: string;
+}
+
+export type SocketStatus = "connecting" | "open" | "closed";
+
+export interface ServerSocketValue {
+	/** Clear the local console buffer (does not affect the server). */
+	clearConsole: () => void;
+	connected: boolean;
+	/** Snapshot of the current console buffer. */
+	getConsoleLines: () => string[];
+	install: InstallProgress | null;
+	jobs: Record<string, LiveJob>;
+	powerState: PowerState | null;
+	/** Force an immediate reconnect (e.g. from a "Retry" button). */
+	reconnect: () => void;
+	/** Number of reconnect attempts since the last successful connection. */
+	reconnectAttempt: number;
+	sendCommand: (command: string) => Promise<void>;
+	sendPower: (action: PowerAction) => Promise<void>;
+	server: GameServerDto | null;
+	stats: Stats | null;
+	statsHistory: StatsPoint[];
+	status: SocketStatus;
+	/** Subscribe to console output. The listener first receives a "reset" with the current buffer. */
+	subscribeConsole: (listener: ConsoleListener) => () => void;
+}
+
+export const ServerSocketContext = createContext<ServerSocketValue | null>(
+	null
+);
+
+/** Access the panel's shared live socket (must be inside the server panel layout). */
+export function useServerSocket(): ServerSocketValue {
+	const value = useContext(ServerSocketContext);
+	if (!value) {
+		throw new Error(
+			"useServerSocket must be used inside <ServerPanelProvider>"
+		);
+	}
+	return value;
+}
+
+function parseFrame(raw: unknown): ServerSocketMessage | null {
+	if (typeof raw !== "string") {
+		return null;
+	}
+	try {
+		const parsed = ServerSocketMessageSchema.safeParse(JSON.parse(raw));
+		return parsed.success ? parsed.data : null;
+	} catch {
+		return null;
+	}
+}
+
+function backoffDelay(attempt: number): number {
+	const exp = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt);
+	// Full jitter in the upper half avoids reconnect stampedes after a deploy.
+	return Math.round(exp / 2 + Math.random() * (exp / 2));
+}
+
+function updateServerCache(
+	queryClient: QueryClient,
+	id: string,
+	server: GameServerDto
+) {
+	queryClient.setQueryData(queryKeys.server(id), server);
+	queryClient.setQueryData<{ servers: GameServerDto[] }>(
+		queryKeys.servers,
+		(prev) =>
+			prev
+				? {
+						servers: prev.servers.map((s) => (s.id === server.id ? server : s)),
+					}
+				: prev
+	);
+}
+
+function applyJobFrame(
+	queryClient: QueryClient,
+	id: string,
+	frame: { jobId: string; logAppend: string; status: string }
+): boolean {
+	let found = false;
+	queryClient.setQueryData<{ jobs: ProvisionJobDto[] }>(
+		panelKeys.jobs(id),
+		(prev) => {
+			if (!prev) {
+				return prev;
+			}
+			return {
+				jobs: prev.jobs.map((job) => {
+					if (job.id !== frame.jobId) {
+						return job;
+					}
+					found = true;
+					return {
+						...job,
+						log: job.log + frame.logAppend,
+						status: frame.status as ProvisionJobDto["status"],
+					};
+				}),
+			};
+		}
+	);
+	return found;
+}
+
+function applyBackupFrame(
+	queryClient: QueryClient,
+	id: string,
+	backup: Backup
+): boolean {
+	let found = false;
+	queryClient.setQueryData<{ backups: Backup[] }>(
+		panelKeys.backups(id),
+		(prev) => {
+			if (!prev) {
+				return prev;
+			}
+			const backups = prev.backups.map((b) => {
+				if (b.id === backup.id) {
+					found = true;
+					return backup;
+				}
+				return b;
+			});
+			return { backups: found ? backups : [backup, ...backups] };
+		}
+	);
+	return found;
+}
+
+/**
+ * Owns the single WebSocket for a server panel. Use once (in the layout) and
+ * share the result through `ServerSocketContext`.
+ */
+export function useServerSocketConnection(
+	id: string,
+	enabled: boolean
+): ServerSocketValue {
+	const queryClient = useQueryClient();
+	const [status, setStatus] = useState<SocketStatus>("connecting");
+	const [server, setServer] = useState<GameServerDto | null>(null);
+	const [powerState, setPowerState] = useState<PowerState | null>(null);
+	const [stats, setStats] = useState<Stats | null>(null);
+	const [statsHistory, setStatsHistory] = useState<StatsPoint[]>([]);
+	const [install, setInstall] = useState<InstallProgress | null>(null);
+	const [jobs, setJobs] = useState<Record<string, LiveJob>>({});
+	const [reconnectAttempt, setReconnectAttempt] = useState(0);
+	const [reconnectNonce, setReconnectNonce] = useState(0);
+
+	const socketRef = useRef<WebSocket | null>(null);
+	const consoleRef = useRef<string[]>([]);
+	const listenersRef = useRef(new Set<ConsoleListener>());
+	const lastStatsRef = useRef<Stats | null>(null);
+
+	const emitConsole = useCallback((event: ConsoleEvent) => {
+		for (const listener of listenersRef.current) {
+			listener(event);
+		}
+	}, []);
+
+	const pushStats = useCallback((sample: Stats) => {
+		setStats(sample);
+		setStatsHistory((prev) => appendStats(prev, sample, lastStatsRef.current));
+		lastStatsRef.current = sample;
+	}, []);
+
+	const applyServer = useCallback(
+		(next: GameServerDto) => {
+			setServer(next);
+			setPowerState(next.powerState);
+			updateServerCache(queryClient, id, next);
+		},
+		[id, queryClient]
+	);
+
+	const appendConsole = useCallback(
+		(lines: string[]) => {
+			if (lines.length === 0) {
+				return;
+			}
+			const next = consoleRef.current.concat(lines);
+			consoleRef.current =
+				next.length > CONSOLE_BUFFER_LINES
+					? next.slice(next.length - CONSOLE_BUFFER_LINES)
+					: next;
+			emitConsole({ lines, type: "append" });
+		},
+		[emitConsole]
+	);
+
+	const applyJob = useCallback(
+		(frame: { jobId: string; logAppend: string; status: string }) => {
+			setJobs((prev) => ({
+				...prev,
+				[frame.jobId]: {
+					logAppend: (prev[frame.jobId]?.logAppend ?? "") + frame.logAppend,
+					status: frame.status,
+				},
+			}));
+			if (!applyJobFrame(queryClient, id, frame)) {
+				queryClient.invalidateQueries({ queryKey: panelKeys.jobs(id) });
+			}
+		},
+		[id, queryClient]
+	);
+
+	const applyBackup = useCallback(
+		(backup: Backup) => {
+			if (!applyBackupFrame(queryClient, id, backup)) {
+				queryClient.invalidateQueries({ queryKey: panelKeys.backups(id) });
+			}
+			if (backup.status === "failed") {
+				const reason = backup.error ? `: ${backup.error}` : "";
+				toast.error(`Backup "${backup.name}" failed${reason}`);
+			}
+		},
+		[id, queryClient]
+	);
+
+	const applyPower = useCallback(
+		(state: PowerState) => {
+			setPowerState(state);
+			queryClient.setQueryData<GameServerDto>(queryKeys.server(id), (prev) =>
+				prev ? { ...prev, powerState: state } : prev
+			);
+			if (state !== "installing") {
+				setInstall(null);
+			}
+		},
+		[id, queryClient]
+	);
+
+	const handleFrame = useCallback(
+		(frame: ServerSocketMessage) => {
+			switch (frame.type) {
+				case "init":
+					consoleRef.current = frame.consoleLines.slice(-CONSOLE_BUFFER_LINES);
+					emitConsole({ lines: consoleRef.current, type: "reset" });
+					applyServer(frame.server);
+					if (frame.stats) {
+						pushStats(frame.stats);
+					}
+					return;
+				case "console":
+					appendConsole(frame.lines);
+					return;
+				case "stats":
+					pushStats(frame.stats);
+					return;
+				case "power":
+					applyPower(frame.state);
+					return;
+				case "server":
+					applyServer(frame.server);
+					// Jobs may have changed with the status transition.
+					queryClient.invalidateQueries({ queryKey: panelKeys.jobs(id) });
+					queryClient.invalidateQueries({
+						exact: true,
+						queryKey: queryKeys.servers,
+					});
+					return;
+				case "install":
+					setInstall({
+						message: frame.message,
+						progress: frame.progress,
+						updatedAt: Date.now(),
+					});
+					return;
+				case "job":
+					applyJob(frame);
+					return;
+				case "backup":
+					applyBackup(frame.backup);
+					return;
+				case "error":
+					toast.error(frame.message);
+					return;
+				default:
+					return;
+			}
+		},
+		[
+			appendConsole,
+			applyBackup,
+			applyJob,
+			applyPower,
+			applyServer,
+			emitConsole,
+			id,
+			pushStats,
+			queryClient,
+		]
+	);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reconnectNonce intentionally forces a fresh connection.
+	useEffect(() => {
+		if (!enabled) {
+			setStatus("closed");
+			return;
+		}
+		let disposed = false;
+		let attempt = 0;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let pingTimer: ReturnType<typeof setInterval> | undefined;
+
+		const scheduleReconnect = () => {
+			if (disposed) {
+				return;
+			}
+			const delay = backoffDelay(attempt);
+			attempt += 1;
+			setReconnectAttempt(attempt);
+			retryTimer = setTimeout(connect, delay);
+		};
+
+		function connect() {
+			if (disposed) {
+				return;
+			}
+			clearTimeout(retryTimer);
+			setStatus("connecting");
+			let ws: WebSocket;
+			try {
+				ws = new WebSocket(api.socketUrl(id));
+			} catch {
+				scheduleReconnect();
+				return;
+			}
+			socketRef.current = ws;
+			ws.onopen = () => {
+				if (disposed) {
+					return;
+				}
+				attempt = 0;
+				setReconnectAttempt(0);
+				setStatus("open");
+				clearInterval(pingTimer);
+				pingTimer = setInterval(() => {
+					if (ws.readyState === WebSocket.OPEN) {
+						ws.send(
+							JSON.stringify({ type: "ping" } satisfies ClientSocketMessage)
+						);
+					}
+				}, PING_INTERVAL_MS);
+			};
+			ws.onmessage = (event) => {
+				const frame = parseFrame(event.data);
+				if (frame) {
+					handleFrame(frame);
+				}
+			};
+			ws.onclose = () => {
+				clearInterval(pingTimer);
+				if (socketRef.current === ws) {
+					socketRef.current = null;
+				}
+				if (disposed) {
+					return;
+				}
+				setStatus("closed");
+				// The upgrade may have been rejected (401/404); refresh the server
+				// query so the shell can stop reconnecting on auth/not-found errors.
+				queryClient.invalidateQueries({
+					exact: true,
+					queryKey: queryKeys.server(id),
+				});
+				scheduleReconnect();
+			};
+			ws.onerror = () => {
+				// onclose follows; nothing to do here.
+			};
+		}
+
+		const reconnectNow = () => {
+			if (disposed) {
+				return;
+			}
+			const { current } = socketRef;
+			if (
+				current &&
+				(current.readyState === WebSocket.OPEN ||
+					current.readyState === WebSocket.CONNECTING)
+			) {
+				return;
+			}
+			attempt = 0;
+			connect();
+		};
+		const onVisible = () => {
+			if (document.visibilityState === "visible") {
+				reconnectNow();
+			}
+		};
+
+		connect();
+		window.addEventListener("online", reconnectNow);
+		document.addEventListener("visibilitychange", onVisible);
+
+		return () => {
+			disposed = true;
+			clearTimeout(retryTimer);
+			clearInterval(pingTimer);
+			window.removeEventListener("online", reconnectNow);
+			document.removeEventListener("visibilitychange", onVisible);
+			const ws = socketRef.current;
+			socketRef.current = null;
+			if (ws) {
+				ws.onclose = null;
+				ws.onmessage = null;
+				ws.onopen = null;
+				ws.close(1000, "panel closed");
+			}
+		};
+	}, [enabled, handleFrame, id, queryClient, reconnectNonce]);
+
+	const subscribeConsole = useCallback((listener: ConsoleListener) => {
+		listenersRef.current.add(listener);
+		listener({ lines: consoleRef.current, type: "reset" });
+		return () => {
+			listenersRef.current.delete(listener);
+		};
+	}, []);
+
+	const getConsoleLines = useCallback(() => consoleRef.current, []);
+
+	const clearConsole = useCallback(() => {
+		consoleRef.current = [];
+		emitConsole({ lines: [], type: "reset" });
+	}, [emitConsole]);
+
+	const sendCommand = useCallback(
+		async (command: string) => {
+			const trimmed = command.trim();
+			if (!trimmed) {
+				return;
+			}
+			const ws = socketRef.current;
+			if (ws && ws.readyState === WebSocket.OPEN) {
+				ws.send(
+					JSON.stringify({
+						command: trimmed,
+						type: "command",
+					} satisfies ClientSocketMessage)
+				);
+				return;
+			}
+			await api.command(id, trimmed);
+		},
+		[id]
+	);
+
+	const sendPower = useCallback(
+		async (action: PowerAction) => {
+			// REST (not the socket) so failures surface as errors to the caller.
+			await api.power(id, action);
+			queryClient.invalidateQueries({
+				exact: true,
+				queryKey: queryKeys.server(id),
+			});
+		},
+		[id, queryClient]
+	);
+
+	const reconnect = useCallback(() => setReconnectNonce((n) => n + 1), []);
+
+	return useMemo(
+		() => ({
+			clearConsole,
+			connected: status === "open",
+			getConsoleLines,
+			install,
+			jobs,
+			powerState,
+			reconnect,
+			reconnectAttempt,
+			sendCommand,
+			sendPower,
+			server,
+			stats,
+			statsHistory,
+			status,
+			subscribeConsole,
+		}),
+		[
+			clearConsole,
+			getConsoleLines,
+			install,
+			jobs,
+			powerState,
+			reconnect,
+			reconnectAttempt,
+			sendCommand,
+			sendPower,
+			server,
+			stats,
+			statsHistory,
+			status,
+			subscribeConsole,
+		]
+	);
+}

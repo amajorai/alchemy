@@ -1,0 +1,248 @@
+# @alchemy/infra
+
+Alchemy v2 (`alchemy@2.0.0-beta.83`, `alchemy/Hetzner`) stacks for Alchemy Game Cloud.
+
+| Stack | Entrypoint | Stage | Run by |
+| --- | --- | --- | --- |
+| `GameServer` — one isolated VM per customer server | `packages/infra/src/game-server.ts` | `gs-<slug>` | the API server's provisioner |
+| `Platform` — control plane (web + API) | root `alchemy.run.ts` → `packages/infra/src/platform.ts` | e.g. `prod` | an operator / `.github/workflows/platform.yml` |
+
+The alchemy CLI needs Node >= 24.11, so it is always launched **with Bun**
+(`bun <cli.js>` makes the CLI run under Bun; the agent bundle is built with
+`Bun.build` at plan time and requires it):
+
+```sh
+bun packages/infra/node_modules/alchemy/bin/cli.js <deploy|destroy> --config <file> --stage <stage> --yes --no-input
+```
+
+Never use `bun x alchemy` from the repo root: the root has no `alchemy`
+dependency and `bun x` would download whatever version npm serves.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `src/game-server.ts` | `GameServer` stack (default export) + `readGameServerInputs`, `gameFirewallRules`. |
+| `src/commands.ts` | `buildGameServerCommand`, `stageForSlug` for the provisioner (`@alchemy/infra/commands`). Side-effect free. |
+| `src/platform.ts` | `Platform` stack. |
+| `src/platform-supervisor.ts` | `Hetzner.Service` on the control VM: git checkout, `bun install`, Caddy, runs + restarts the API. |
+| `src/agent-bundle.ts`, `src/agent-entry.ts` | Builds the agent (`runAgent(loadAgentConfigFromEnv())`) into one Bun file at plan time. |
+| `src/cloud-init.ts` | First-boot scripts (Docker, Bun, Floating IP, Caddy, …). |
+| `src/dns.ts` | Looks up an existing Hetzner DNS zone (apex) for a (sub)domain. |
+| `src/state.ts` | State store selection (local or Postgres). |
+| `../../apps/agent/src/service.ts` | The agent's `Hetzner.Service` class (launcher). |
+
+## GameServer stack
+
+### Inputs
+
+Validated with `GameServerStackEnvSchema` (`@alchemy/shared/api`) from
+`process.env` at plan time — both `deploy` and `destroy` must get the same
+`GS_*` set. Plus `HCLOUD_TOKEN` and `CI=true`.
+
+| Var | |
+| --- | --- |
+| `GS_SERVER_ID`, `GS_SLUG`, `GS_GAME_ID`, `GS_PLAN_ID`, `GS_LOCATION` | identity, catalog game, plan (→ `hetznerServerType`, `volumeGb`), location |
+| `GS_AGENT_TOKEN`, `GS_CONTROL_PLANE_URL` | agent credentials / tunnel base URL |
+| `GS_RUNNING` | `"true"` = VM up, `"false"` = hibernated |
+| `GS_DNS_ZONE` | optional: creates `A <slug>.<GS_DNS_ZONE>`; may be a subdomain of a Hetzner zone (`play.example.com` in zone `example.com`). The zone must already exist in Hetzner DNS (same project as `HCLOUD_TOKEN`); it is looked up, never created/deleted. |
+| `GS_SSH_KEYS` | optional comma/newline separated operator public keys (`Hetzner.SshKey` each) |
+
+Optional, additive knobs (not part of the shared contract; the provisioner's
+`buildGameServerCommand` forwards the platform-wide ones from its own env):
+
+| Var | Default | |
+| --- | --- | --- |
+| `GS_SSH_ALLOWED_CIDRS` | `0.0.0.0/0,::/0` | sources for tcp/22. The Platform stack sets it to the control VM's `/32`. |
+| `GS_STABLE_IP` | `true` | `false` skips the Floating IP (cheaper; IPv4 changes on wake — pair with DNS). |
+| `GS_VOLUME_GB` | – | volume size floor (see "Volume size"). |
+| `GS_RETAIN_VOLUME` | `false` | `true`: `alchemy destroy` forgets the Volume instead of deleting it. |
+| `GS_DNS_ZONE_ID` | – | pin the zone id instead of looking it up. |
+| `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | state store, see below. |
+
+### Resources
+
+Always declared (they survive hibernation):
+
+- `Firewall` — inbound only: every `public` port of the game (tcp/udp from the
+  catalog, deduplicated), ICMP, and tcp/22. **SSH is always open (to
+  `GS_SSH_ALLOWED_CIDRS`)**, not only when `GS_SSH_KEYS` is set: Alchemy deploys
+  and updates the agent unit over SSH with the Server's Alchemy-managed deploy
+  key. Password auth is disabled (Hetzner + our sshd drop-in).
+- `SshKey` × n — from `GS_SSH_KEYS` (injected at VM create).
+- `Volume "Data"` — ext4, `max(plan.volumeGb, GS_VOLUME_GB, 10)` GB, in
+  `GS_LOCATION`. Attached to the VM at create (`volumes`) and mounted by the
+  agent Service at `/mnt/gamevol` (`MountVolume`, fstab `nofail`). The agent
+  keeps game data in `/mnt/gamevol/data` and backups in `/mnt/gamevol/backups`.
+- `FloatingIp "Ip"` (IPv4, home location `GS_LOCATION`) — the stable address.
+- `RecordSet "Dns"` — `A <slug>[.<prefix>]` → the Floating IP, TTL 60 (only with
+  `GS_DNS_ZONE`; without a Floating IP it points at the VM IPv4 and is removed
+  while hibernated).
+
+Only when `GS_RUNNING=true`:
+
+- `Server "Vm"` — `plan.hetznerServerType`, `ubuntu-24.04`, `GS_LOCATION`,
+  labels `alchemy-game-cloud/{server-id,game,plan,slug}`, the Firewall, the SSH
+  keys, the Volume, and cloud-init (`src/cloud-init.ts`): sshd hardening,
+  `curl tar zip unzip jq`, Docker (get.docker.com, falls back to `docker.io`;
+  json-file log rotation, `live-restore`), Bun, UDP buffer sysctls, the
+  Floating IP on the primary interface (netplan), and a detached
+  `systemd-run` pre-pull of the game image. Changing user data replaces the VM
+  (harmless — data lives on the Volume).
+- `FloatingIpAssignment` — routes the Floating IP to the VM.
+- `Agent` Service (`apps/agent/src/service.ts`) — systemd unit `agent-…` with
+  env `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
+  `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
+  `AGENT_RUNTIME=docker`, `AGENT_STATE_DIR=/var/lib/alchemy-agent`,
+  `AGENT_LOG_LEVEL=info`.
+
+### Why a Floating IP
+
+- `PrimaryIp` in this provider version cannot be assigned to a Server (no
+  assignee prop on `PrimaryIp`, no `primaryIp` prop on `Server`; "assignee
+  wiring is a later resource").
+- `FloatingIp` + `FloatingIpAssignment` work today; the only OS work is adding
+  the address to the interface, done by cloud-init. Docker's published ports
+  (DNAT + conntrack) answer from the address the client used, so the game is
+  reachable on the Floating IP. Outbound traffic still leaves via the VM's own
+  IPv4 (irrelevant for game servers).
+- DNS alone would change the IPv4 on every wake (bookmarked IPs break, DNS
+  caches lag). With `GS_DNS_ZONE` we get both: a stable name pointing at a
+  stable IP whose record never changes across hibernation.
+- `GS_STABLE_IP=false` falls back to DNS-only (or raw IPv4) for operators who
+  do not want to pay for a Floating IPv4 per server.
+
+### Outputs
+
+`address` (hostname, else IPv4), `hostname` (`<slug>.<GS_DNS_ZONE>` or null),
+`ipv4` (Floating IP; the VM IPv4 without one; null when hibernated without
+one), `ipv6` (VM `/64`, null when hibernated), `serverId` (Hetzner id or null),
+`volumeId`, `firewallId`, `floatingIpId`, `unitName` (null when hibernated),
+`running`.
+
+### Hibernation semantics
+
+- `GS_RUNNING=false` deploy: Alchemy deletes the agent unit (over SSH — the
+  agent receives SIGTERM via `systemctl disable --now`), unassigns the Floating
+  IP and deletes the VM. Hetzner detaches the Volume. Firewall, SSH keys,
+  Volume, Floating IP and DNS record stay. Ask the agent to stop the game
+  gracefully (RPC) **before** hibernating; the SIGTERM path is a fallback.
+- `GS_RUNNING=true` deploy: a new VM is created (new VM IPv4/IPv6, same
+  Floating IP and DNS), cloud-init configures it, the Volume is attached at
+  create, then the agent unit is installed and mounts the Volume at
+  `/mnt/gamevol`. Data is exactly as it was.
+- Redeploying an already-running server is a no-op unless something changed;
+  the agent unit restarts only when its env or code hash (service bundle +
+  agent Bun bundle, both deterministic) changes.
+- **Volume size**: Hetzner Volumes can only grow. A smaller `size` plans a
+  REPLACE (new empty Volume, old one deleted). Plans never shrink in the
+  catalog today; if a server moves to a plan with a smaller `volumeGb`, pass
+  `GS_VOLUME_GB=<current size>`. Growing happens in place (while running the
+  Volume resource reconcile briefly detaches it — resize while hibernated).
+- **Destroy** (`alchemy destroy`): deletes everything, **including the Volume
+  and its data** (`RemovalPolicy` = destroy). Set `GS_RETAIN_VOLUME=true` on the
+  destroy run to keep the Volume (Alchemy forgets it; delete it manually later).
+
+### The agent unit
+
+`Hetzner.Service` units run under **Node 26** (`/usr/bin/env node`). The agent
+uses Bun APIs, so `apps/agent/src/service.ts` is a launcher: at plan time
+`src/agent-bundle.ts` bundles `src/agent-entry.ts`
+(`runAgent(loadAgentConfigFromEnv(process.env))`) with `Bun.build` into
+`agent.js`, which is shipped as `extraFiles` to `/opt/<unit>/agent/agent.js`;
+at runtime the launcher spawns `bun agent/agent.js` with the unit env, forwards
+SIGTERM/SIGINT/SIGHUP, and exits with the agent's exit code so systemd
+restarts it (5 s). The Service class is declared once at module scope; its
+props are an Effect over the optional `AgentDeployment` service, which the
+stack provides — inside the bundle it is absent, so the runtime needs no
+`GS_*` env and contains none of the infra code. The token is written to the
+unit env file as a plain string (Alchemy's Service env file does not unwrap
+`Redacted`).
+
+Logs: `ssh root@<ip> journalctl -u <unitName> -f`.
+
+### State
+
+`src/state.ts`: `Alchemy.localState()` by default — files under
+`<cwd>/.alchemy/state/` (the provisioner runs with cwd = repo root, so
+`<repo>/.alchemy/`; on the control plane that directory is on the state
+Volume). `ALCHEMY_STATE=postgres` + `ALCHEMY_STATE_URL=postgres://…` uses
+`alchemy/State/PostgresState` (tables `alchemy_resource_state`,
+`alchemy_stack_output`, advisory lock per stack/stage, `@effect/sql-pg`
+installed in this package) so the control plane can be stateless.
+
+### Provisioner helper (`@alchemy/infra/commands`)
+
+```ts
+import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
+
+const { cmd, cwd, env } = buildGameServerCommand("deploy", {
+  repoRoot,                    // absolute monorepo root
+  stage: stageForSlug(slug),   // "gs-<slug>", sanitized to [a-z0-9]+([-_a-z0-9]+)*
+  env: stackEnv,               // GameServerStackEnv
+  hcloudToken,
+  extraEnv,                    // optional, merged last
+});
+// cmd = ["bun", "<repo>/…/alchemy/bin/cli.js", "deploy", "--config", "<repo>/packages/infra/src/game-server.ts",
+//        "--stage", "gs-<slug>", "--yes", "--no-input"]
+const proc = Bun.spawn(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
+```
+
+`env` is complete (PATH/HOME/proxy vars, `ALCHEMY_STATE*`, platform-wide `GS_*`
+knobs forwarded from the caller's env, the stack env, `CI=true`,
+`HCLOUD_TOKEN`, `NO_COLOR=1`); pass it as-is rather than merging the parent
+environment. Exit code 0 = success.
+
+## Platform stack (root `alchemy.run.ts`)
+
+```sh
+export HCLOUD_TOKEN=… PLATFORM_DOMAIN=example.com PLATFORM_REPO_URL=https://github.com/you/alchemy.git \
+       DATABASE_URL=… BETTER_AUTH_SECRET=… POLAR_ACCESS_TOKEN=… POLAR_WEBHOOK_SECRET=… POLAR_PRODUCTS='{…}'
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
+```
+
+Resources: `Firewall "ControlFirewall"` (80/443 tcp, 443 udp, ICMP, 22 tcp from
+`PLATFORM_SSH_ALLOWED_CIDRS`), `Volume "State"` (ext4, mounted at
+`/mnt/platform`, **retained on destroy** unless `PLATFORM_DESTROY_STATE=true`),
+`Server "control"` (`PLATFORM_SERVER_TYPE`=cpx31, delete protection on,
+cloud-init installs git, build tools, Bun and Caddy), `Website.Nextjs "Web"`
+(`apps/web`, `next build` on the deploying machine, unit on :3000 with
+`NEXT_PUBLIC_SERVER_URL=https://api.<domain>`), `PlatformSupervisor` Service,
+and `A` records `app`/`api` when `PLATFORM_DNS_ZONE` is set.
+
+The supervisor (Node unit) on every (re)start: writes `/etc/caddy/Caddyfile`
+(`app.<domain>` → :3000, `api.<domain>` → :3001, automatic HTTPS) and reloads
+Caddy; clones/fetches `PLATFORM_REPO_URL@PLATFORM_REPO_REF` into
+`/mnt/platform/repo` (on the Volume — so `.alchemy/` game-server state and
+`.alchemy-local/` survive VM replacement; untracked files are never cleaned);
+`bun install`; then runs the API (`bun run src/index.ts` in `apps/server`,
+override with `PLATFORM_API_COMMAND`/`PLATFORM_API_DIR`) and restarts it with
+backoff. The unit is redeployed whenever its env changes; `PLATFORM_RELEASE`
+(default `GITHUB_SHA`, else the deploy time) makes every deploy pull.
+
+| Var | Default | |
+| --- | --- | --- |
+| `PLATFORM_DOMAIN` | required | `app.<d>` / `api.<d>` (override with `PLATFORM_APP_HOST`/`PLATFORM_API_HOST`) |
+| `PLATFORM_REPO_URL`, `PLATFORM_REPO_REF` | required, `main` | what the API runs (use a commit SHA in CI) |
+| `PLATFORM_GIT_TOKEN` | – | for private https repos |
+| `PLATFORM_LOCATION`, `PLATFORM_SERVER_TYPE`, `PLATFORM_STATE_VOLUME_GB` | `nbg1`, `cpx31`, `20` | |
+| `PLATFORM_SSH_KEYS`, `PLATFORM_SSH_ALLOWED_CIDRS` | –, anywhere | |
+| `PLATFORM_DNS_ZONE`, `PLATFORM_DNS_ZONE_ID` | – | existing Hetzner zone for `app`/`api` records |
+| `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |
+| `HCLOUD_TOKEN` | required | deploys the platform; also the provisioner's token unless `PROVISIONER_HCLOUD_TOKEN` is set |
+
+API process env: computed defaults (`BETTER_AUTH_URL`, `CONTROL_PLANE_URL`,
+`PUBLIC_API_URL` = `https://api.<d>`; `CORS_ORIGIN`, `PUBLIC_WEB_URL` =
+`https://app.<d>`; `POLAR_SUCCESS_URL`; `PROVISIONER_DRIVER=alchemy`;
+`GS_SSH_ALLOWED_CIDRS=<control ipv4>/32`), then pass-through from the deploy
+env (`DATABASE_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY`,
+`ALCHEMY_STATE*`, and every `POLAR_*`, `BETTER_AUTH_*`, `BILLING_*`,
+`PROVISIONER_*`, `GS_*`, `AI_*`, `EVLOG_*` var), then explicit
+`PLATFORM_API_ENV_<NAME>=…` overrides, then fixed values: `PORT=3001`,
+`NODE_ENV=production`, `HCLOUD_TOKEN`, `ALCHEMY_REPO_ROOT=/mnt/platform/repo`.
+The API env is shipped base64-encoded in the supervisor's unit env file
+(chmod 600 on start).
+
+CI: `.github/workflows/platform.yml` typechecks/tests/lints this package on
+changes and deploys/destroys the platform on `workflow_dispatch` with
+`ALCHEMY_STATE=postgres`.

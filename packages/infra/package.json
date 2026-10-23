@@ -2,17 +2,19 @@
   "name": "@alchemy/infra",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./*": "./src/*.ts"
   },
   "scripts": {
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "deploy:platform": "cd ../.. && bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod",
+    "test": "bun test"
   },
   "dependencies": {
     "@alchemy/agent": "workspace:*",
     "@alchemy/shared": "workspace:*",
     "@effect/platform-bun": "4.0.6",
     "@effect/platform-node": "4.0.6",
+    "@effect/sql-pg": "4.0.6",
     "alchemy": "2.0.0-beta.83",
     "effect": "4.0.6"
   },

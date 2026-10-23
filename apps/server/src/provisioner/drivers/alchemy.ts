@@ -1,0 +1,190 @@
+import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
+import type { GameServerStackEnv } from "@alchemy/shared/api";
+
+import { createLogger } from "../../lib/logger";
+import { stripAnsi } from "../job-log";
+import { pipeLines } from "./process-output";
+import type { DriverContext, DriverResult, ProvisionDriver } from "./types";
+
+const log = createLogger("provisioner.alchemy");
+
+export const ALCHEMY_TIMEOUT_MS = 30 * 60_000;
+const KILL_GRACE_MS = 15_000;
+
+const OUTPUT_KEYS = [
+	"ipv4",
+	"ipv6",
+	"hostname",
+	"serverId",
+	"volumeId",
+	"firewallId",
+] as const;
+type OutputKey = (typeof OUTPUT_KEYS)[number];
+const OUTPUT_PATTERN = new RegExp(
+	String.raw`["']?\b(${OUTPUT_KEYS.join("|")})\b["']?\s*[:=]\s*["']?([A-Za-z0-9.:_-]+)["']?`,
+	"g"
+);
+const NULLISH = new Set(["null", "undefined", "none", ""]);
+
+export interface AlchemyDriverOptions {
+	controlPlaneUrl: string;
+	dnsZone: string | null;
+	hcloudToken: string;
+	repoRoot: string;
+	sshKeys: string | null;
+	timeoutMs?: number;
+}
+
+/** Parse the stack outputs Alchemy prints at the end of a deploy (best effort). */
+export function parseStackOutputs(
+	text: string
+): Partial<Record<OutputKey, string>> {
+	const out: Partial<Record<OutputKey, string>> = {};
+	for (const match of stripAnsi(text).matchAll(OUTPUT_PATTERN)) {
+		const key = match[1] as OutputKey;
+		const value = match[2] ?? "";
+		if (!NULLISH.has(value.toLowerCase())) {
+			out[key] = value;
+		}
+	}
+	return out;
+}
+
+/**
+ * Runs `alchemy deploy|destroy packages/infra/src/game-server.ts --stage gs-<slug>`
+ * for each job (one Alchemy stage per customer server).
+ */
+export class AlchemyDriver implements ProvisionDriver {
+	readonly name = "alchemy" as const;
+	private readonly options: AlchemyDriverOptions;
+
+	constructor(options: AlchemyDriverOptions) {
+		this.options = options;
+	}
+
+	stackEnv(ctx: DriverContext): GameServerStackEnv {
+		const { server } = ctx;
+		return {
+			GS_AGENT_TOKEN: ctx.agentToken,
+			GS_CONTROL_PLANE_URL: this.options.controlPlaneUrl,
+			GS_DNS_ZONE: this.options.dnsZone ?? undefined,
+			GS_GAME_ID: server.gameId,
+			GS_LOCATION: server.location,
+			GS_PLAN_ID: server.planId,
+			GS_RUNNING: ctx.action === "hibernate" ? "false" : "true",
+			GS_SERVER_ID: server._id.toString(),
+			GS_SLUG: server.slug,
+			GS_SSH_KEYS: this.options.sshKeys ?? undefined,
+		};
+	}
+
+	async run(ctx: DriverContext): Promise<DriverResult> {
+		const cliAction = ctx.action === "destroy" ? "destroy" : "deploy";
+		const stage = stageForSlug(ctx.server.slug);
+		const command = buildGameServerCommand(cliAction, {
+			env: this.stackEnv(ctx),
+			hcloudToken: this.options.hcloudToken,
+			repoRoot: this.options.repoRoot,
+			stage,
+		});
+		ctx.log(
+			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"})`
+		);
+		const proc = Bun.spawn(command.cmd, {
+			cwd: command.cwd,
+			env: command.env,
+			stderr: "pipe",
+			stdin: "ignore",
+			stdout: "pipe",
+		});
+		let output = "";
+		const tail: string[] = [];
+		const onLine = (raw: string) => {
+			const line = stripAnsi(raw);
+			output += `${line}\n`;
+			if (output.length > 512 * 1024) {
+				output = output.slice(-256 * 1024);
+			}
+			tail.push(line);
+			if (tail.length > 30) {
+				tail.shift();
+			}
+			ctx.log(line);
+		};
+		let timedOut = false;
+		const kill = () => {
+			proc.kill("SIGTERM");
+			setTimeout(() => {
+				if (proc.exitCode === null) {
+					proc.kill("SIGKILL");
+				}
+			}, KILL_GRACE_MS).unref?.();
+		};
+		const timer = setTimeout(() => {
+			timedOut = true;
+			kill();
+		}, this.options.timeoutMs ?? ALCHEMY_TIMEOUT_MS);
+		const onAbort = () => kill();
+		ctx.signal.addEventListener("abort", onAbort, { once: true });
+		try {
+			const [exitCode] = await Promise.all([
+				proc.exited,
+				pipeLines(proc.stdout, onLine),
+				pipeLines(proc.stderr, onLine),
+			]);
+			if (timedOut) {
+				throw new Error(
+					`alchemy ${cliAction} timed out after ${Math.round((this.options.timeoutMs ?? ALCHEMY_TIMEOUT_MS) / 60_000)} min`
+				);
+			}
+			if (ctx.signal.aborted) {
+				throw new Error(`alchemy ${cliAction} was aborted`);
+			}
+			if (exitCode !== 0) {
+				const lastLines = tail
+					.filter((l) => l.trim() !== "")
+					.slice(-12)
+					.join("\n");
+				throw new Error(
+					`alchemy ${cliAction} exited with code ${exitCode}\n${lastLines}`
+				);
+			}
+		} finally {
+			clearTimeout(timer);
+			ctx.signal.removeEventListener("abort", onAbort);
+		}
+		if (cliAction === "destroy") {
+			return {
+				hetzner: { firewallId: null, serverId: null, volumeId: null },
+				ipv4: null,
+				ipv6: null,
+			};
+		}
+		const outputs = parseStackOutputs(output);
+		log.info("alchemy deploy finished", {
+			outputs,
+			serverId: ctx.server._id.toString(),
+			stage,
+		});
+		const result: DriverResult = {
+			hetzner: {
+				...(outputs.firewallId ? { firewallId: outputs.firewallId } : {}),
+				...(outputs.volumeId ? { volumeId: outputs.volumeId } : {}),
+				serverId:
+					ctx.action === "hibernate"
+						? null
+						: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
+			},
+		};
+		if (outputs.ipv4) {
+			result.ipv4 = outputs.ipv4;
+		}
+		if (outputs.ipv6) {
+			result.ipv6 = outputs.ipv6;
+		}
+		if (outputs.hostname) {
+			result.hostname = outputs.hostname;
+		}
+		return result;
+	}
+}

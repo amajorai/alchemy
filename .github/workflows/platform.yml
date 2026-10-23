@@ -1,0 +1,106 @@
+name: Platform
+
+# Checks the infra package on every change and deploys the "Platform"
+# control-plane stack (root alchemy.run.ts) on demand.
+#
+# Deploy requires these repository secrets:
+#   HCLOUD_TOKEN, ALCHEMY_STATE_URL (Postgres URL for Alchemy state; CI is
+#   stateless), DATABASE_URL, BETTER_AUTH_SECRET, POLAR_ACCESS_TOKEN,
+#   POLAR_WEBHOOK_SECRET, POLAR_PRODUCTS, GOOGLE_GENERATIVE_AI_API_KEY,
+#   PLATFORM_GIT_TOKEN (only for private repositories)
+# and repository variables:
+#   PLATFORM_DOMAIN, PLATFORM_DNS_ZONE (optional), PLATFORM_LOCATION (optional),
+#   PLATFORM_SSH_KEYS (optional), PLATFORM_ACME_EMAIL (optional)
+
+on:
+  pull_request:
+    paths:
+      - "packages/infra/**"
+      - "packages/shared/**"
+      - "apps/agent/src/service.ts"
+      - "alchemy.run.ts"
+      - ".github/workflows/platform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/infra/**"
+      - "packages/shared/**"
+      - "apps/agent/src/service.ts"
+      - "alchemy.run.ts"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy or destroy the Platform stack"
+        required: true
+        default: deploy
+        type: choice
+        options: [deploy, destroy]
+      stage:
+        description: "Alchemy stage"
+        required: true
+        default: prod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-${{ github.event.inputs.stage || 'check' }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Typecheck infra
+        working-directory: packages/infra
+        run: bunx tsc --noEmit
+      - name: Test infra
+        working-directory: packages/infra
+        run: bun test
+      - name: Lint infra
+        run: bunx biome check packages/infra apps/agent/src/service.ts alchemy.run.ts
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.stage }}
+    env:
+      CI: "true"
+      ALCHEMY_STATE: postgres
+      ALCHEMY_STATE_URL: ${{ secrets.ALCHEMY_STATE_URL }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+      POLAR_ACCESS_TOKEN: ${{ secrets.POLAR_ACCESS_TOKEN }}
+      POLAR_WEBHOOK_SECRET: ${{ secrets.POLAR_WEBHOOK_SECRET }}
+      POLAR_PRODUCTS: ${{ secrets.POLAR_PRODUCTS }}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+      PLATFORM_GIT_TOKEN: ${{ secrets.PLATFORM_GIT_TOKEN }}
+      PLATFORM_DOMAIN: ${{ vars.PLATFORM_DOMAIN }}
+      PLATFORM_DNS_ZONE: ${{ vars.PLATFORM_DNS_ZONE }}
+      PLATFORM_LOCATION: ${{ vars.PLATFORM_LOCATION }}
+      PLATFORM_SSH_KEYS: ${{ vars.PLATFORM_SSH_KEYS }}
+      PLATFORM_ACME_EMAIL: ${{ vars.PLATFORM_ACME_EMAIL }}
+      PLATFORM_REPO_URL: https://github.com/${{ github.repository }}.git
+      # Pin the control plane to the exact commit being deployed.
+      PLATFORM_REPO_REF: ${{ github.sha }}
+      PLATFORM_RELEASE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: alchemy ${{ github.event.inputs.action }}
+        run: >-
+          bun packages/infra/node_modules/alchemy/bin/cli.js
+          ${{ github.event.inputs.action }}
+          --config alchemy.run.ts
+          --stage ${{ github.event.inputs.stage }}
+          --yes --no-input

@@ -1,97 +1,113 @@
-import { devToolsMiddleware } from "@ai-sdk/devtools";
-import { google } from "@ai-sdk/google";
-import {
-  createUIMessageStreamResponse,
-  streamText,
-  toUIMessageStream,
-  convertToModelMessages,
-  wrapLanguageModel,
-} from "ai";
+import { closeDb } from "@alchemy/db";
 import { initLogger } from "evlog";
-import { createAILogger, createEvlogIntegration } from "evlog/ai";
-import { createAuthMiddleware, type BetterAuthInstance } from "evlog/better-auth";
-import { createFsDrain } from "evlog/fs";
-import { evlog, type EvlogVariables } from "evlog/hono";
-import { Hono } from "hono";
-import { cors } from "hono/cors";
+import { websocket } from "hono/bun";
 
+import { createApp } from "./app";
+import { UsageMeter } from "./billing/usage";
+import { loadConfig } from "./config";
 import { ENV } from "./env.server";
-import { auth } from "./services";
+import { createLogger, errorMessage } from "./lib/logger";
+import { AlchemyDriver } from "./provisioner/drivers/alchemy";
+import { LocalDriver } from "./provisioner/drivers/local";
+import type { ProvisionDriver } from "./provisioner/drivers/types";
+import { ProvisionerWorker } from "./provisioner/worker";
+import { MAX_UPLOAD_BYTES } from "./routes/files";
+import { createServices } from "./services";
 
-initLogger({
-  env: { service: "alchemy-server" },
+initLogger({ env: { service: "alchemy-server" } });
+const log = createLogger("boot");
+
+interface Runtime {
+	stop: () => Promise<void>;
+}
+
+/** Previous instance under `bun --hot` (module re-executed in the same process). */
+const RUNTIME_KEY = Symbol.for("alchemy.server.runtime");
+const globalRef = globalThis as unknown as Record<symbol, Runtime | undefined>;
+await globalRef[RUNTIME_KEY]?.stop().catch(() => undefined);
+
+const config = loadConfig(ENV);
+const deps = await createServices(config);
+const app = createApp(deps);
+
+const driver: ProvisionDriver =
+	config.provisionerDriver === "alchemy"
+		? new AlchemyDriver({
+				controlPlaneUrl: config.publicApiUrl,
+				dnsZone: config.dnsZone,
+				hcloudToken: config.hcloudToken ?? "",
+				repoRoot: config.repoRoot,
+				sshKeys: config.sshKeys,
+			})
+		: new LocalDriver({
+				controlPlaneUrl: config.publicApiUrl,
+				repoRoot: config.repoRoot,
+			});
+
+const worker = new ProvisionerWorker({
+	bus: deps.bus,
+	driver,
+	hub: deps.hub,
+	queue: deps.queue,
+	store: deps.store,
+});
+const usage =
+	config.billingMode === "usage" && deps.billing.polar
+		? new UsageMeter(deps.billing.polar)
+		: null;
+
+deps.hub.start();
+usage?.start();
+// The worker starts after the HTTP server is listening (local agents dial back immediately).
+setTimeout(() => {
+	worker
+		.start()
+		.catch((error) =>
+			log.error("provisioner failed to start", { error: errorMessage(error) })
+		);
+}, 250);
+
+log.info("control plane ready", {
+	billing: config.billingMode,
+	driver: driver.name,
+	port: config.port,
+	publicApiUrl: config.publicApiUrl,
 });
 
-const identifyUser = createAuthMiddleware(auth as BetterAuthInstance, {
-  exclude: ["/api/auth/**"],
-  maskEmail: true,
-});
+const runtime: Runtime = {
+	async stop() {
+		usage?.stop();
+		await worker.stop();
+		deps.hub.stop();
+		await driver.shutdown?.();
+		await closeDb().catch(() => undefined);
+	},
+};
+globalRef[RUNTIME_KEY] = runtime;
 
-const app = new Hono<EvlogVariables>();
+let shuttingDown = false;
+const shutdown = (signal: string) => {
+	if (shuttingDown) {
+		return;
+	}
+	shuttingDown = true;
+	log.info("shutting down", { signal });
+	runtime
+		.stop()
+		.catch(() => undefined)
+		.finally(() => process.exit(0));
+};
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+if (driver instanceof LocalDriver) {
+	process.once("exit", () => driver.killAllSync());
+}
 
-app.use(evlog({ drain: process.env.NODE_ENV === "production" ? undefined : createFsDrain() }));
-app.use("*", async (c, next) => {
-  await identifyUser(c.get("log"), c.req.raw.headers, c.req.path);
-  await next();
-});
-
-app.use(
-  "/*",
-  cors({
-    origin: ENV.CORS_ORIGIN,
-    allowMethods: ["GET", "POST", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization"],
-    credentials: true,
-  }),
-);
-
-app.on(["POST", "GET"], "/api/auth/*", async (c) => auth.handler(c.req.raw));
-
-const nativeAppUrl = "alchemy://";
-const allowedNativeProtocols = new Set(["exp:", new URL(nativeAppUrl).protocol]);
-
-app.get("/polar/success", (c) => {
-  const requestUrl = new URL(c.req.url);
-  const returnUrl = requestUrl.searchParams.get("returnUrl") || nativeAppUrl;
-
-  let redirectUrl: URL;
-  try {
-    redirectUrl = new URL(returnUrl);
-  } catch {
-    return c.text("Invalid return URL", 400);
-  }
-
-  if (!allowedNativeProtocols.has(redirectUrl.protocol)) {
-    return c.text("Invalid return URL", 400);
-  }
-
-  return c.redirect(redirectUrl.toString(), 302);
-});
-
-app.post("/ai", async (c) => {
-  const body = await c.req.json();
-  const uiMessages = body.messages || [];
-  const ai = createAILogger(c.get("log"));
-  const model = wrapLanguageModel({
-    model: google("gemini-2.5-flash"),
-    middleware: devToolsMiddleware(),
-  });
-  const result = streamText({
-    model: ai.wrap(model),
-    messages: await convertToModelMessages(uiMessages),
-    telemetry: {
-      isEnabled: true,
-      integrations: [createEvlogIntegration(ai)],
-    },
-  });
-
-  return createUIMessageStreamResponse({
-    stream: toUIMessageStream({ stream: result.stream }),
-  });
-});
-
-app.get("/", (c) => {
-  return c.text("OK");
-});
-
-export default app;
+export default {
+	fetch: app.fetch,
+	idleTimeout: 120,
+	// Uploads up to 2 GiB per request (+ multipart framing).
+	maxRequestBodySize: MAX_UPLOAD_BYTES + 8 * 1024 * 1024,
+	port: config.port,
+	websocket,
+};

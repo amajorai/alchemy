@@ -1,0 +1,431 @@
+import { hostname } from "node:os";
+
+import { toProvisionJobDto } from "@alchemy/db/dto";
+import {
+	GameServer,
+	type GameServerFields,
+} from "@alchemy/db/models/game-server.model";
+import {
+	ProvisionJob,
+	type ProvisionJobDoc,
+} from "@alchemy/db/models/provision-job.model";
+import type { UpdateQuery } from "mongoose";
+
+import { createLogger, errorMessage } from "../lib/logger";
+import { generateAgentToken, hashToken } from "../lib/tokens";
+import type { ServerBus } from "../realtime/bus";
+import { logActivity } from "../services/activity";
+import type { ServerStore } from "../services/server-store";
+import type { TunnelHub } from "../tunnel/hub";
+import { ALCHEMY_TIMEOUT_MS } from "./drivers/alchemy";
+import type {
+	DriverResult,
+	DriverServer,
+	ProvisionDriver,
+} from "./drivers/types";
+import { JobLog } from "./job-log";
+import {
+	RUNNING_STATUS,
+	retryDelayMs,
+	runningMessage,
+	startsVm,
+	statusAfterFailure,
+	statusAfterSuccess,
+} from "./lifecycle";
+import type { JobQueue } from "./queue";
+
+const log = createLogger("provisioner");
+
+const POLL_INTERVAL_MS = 2000;
+const GRACEFUL_STOP_TIMEOUT_MS = 90_000;
+const STALE_JOB_MS = ALCHEMY_TIMEOUT_MS + 5 * 60_000;
+const MAX_CONCURRENT_JOBS = 4;
+
+export interface ProvisionerDeps {
+	bus: ServerBus;
+	driver: ProvisionDriver;
+	hub: Pick<
+		TunnelHub,
+		"call" | "disconnect" | "isConnected" | "waitForConnection"
+	>;
+	queue: JobQueue;
+	store: ServerStore;
+}
+
+/** Polls the Mongo job queue and runs jobs through the configured driver. */
+export class ProvisionerWorker {
+	readonly workerId: string;
+	private readonly hostPrefix: string;
+	private readonly deps: ProvisionerDeps;
+	private timer: ReturnType<typeof setInterval> | null = null;
+	private ticking = false;
+	private readonly active = new Map<
+		string,
+		{ abort: AbortController; done: Promise<void> }
+	>();
+	private stopped = false;
+
+	constructor(deps: ProvisionerDeps) {
+		this.deps = deps;
+		this.hostPrefix = `${hostname()}:`;
+		this.workerId = `${this.hostPrefix}${process.pid}:${Math.random().toString(36).slice(2, 8)}`;
+	}
+
+	async start(): Promise<void> {
+		this.stopped = false;
+		const recovered = await this.deps.queue.recoverStale(
+			this.hostPrefix,
+			this.workerId,
+			STALE_JOB_MS
+		);
+		if (recovered > 0) {
+			log.warn("requeued interrupted provision jobs", { count: recovered });
+		}
+		await this.recoverDriver();
+		this.timer = setInterval(() => {
+			this.tick().catch((error) =>
+				log.error("tick failed", { error: errorMessage(error) })
+			);
+		}, POLL_INTERVAL_MS);
+		this.tick().catch(() => undefined);
+	}
+
+	async stop(): Promise<void> {
+		this.stopped = true;
+		if (this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+		for (const { abort } of this.active.values()) {
+			abort.abort();
+		}
+		await Promise.allSettled([...this.active.values()].map((a) => a.done));
+	}
+
+	get runningJobs(): number {
+		return this.active.size;
+	}
+
+	/** Claim and start as many jobs as capacity allows. Returns the number started. */
+	async tick(): Promise<number> {
+		if (this.ticking || this.stopped) {
+			return 0;
+		}
+		this.ticking = true;
+		let started = 0;
+		try {
+			while (this.active.size < MAX_CONCURRENT_JOBS) {
+				const job = await this.deps.queue.claimNext(this.workerId);
+				if (!job) {
+					break;
+				}
+				const abort = new AbortController();
+				const id = job._id.toString();
+				const done = this.runJob(job, abort.signal)
+					.catch((error) =>
+						log.error("job crashed", { error: errorMessage(error), jobId: id })
+					)
+					.finally(() => this.active.delete(id));
+				this.active.set(id, { abort, done });
+				started += 1;
+			}
+		} finally {
+			this.ticking = false;
+		}
+		return started;
+	}
+
+	/** Wait for every running job (tests). */
+	async drain(): Promise<void> {
+		await Promise.allSettled([...this.active.values()].map((a) => a.done));
+	}
+
+	async runJob(job: ProvisionJobDoc, signal: AbortSignal): Promise<void> {
+		const { bus, driver, hub, store } = this.deps;
+		const jobId = job._id.toString();
+		const serverId = job.serverId.toString();
+		const { action } = job;
+		const jobLog = new JobLog(
+			{
+				persist: async (text) => {
+					await ProvisionJob.updateOne(
+						{ _id: job._id },
+						{ $set: { log: text } }
+					).exec();
+				},
+				publish: (append) =>
+					bus.publish(serverId, {
+						jobId,
+						logAppend: append,
+						status: "running",
+						type: "job",
+					}),
+			},
+			job.log
+		);
+		jobLog.line(
+			`[${new Date().toISOString()}] ${action} attempt ${job.attempts}/${job.maxAttempts} on ${this.workerId} (driver: ${driver.name})`
+		);
+
+		const server = await GameServer.findById(serverId).exec();
+		if (!server || (server.status === "deleted" && action !== "destroy")) {
+			await this.finish(job, jobLog, "canceled", "Server no longer exists");
+			return;
+		}
+
+		const token = generateAgentToken();
+		const running = await store.update(serverId, {
+			$set: {
+				...(action === "destroy"
+					? {}
+					: { agentTokenHashNext: hashToken(token) }),
+				status: RUNNING_STATUS[action],
+				statusMessage: runningMessage(action, job.attempts, job.maxAttempts),
+			},
+		});
+		bus.publish(serverId, {
+			jobId,
+			logAppend: "",
+			status: "running",
+			type: "job",
+		});
+		await logActivity({
+			message: `${action} started (attempt ${job.attempts}/${job.maxAttempts})`,
+			metadata: { jobId },
+			serverId,
+			type: `provision.${action}.started`,
+		});
+
+		if (
+			(action === "hibernate" || action === "destroy") &&
+			hub.isConnected(serverId)
+		) {
+			jobLog.line("Stopping the game gracefully…");
+			try {
+				await hub.call(
+					serverId,
+					"power.stop",
+					{},
+					{ timeoutMs: GRACEFUL_STOP_TIMEOUT_MS }
+				);
+				jobLog.line("Game stopped.");
+			} catch (error) {
+				jobLog.line(
+					`Graceful stop failed (${errorMessage(error)}); continuing.`
+				);
+			}
+		}
+
+		const snapshot = (running ?? server).toObject() as DriverServer;
+		try {
+			const result = await driver.run({
+				action,
+				agentToken: token,
+				log: (line) => jobLog.line(line),
+				server: snapshot,
+				signal,
+				updateServer: async (patch) => {
+					await GameServer.updateOne({ _id: serverId }, { $set: patch }).exec();
+					Object.assign(snapshot, patch);
+				},
+				waitForAgent: (timeoutMs) =>
+					hub.waitForConnection(serverId, timeoutMs, signal),
+			});
+
+			await this.applySuccess(job, jobLog, result);
+		} catch (error) {
+			await this.applyFailure(job, jobLog, error, signal.aborted);
+		}
+	}
+
+	private async applySuccess(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		result: DriverResult
+	): Promise<void> {
+		const { bus, hub, store } = this.deps;
+		const { action } = job;
+		const serverId = job.serverId.toString();
+		const jobId = job._id.toString();
+		const fresh = await GameServer.findById(serverId).exec();
+		const set: Record<string, unknown> = {};
+		if (result.ipv4 !== undefined) {
+			set.ipv4 = result.ipv4;
+		}
+		if (result.ipv6 !== undefined) {
+			set.ipv6 = result.ipv6;
+		}
+		if (result.hostname !== undefined) {
+			set.hostname = result.hostname;
+		}
+		for (const [key, value] of Object.entries(result.hetzner ?? {})) {
+			set[`hetzner.${key}`] = value;
+		}
+		if (startsVm(action) && fresh?.agentTokenHashNext) {
+			set.agentTokenHash = fresh.agentTokenHashNext;
+			set.agentTokenHashNext = null;
+		}
+		if (action === "hibernate" || action === "destroy") {
+			hub.disconnect(
+				serverId,
+				action === "destroy" ? "server destroyed" : "server hibernated"
+			);
+			Object.assign(set, {
+				agentConnected: false,
+				agentTokenHash:
+					action === "destroy" ? null : (fresh?.agentTokenHash ?? null),
+				agentTokenHashNext: null,
+				powerState: null,
+			});
+		}
+		if (action === "destroy") {
+			Object.assign(set, {
+				deletedAt: new Date(),
+				desiredState: "deleted",
+				localPort: null,
+			});
+			bus.clear(serverId);
+		}
+		const next = statusAfterSuccess(action, {
+			agentConnected: hub.isConnected(serverId),
+			powerState: fresh?.powerState ?? null,
+			suspended: Boolean(fresh?.suspendedAt),
+		});
+		// Keep a status the hello handler already advanced (e.g. active) for VM-starting actions.
+		const keepAdvanced =
+			startsVm(action) &&
+			fresh &&
+			(fresh.status === "active" || fresh.status === "installing");
+		const update: UpdateQuery<GameServerFields> = {
+			$set: keepAdvanced ? set : { ...set, ...next },
+		};
+		await store.update(serverId, update);
+		jobLog.line(`[${new Date().toISOString()}] ${action} succeeded`);
+		await this.finish(job, jobLog, "succeeded", null);
+		await logActivity({
+			message: `${action} succeeded`,
+			metadata: { jobId },
+			serverId,
+			type: `provision.${action}.succeeded`,
+		});
+	}
+
+	private async applyFailure(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		error: unknown,
+		aborted: boolean
+	): Promise<void> {
+		const { bus, store } = this.deps;
+		const { action } = job;
+		const serverId = job.serverId.toString();
+		const jobId = job._id.toString();
+		const message = errorMessage(error);
+		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
+		const willRetry = !aborted && job.attempts < job.maxAttempts;
+		const delayMs = retryDelayMs(job.attempts);
+		const next = statusAfterFailure(action, message, {
+			attempt: job.attempts,
+			delayMs,
+			maxAttempts: job.maxAttempts,
+			willRetry,
+		});
+		await store.update(serverId, {
+			$set: { ...next, ...(willRetry ? {} : { agentTokenHashNext: null }) },
+		});
+		if (willRetry) {
+			jobLog.line(`Retrying in ${Math.round(delayMs / 1000)}s`);
+			await jobLog.flush();
+			await ProvisionJob.updateOne(
+				{ _id: job._id },
+				{
+					$set: {
+						error: message,
+						lockedAt: null,
+						lockedBy: null,
+						runAfter: new Date(Date.now() + delayMs),
+						status: "queued",
+					},
+				}
+			).exec();
+			bus.publish(serverId, {
+				jobId,
+				logAppend: "",
+				status: "queued",
+				type: "job",
+			});
+		} else {
+			await this.finish(job, jobLog, "failed", message);
+			await logActivity({
+				message: `${action} failed: ${message.slice(0, 500)}`,
+				metadata: { jobId },
+				serverId,
+				type: `provision.${action}.failed`,
+			});
+		}
+	}
+
+	private async finish(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		status: "succeeded" | "failed" | "canceled",
+		error: string | null
+	): Promise<void> {
+		await jobLog.flush();
+		const updated = await ProvisionJob.findOneAndUpdate(
+			{ _id: job._id },
+			{
+				$set: {
+					error,
+					finishedAt: new Date(),
+					lockedAt: null,
+					lockedBy: null,
+					log: jobLog.text,
+					status,
+				},
+			},
+			{ returnDocument: "after" }
+		).exec();
+		const serverId = job.serverId.toString();
+		this.deps.bus.publish(serverId, {
+			jobId: job._id.toString(),
+			logAppend: "",
+			status,
+			type: "job",
+		});
+		if (updated) {
+			log.info("provision job finished", {
+				...toProvisionJobDto(updated),
+				log: undefined,
+			});
+		}
+	}
+
+	/** Re-attach driver-managed processes (local driver) after an API restart. */
+	private async recoverDriver(): Promise<void> {
+		const { driver, queue } = this.deps;
+		if (!driver.recover) {
+			return;
+		}
+		const servers = await GameServer.find({
+			desiredState: "running",
+			status: {
+				$in: ["active", "installing", "unreachable", "provisioning", "waking"],
+			},
+		}).exec();
+		const eligible: DriverServer[] = [];
+		for (const server of servers) {
+			if (!(await queue.hasPendingJob(server._id.toString()))) {
+				eligible.push(server.toObject() as DriverServer);
+			}
+		}
+		await driver.recover(eligible, async (server) => {
+			const token = generateAgentToken();
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $set: { agentTokenHash: hashToken(token), agentTokenHashNext: null } }
+			).exec();
+			return token;
+		});
+	}
+}

@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3001",
     "build": "next build",
     "check-types": "tsc --noEmit",
+    "dev": "next dev --port 3001",
+    "env:generate": "varlock codegen",
     "start": "next start",
-    "env:generate": "varlock codegen"
+    "test": "bun test src/lib src/app"
   },
   "dependencies": {
     "@ai-sdk/react": "catalog:",
@@ -40,6 +41,7 @@
   "devDependencies": {
     "@alchemy/config": "workspace:*",
     "@tailwindcss/postcss": "catalog:",
+    "@types/bun": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "^19.2.18",
     "@types/react-dom": "catalog:",

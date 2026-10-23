@@ -1,0 +1,270 @@
+"use client";
+
+import { Button } from "@alchemy/ui/components/button";
+import { Input } from "@alchemy/ui/components/input";
+import { cn } from "@alchemy/ui/lib/utils";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Check, Cpu, Loader2, MapPin, Pencil, X } from "lucide-react";
+import { useCallback, useState } from "react";
+import { toast } from "sonner";
+
+import { CopyButton } from "@/components/copy-button";
+import { GameIcon } from "@/components/game-icon";
+import { ServerStatusBadge } from "@/components/server-status-badge";
+import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
+import { formatMemory } from "@/lib/format";
+import { formatBytes, formatPercent } from "@/lib/panel/format";
+import { useServerSocket } from "@/lib/panel/use-server-socket";
+import { queryKeys } from "@/lib/query-keys";
+
+import { MeterBar } from "./charts";
+import { usePanel } from "./panel-context";
+import { PowerControls } from "./power-controls";
+
+function InlineRename() {
+	const { server } = usePanel();
+	const queryClient = useQueryClient();
+	const [editing, setEditing] = useState(false);
+	const [value, setValue] = useState(server.name);
+
+	const rename = useMutation({
+		mutationFn: (name: string) => api.updateServer(server.id, { name }),
+		onError: (error) => toast.error(`Rename failed: ${errorMessage(error)}`),
+		onSuccess: (next) => {
+			queryClient.setQueryData(queryKeys.server(server.id), next);
+			queryClient.invalidateQueries({
+				exact: true,
+				queryKey: queryKeys.servers,
+			});
+			setEditing(false);
+			toast.success("Server renamed");
+		},
+	});
+
+	const trimmed = value.trim();
+	const invalid = trimmed.length < 2 || trimmed.length > 48;
+
+	const start = useCallback(() => {
+		setValue(server.name);
+		setEditing(true);
+	}, [server.name]);
+	const cancel = useCallback(() => setEditing(false), []);
+	const submit = useCallback(
+		(event?: React.FormEvent) => {
+			event?.preventDefault();
+			if (invalid || rename.isPending) {
+				return;
+			}
+			if (trimmed === server.name) {
+				setEditing(false);
+				return;
+			}
+			rename.mutate(trimmed);
+		},
+		[invalid, rename, server.name, trimmed]
+	);
+	const onChange = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) =>
+			setValue(event.target.value),
+		[]
+	);
+	const onKeyDown = useCallback((event: React.KeyboardEvent) => {
+		if (event.key === "Escape") {
+			setEditing(false);
+		}
+	}, []);
+
+	if (!editing) {
+		return (
+			<div className="group flex min-w-0 items-center gap-1">
+				<h1 className="truncate font-semibold text-xl tracking-tight">
+					{server.name}
+				</h1>
+				<Button
+					aria-label="Rename server"
+					className="opacity-60 group-hover:opacity-100"
+					onClick={start}
+					size="icon-xs"
+					variant="ghost"
+				>
+					<Pencil />
+				</Button>
+			</div>
+		);
+	}
+
+	return (
+		<form className="flex min-w-0 items-center gap-1" onSubmit={submit}>
+			<Input
+				aria-invalid={invalid}
+				aria-label="Server name"
+				autoFocus
+				className="h-8 w-56 max-w-full font-semibold text-base"
+				maxLength={48}
+				onChange={onChange}
+				onKeyDown={onKeyDown}
+				value={value}
+			/>
+			<Button
+				aria-label="Save name"
+				disabled={invalid || rename.isPending}
+				size="icon-sm"
+				type="submit"
+			>
+				{rename.isPending ? <Loader2 className="animate-spin" /> : <Check />}
+			</Button>
+			<Button
+				aria-label="Cancel rename"
+				onClick={cancel}
+				size="icon-sm"
+				type="button"
+				variant="ghost"
+			>
+				<X />
+			</Button>
+		</form>
+	);
+}
+
+function MiniMeter({
+	label,
+	value,
+	percent,
+}: {
+	label: string;
+	value: string;
+	percent: number | null;
+}) {
+	return (
+		<div className="min-w-0 space-y-1">
+			<div className="flex items-baseline justify-between gap-2 text-xs">
+				<span className="text-muted-foreground">{label}</span>
+				<span className="truncate font-medium tabular-nums">{value}</span>
+			</div>
+			<MeterBar percent={percent ?? 0} />
+		</div>
+	);
+}
+
+function LiveMeters() {
+	const { plan } = usePanel();
+	const { stats } = useServerSocket();
+	if (!stats) {
+		return (
+			<div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+				<MiniMeter label="CPU" percent={null} value="—" />
+				<MiniMeter label="Memory" percent={null} value="—" />
+				<MiniMeter label="Disk" percent={null} value="—" />
+				<MiniMeter label="Players" percent={null} value="—" />
+			</div>
+		);
+	}
+	const cpuMax = Math.max(1, plan.vcpu) * 100;
+	const cpuPct = (stats.cpuPercent / cpuMax) * 100;
+	const memPct =
+		stats.memoryLimitBytes > 0
+			? (stats.memoryBytes / stats.memoryLimitBytes) * 100
+			: 0;
+	const diskPct =
+		stats.diskTotalBytes > 0
+			? (stats.diskUsedBytes / stats.diskTotalBytes) * 100
+			: 0;
+	const { players } = stats;
+	return (
+		<div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+			<MiniMeter
+				label="CPU"
+				percent={cpuPct}
+				value={`${formatPercent(stats.cpuPercent)} / ${plan.vcpu} vCPU`}
+			/>
+			<MiniMeter
+				label="Memory"
+				percent={memPct}
+				value={`${formatBytes(stats.memoryBytes)} / ${formatBytes(stats.memoryLimitBytes)}`}
+			/>
+			<MiniMeter
+				label="Disk"
+				percent={diskPct}
+				value={`${formatBytes(stats.diskUsedBytes)} / ${formatBytes(stats.diskTotalBytes)}`}
+			/>
+			<MiniMeter
+				label="Players"
+				percent={
+					players && players.max > 0
+						? (players.online / players.max) * 100
+						: null
+				}
+				value={players ? `${players.online} / ${players.max}` : "—"}
+			/>
+		</div>
+	);
+}
+
+export function PanelHeader() {
+	const { server, game, plan, location } = usePanel();
+	const socket = useServerSocket();
+	const powerState = socket.powerState ?? server.powerState;
+	return (
+		<header className="space-y-4 border bg-card p-4">
+			<div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+				<div className="flex min-w-0 items-start gap-3">
+					<GameIcon className="size-12" gameId={server.gameId} />
+					<div className="min-w-0 space-y-1.5">
+						<div className="flex flex-wrap items-center gap-2">
+							<InlineRename />
+							<ServerStatusBadge
+								powerState={powerState}
+								status={server.status}
+							/>
+							<span
+								className={cn(
+									"inline-flex items-center gap-1 text-[11px] text-muted-foreground"
+								)}
+								title={
+									socket.connected
+										? "Live updates connected"
+										: "Live updates disconnected"
+								}
+							>
+								<span
+									className={cn(
+										"size-1.5 rounded-full",
+										socket.connected
+											? "bg-emerald-500"
+											: "bg-muted-foreground/50"
+									)}
+								/>
+								{socket.connected ? "live" : "offline"}
+							</span>
+						</div>
+						<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
+							<span>{game.name}</span>
+							<span className="inline-flex items-center gap-1">
+								<MapPin className="size-3" />
+								{location.flag} {location.city}
+							</span>
+							<span className="inline-flex items-center gap-1">
+								<Cpu className="size-3" />
+								{plan.name} · {plan.vcpu} vCPU · {formatMemory(plan.memoryMb)}
+							</span>
+						</div>
+						{server.connectAddress ? (
+							<div className="flex items-center gap-1">
+								<code className="truncate border bg-muted/50 px-1.5 py-0.5 font-mono text-xs">
+									{server.connectAddress}
+								</code>
+								<CopyButton
+									label="Copy address"
+									value={server.connectAddress}
+								/>
+							</div>
+						) : null}
+					</div>
+				</div>
+				<PowerControls />
+			</div>
+			{server.status === "active" ? <LiveMeters /> : null}
+		</header>
+	);
+}

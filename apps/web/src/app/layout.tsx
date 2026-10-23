@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
 import "../index.css";
@@ -6,35 +6,48 @@ import Header from "@/components/header";
 import Providers from "@/components/providers";
 
 const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+	subsets: ["latin"],
+	variable: "--font-geist-sans",
 });
 
 const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+	subsets: ["latin"],
+	variable: "--font-geist-mono",
 });
 
 export const metadata: Metadata = {
-  title: "alchemy",
-  description: "alchemy",
+	description:
+		"Deploy Minecraft, Counter-Strike 2 and Team Fortress 2 servers in seconds. Isolated Hetzner VMs, scale-to-zero hibernation and a full control panel.",
+	title: {
+		default: "Alchemy — Game servers that deploy like Vercel",
+		template: "%s · Alchemy",
+	},
+};
+
+export const viewport: Viewport = {
+	themeColor: [
+		{ color: "#ffffff", media: "(prefers-color-scheme: light)" },
+		{ color: "#0a0a0a", media: "(prefers-color-scheme: dark)" },
+	],
 };
 
 export default function RootLayout({
-  children,
+	children,
 }: Readonly<{
-  children: React.ReactNode;
+	children: React.ReactNode;
 }>) {
-  return (
-    <html lang="en" suppressHydrationWarning>
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        <Providers>
-          <div className="grid grid-rows-[auto_1fr] h-svh">
-            <Header />
-            {children}
-          </div>
-        </Providers>
-      </body>
-    </html>
-  );
+	return (
+		<html lang="en" suppressHydrationWarning>
+			<body
+				className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased`}
+			>
+				<Providers>
+					<div className="grid min-h-svh grid-rows-[auto_1fr]">
+						<Header />
+						<main className="flex min-w-0 flex-col">{children}</main>
+					</div>
+				</Providers>
+			</body>
+		</html>
+	);
 }

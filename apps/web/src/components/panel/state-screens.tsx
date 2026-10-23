@@ -1,0 +1,395 @@
+"use client";
+
+import type { GameServerDto } from "@alchemy/shared/api";
+import { formatCents } from "@alchemy/shared/plans";
+import {
+	Alert,
+	AlertDescription,
+	AlertTitle,
+} from "@alchemy/ui/components/alert";
+import { Button } from "@alchemy/ui/components/button";
+import { cn } from "@alchemy/ui/lib/utils";
+import {
+	AlertTriangle,
+	CloudOff,
+	CreditCard,
+	Loader2,
+	Moon,
+	RefreshCw,
+	ServerCrash,
+	Sunrise,
+	Trash2,
+	WifiOff,
+} from "lucide-react";
+import type { Route } from "next";
+import Link from "next/link";
+import { type ReactNode, useCallback } from "react";
+import { formatRelativeTime } from "@/lib/format";
+import { useServerSocket } from "@/lib/panel/use-server-socket";
+import { routes } from "@/lib/routes";
+import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
+
+import { agentAvailable, usePanel } from "./panel-context";
+import { usePanelActions } from "./use-panel-actions";
+
+function ScreenFrame({
+	icon,
+	title,
+	children,
+	actions,
+	tone = "default",
+}: {
+	icon: ReactNode;
+	title: string;
+	children: ReactNode;
+	actions?: ReactNode;
+	tone?: "default" | "danger" | "info";
+}) {
+	return (
+		<section className="flex flex-col items-center gap-4 border bg-card px-6 py-12 text-center">
+			<div
+				className={cn(
+					"flex size-14 items-center justify-center border",
+					tone === "danger" && "border-red-500/30 bg-red-500/10 text-red-500",
+					tone === "info" && "border-sky-500/30 bg-sky-500/10 text-sky-500",
+					tone === "default" && "bg-muted text-muted-foreground"
+				)}
+			>
+				{icon}
+			</div>
+			<div className="max-w-lg space-y-2">
+				<h2 className="font-semibold text-lg">{title}</h2>
+				<div className="text-muted-foreground text-sm leading-relaxed">
+					{children}
+				</div>
+			</div>
+			{actions ? (
+				<div className="flex flex-wrap items-center justify-center gap-2">
+					{actions}
+				</div>
+			) : null}
+		</section>
+	);
+}
+
+export function HibernatedScreen() {
+	const { server, plan } = usePanel();
+	const { wake } = usePanelActions(server);
+	const onWake = useCallback(() => wake.mutate(), [wake]);
+	const waking = server.status === "waking";
+	const hibernating = server.status === "hibernating";
+	let title = "Your server is hibernated";
+	if (waking) {
+		title = "Waking up…";
+	} else if (hibernating) {
+		title = "Hibernating…";
+	}
+	return (
+		<ScreenFrame
+			actions={
+				waking || hibernating ? (
+					<Button disabled size="lg" variant="outline">
+						<Loader2 className="animate-spin" />
+						{waking ? "Recreating VM" : "Saving and shutting down"}
+					</Button>
+				) : (
+					<Button
+						className="h-11 px-6 text-sm"
+						disabled={wake.isPending}
+						onClick={onWake}
+						size="lg"
+					>
+						{wake.isPending ? (
+							<Loader2 className="animate-spin" />
+						) : (
+							<Sunrise />
+						)}
+						Wake server
+					</Button>
+				)
+			}
+			icon={<Moon className="size-6" />}
+			title={title}
+			tone="info"
+		>
+			<p>
+				Alchemy scales idle servers to zero: the Hetzner VM is destroyed while
+				your world, configs and IP address stay on a persistent volume. While
+				hibernated you only pay for storage (
+				{formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).
+			</p>
+			<p className="mt-2">
+				Waking recreates the VM from the volume, which usually takes 1–2
+				minutes. Players connect to the same address as before.
+			</p>
+		</ScreenFrame>
+	);
+}
+
+export function PendingPaymentScreen() {
+	return (
+		<ScreenFrame
+			actions={
+				<>
+					<Button
+						nativeButton={false}
+						render={<Link href={routes.dashboard} />}
+						variant="outline"
+					>
+						Back to dashboard
+					</Button>
+					<Button nativeButton={false} render={<Link href={routes.deploy()} />}>
+						Start a new deploy
+					</Button>
+				</>
+			}
+			icon={<CreditCard className="size-6" />}
+			title="Waiting for payment"
+		>
+			<p>
+				We haven't received a payment confirmation for this server yet. If you
+				just completed checkout, this page updates automatically within a few
+				seconds. If you closed the checkout, delete this server from Settings
+				and deploy again.
+			</p>
+		</ScreenFrame>
+	);
+}
+
+export function ProvisioningScreen() {
+	const { server } = usePanel();
+	const { install } = useServerSocket();
+	const current = provisionStepIndex(server.status);
+	return (
+		<ScreenFrame
+			icon={<Loader2 className="size-6 animate-spin" />}
+			title="Setting up your server"
+		>
+			<ol className="mx-auto mt-2 max-w-sm space-y-2 text-left">
+				{PROVISION_STEPS.map((step, index) => {
+					const done = index < current;
+					const active = index === current;
+					return (
+						<li className="flex items-center gap-2" key={step.status}>
+							<span
+								className={cn(
+									"flex size-5 shrink-0 items-center justify-center border text-[10px]",
+									done && "border-emerald-500 bg-emerald-500 text-white",
+									active && "border-amber-500 text-amber-500"
+								)}
+							>
+								{active ? (
+									<Loader2 className="size-3 animate-spin" />
+								) : (
+									index + 1
+								)}
+							</span>
+							<span className={cn(active && "font-medium text-foreground")}>
+								{step.label}
+							</span>
+						</li>
+					);
+				})}
+			</ol>
+			{install ? (
+				<p className="mt-3 text-xs">
+					{install.message} · {Math.round(install.progress * 100)}%
+				</p>
+			) : null}
+			{server.statusMessage ? (
+				<p className="mt-3 text-xs">{server.statusMessage}</p>
+			) : null}
+		</ScreenFrame>
+	);
+}
+
+export function SuspendedScreen() {
+	return (
+		<ScreenFrame
+			actions={
+				<Button nativeButton={false} render={<Link href={routes.pricing} />}>
+					View plans
+				</Button>
+			}
+			icon={<CreditCard className="size-6" />}
+			title="Server suspended"
+			tone="danger"
+		>
+			<p>
+				The subscription for this server has lapsed, so it was hibernated and
+				locked. Your data is still safe on its volume — renew billing from
+				Settings → Manage billing to unlock it.
+			</p>
+		</ScreenFrame>
+	);
+}
+
+export function ErrorScreen() {
+	const { server, basePath } = usePanel();
+	return (
+		<ScreenFrame
+			actions={
+				<Button
+					nativeButton={false}
+					render={<Link href={`${basePath}/settings` as Route} />}
+					variant="outline"
+				>
+					Open settings
+				</Button>
+			}
+			icon={<ServerCrash className="size-6" />}
+			title="Something went wrong"
+			tone="danger"
+		>
+			<p>
+				{server.statusMessage ??
+					"The last infrastructure job failed. Check the Overview tab for job logs; you can retry by reinstalling from Settings."}
+			</p>
+		</ScreenFrame>
+	);
+}
+
+export function DeletedScreen() {
+	const { server } = usePanel();
+	return (
+		<ScreenFrame
+			actions={
+				<Button
+					nativeButton={false}
+					render={<Link href={routes.dashboard} />}
+					variant="outline"
+				>
+					Back to dashboard
+				</Button>
+			}
+			icon={
+				server.status === "deleting" ? (
+					<Loader2 className="size-6 animate-spin" />
+				) : (
+					<Trash2 className="size-6" />
+				)
+			}
+			title={
+				server.status === "deleting" ? "Deleting server…" : "Server deleted"
+			}
+			tone="danger"
+		>
+			<p>
+				{server.status === "deleting"
+					? "The VM, volume and firewall are being destroyed. Billing has been cancelled."
+					: "This server and its data no longer exist."}
+			</p>
+		</ScreenFrame>
+	);
+}
+
+export function UnreachableScreen() {
+	const { server } = usePanel();
+	const socket = useServerSocket();
+	return (
+		<ScreenFrame
+			actions={
+				<Button onClick={socket.reconnect} variant="outline">
+					<RefreshCw />
+					Retry
+				</Button>
+			}
+			icon={<WifiOff className="size-6" />}
+			title={
+				server.status === "unreachable"
+					? "Server agent unreachable"
+					: "Connecting to your server…"
+			}
+			tone={server.status === "unreachable" ? "danger" : "default"}
+		>
+			<p>
+				The management agent on the VM hasn't checked in{" "}
+				{server.lastSeenAt
+					? `since ${formatRelativeTime(server.lastSeenAt)}`
+					: "yet"}
+				. This usually resolves itself after a reboot or network blip. If it
+				persists for more than a few minutes, try reinstalling from Settings.
+			</p>
+		</ScreenFrame>
+	);
+}
+
+/** Pick the full-page state screen for a server that can't be managed right now (or null). */
+export function stateScreenFor(server: GameServerDto): ReactNode | null {
+	switch (server.status) {
+		case "pending_payment":
+			return <PendingPaymentScreen />;
+		case "queued":
+		case "provisioning":
+			return <ProvisioningScreen />;
+		case "hibernated":
+		case "hibernating":
+		case "waking":
+			return <HibernatedScreen />;
+		case "suspended":
+			return <SuspendedScreen />;
+		case "deleting":
+		case "deleted":
+			return <DeletedScreen />;
+		case "error":
+			return server.agentConnected ? null : <ErrorScreen />;
+		default:
+			return null;
+	}
+}
+
+/**
+ * Wraps tabs that need a live agent (console, files, backups). Renders the
+ * matching state screen when the VM is hibernated, provisioning, etc.
+ */
+export function AgentGate({ children }: { children: ReactNode }) {
+	const { server } = usePanel();
+	const screen = stateScreenFor(server);
+	if (screen) {
+		return screen;
+	}
+	if (!agentAvailable(server)) {
+		if (server.status === "installing") {
+			return <ProvisioningScreen />;
+		}
+		return <UnreachableScreen />;
+	}
+	return children;
+}
+
+/** Thin banner shown above every tab when the live connection is degraded. */
+export function ConnectionBanner() {
+	const { server } = usePanel();
+	const socket = useServerSocket();
+	if (server.status === "unreachable") {
+		return (
+			<Alert variant="destructive">
+				<AlertTriangle />
+				<AlertTitle>Agent unreachable</AlertTitle>
+				<AlertDescription>
+					The VM has missed its heartbeats
+					{server.lastSeenAt
+						? ` (last seen ${formatRelativeTime(server.lastSeenAt)})`
+						: ""}
+					. Live console, files and stats are unavailable until it reconnects.
+				</AlertDescription>
+			</Alert>
+		);
+	}
+	if (socket.status !== "open" && socket.reconnectAttempt > 1) {
+		return (
+			<Alert>
+				<CloudOff />
+				<AlertTitle>Live connection lost</AlertTitle>
+				<AlertDescription className="flex flex-wrap items-center gap-2">
+					Reconnecting to the panel (attempt {socket.reconnectAttempt})… Data
+					shown may be stale.
+					<Button onClick={socket.reconnect} size="xs" variant="outline">
+						Retry now
+					</Button>
+				</AlertDescription>
+			</Alert>
+		);
+	}
+	return null;
+}

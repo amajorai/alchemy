@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+  "root": false,
+  "extends": "//",
+  "linter": {
+    "rules": {
+      "performance": {
+        "noAwaitInLoops": "off"
+      },
+      "suspicious": {
+        "noUnnecessaryConditions": "off"
+      },
+      "style": {
+        "useErrorCause": "off"
+      }
+    }
+  },
+  "javascript": {
+    "globals": ["Bun"]
+  },
+  "files": {
+    "includes": ["**", "!src/env.ts"]
+  }
+}
