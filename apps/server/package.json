@@ -15,6 +15,7 @@
     "@ai-sdk/google": "^4.0.64",
     "@alchemy/auth": "workspace:*",
     "@alchemy/db": "workspace:*",
+    "@alchemy/shared": "workspace:*",
     "ai": "catalog:",
     "better-auth": "catalog:",
     "evlog": "catalog:",

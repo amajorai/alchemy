@@ -1,5 +1,5 @@
 {
-  "name": "alchemy",
+  "name": "alchemy-platform",
   "private": true,
   "workspaces": {
     "packages": [

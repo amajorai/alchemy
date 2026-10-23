@@ -1,0 +1,24 @@
+{
+  "name": "@alchemy/agent",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "dev": "bun run --hot src/dev.ts",
+    "check-types": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@alchemy/shared": "workspace:*",
+    "alchemy": "2.0.0-beta.83",
+    "effect": "4.0.6",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "^6.0.3"
+  }
+}

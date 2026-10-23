@@ -1,0 +1,175 @@
+import { z } from "zod";
+
+import type { GameDefinition } from "./games";
+
+/**
+ * Hosting plans. Each plan maps 1:1 onto a Hetzner Cloud server type so every
+ * customer server is its own isolated VM. `polarSlug` is the slug used with
+ * the Better Auth Polar `checkout` plugin; the Polar product id for each slug
+ * is supplied at runtime via the `POLAR_PRODUCTS` env var on the API server
+ * (JSON: `{ "<slug>": "<polar product id>" }`).
+ */
+
+export const PlanIdSchema = z.enum([
+	"spark",
+	"ember",
+	"blaze",
+	"inferno",
+	"titan",
+]);
+export type PlanId = z.infer<typeof PlanIdSchema>;
+
+export const PlanSchema = z.object({
+	dedicatedCpu: z.boolean(),
+	/** Local NVMe disk of the server type (OS + docker images). */
+	diskGb: z.number().int(),
+	hetznerServerType: z.string(),
+	highlight: z.boolean().default(false),
+	id: PlanIdSchema,
+	memoryMb: z.number().int(),
+	name: z.string(),
+	polarSlug: z.string(),
+	/** Price per hibernated hour (only the Volume is kept), in USD cents. */
+	priceHibernatedHourlyCents: z.number(),
+	/** Price per running hour (usage/serverless billing), in USD cents. */
+	priceHourlyCents: z.number(),
+	/** Monthly price shown to customers, in USD cents. */
+	priceMonthlyCents: z.number().int(),
+	recommendedFor: z.array(z.string()),
+	vcpu: z.number(),
+	/** Size of the persistent Hetzner Volume holding game data. */
+	volumeGb: z.number().int(),
+});
+export type Plan = z.infer<typeof PlanSchema>;
+
+/** Memory reserved for the OS, Docker and the agent. */
+export const SYSTEM_RESERVED_MEMORY_MB = 768;
+
+export const PLANS: Record<PlanId, Plan> = {
+	blaze: {
+		dedicatedCpu: false,
+		diskGb: 160,
+		hetznerServerType: "cx43",
+		highlight: false,
+		id: "blaze",
+		memoryMb: 16_384,
+		name: "Blaze",
+		polarSlug: "blaze",
+		priceHibernatedHourlyCents: 0.8,
+		priceHourlyCents: 4,
+		priceMonthlyCents: 2799,
+		recommendedFor: ["minecraft-java", "cs2"],
+		vcpu: 8,
+		volumeGb: 100,
+	},
+	ember: {
+		dedicatedCpu: false,
+		diskGb: 80,
+		hetznerServerType: "cx33",
+		highlight: true,
+		id: "ember",
+		memoryMb: 8192,
+		name: "Ember",
+		polarSlug: "ember",
+		priceHibernatedHourlyCents: 0.35,
+		priceHourlyCents: 2.2,
+		priceMonthlyCents: 1499,
+		recommendedFor: ["minecraft-java", "tf2", "cs2"],
+		vcpu: 4,
+		volumeGb: 40,
+	},
+	inferno: {
+		dedicatedCpu: true,
+		diskGb: 160,
+		hetznerServerType: "ccx23",
+		highlight: false,
+		id: "inferno",
+		memoryMb: 16_384,
+		name: "Inferno (dedicated vCPU)",
+		polarSlug: "inferno",
+		priceHibernatedHourlyCents: 0.8,
+		priceHourlyCents: 6.5,
+		priceMonthlyCents: 4499,
+		recommendedFor: ["cs2", "tf2", "minecraft-java"],
+		vcpu: 4,
+		volumeGb: 100,
+	},
+	spark: {
+		dedicatedCpu: false,
+		diskGb: 40,
+		hetznerServerType: "cx23",
+		highlight: false,
+		id: "spark",
+		memoryMb: 4096,
+		name: "Spark",
+		polarSlug: "spark",
+		priceHibernatedHourlyCents: 0.2,
+		priceHourlyCents: 1.2,
+		priceMonthlyCents: 799,
+		recommendedFor: ["minecraft-java", "minecraft-bedrock", "tf2"],
+		vcpu: 2,
+		volumeGb: 20,
+	},
+	titan: {
+		dedicatedCpu: true,
+		diskGb: 240,
+		hetznerServerType: "ccx33",
+		highlight: false,
+		id: "titan",
+		memoryMb: 32_768,
+		name: "Titan (dedicated vCPU)",
+		polarSlug: "titan",
+		priceHibernatedHourlyCents: 1.5,
+		priceHourlyCents: 12,
+		priceMonthlyCents: 8499,
+		recommendedFor: ["minecraft-java", "cs2"],
+		vcpu: 8,
+		volumeGb: 200,
+	},
+};
+
+export const PLAN_LIST: Plan[] = Object.values(PLANS);
+
+export function getPlan(id: string): Plan | undefined {
+	return PlanIdSchema.safeParse(id).success ? PLANS[id as PlanId] : undefined;
+}
+
+/** Memory handed to the game process for a plan. */
+export function gameMemoryMb(plan: Plan): number {
+	return plan.memoryMb - SYSTEM_RESERVED_MEMORY_MB;
+}
+
+export function planSupportsGame(plan: Plan, game: GameDefinition): boolean {
+	return (
+		gameMemoryMb(plan) >= game.minMemoryMb &&
+		plan.volumeGb >= Math.ceil(game.installSizeGb * 1.25)
+	);
+}
+
+export const LocationIdSchema = z.enum([
+	"fsn1",
+	"nbg1",
+	"hel1",
+	"ash",
+	"hil",
+	"sin",
+]);
+export type LocationId = z.infer<typeof LocationIdSchema>;
+
+export const LOCATIONS: Record<
+	LocationId,
+	{ id: LocationId; city: string; country: string; flag: string }
+> = {
+	ash: { city: "Ashburn, VA", country: "USA", flag: "🇺🇸", id: "ash" },
+	fsn1: { city: "Falkenstein", country: "Germany", flag: "🇩🇪", id: "fsn1" },
+	hel1: { city: "Helsinki", country: "Finland", flag: "🇫🇮", id: "hel1" },
+	hil: { city: "Hillsboro, OR", country: "USA", flag: "🇺🇸", id: "hil" },
+	nbg1: { city: "Nuremberg", country: "Germany", flag: "🇩🇪", id: "nbg1" },
+	sin: { city: "Singapore", country: "Singapore", flag: "🇸🇬", id: "sin" },
+};
+
+export const LOCATION_LIST = Object.values(LOCATIONS);
+
+export function formatCents(cents: number): string {
+	return `$${(cents / 100).toFixed(2)}`;
+}

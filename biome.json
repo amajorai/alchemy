@@ -42,12 +42,6 @@
       "correctness": {
         "useExhaustiveDependencies": "info"
       },
-      "nursery": {
-        "useTailwindSortedClasses": {
-          "level": "warn",
-          "fix": "safe"
-        }
-      },
       "style": {
         "noParameterAssign": "error",
         "useAsConstAssertion": "error",
