@@ -1,0 +1,59 @@
+{
+  "name": "alchemy",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "apps/*",
+      "packages/*"
+    ],
+    "catalog": {
+      "zod": "^4.5.4",
+      "@types/bun": "^1.4.3",
+      "varlock": "1.18.0",
+      "better-auth": "1.7.10",
+      "evlog": "^2.33.1",
+      "ai": "^7.0.93",
+      "lucide-react": "^1.41.0",
+      "next-themes": "^0.4.6",
+      "sonner": "^2.0.8",
+      "@tanstack/react-form": "^1.33.5",
+      "@polar-sh/better-auth": "^1.8.4",
+      "@polar-sh/sdk": "^0.47.0",
+      "@ai-sdk/react": "^4.0.96",
+      "@tailwindcss/postcss": "^4.3.3",
+      "@types/node": "^26.4.1",
+      "@types/react-dom": "^19.2.7",
+      "tailwindcss": "^4.3.3",
+      "@better-auth/expo": "1.7.10"
+    }
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "check-types": "turbo run check-types",
+    "dev:native": "turbo run dev -F native --",
+    "dev:web": "turbo run dev -F web --",
+    "dev:server": "turbo run dev -F server --",
+    "env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/native/ && varlock codegen --path ./packages/db/",
+    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/native/ && varlock codegen --path ./packages/db/",
+    "check": "ultracite check",
+    "fix": "ultracite fix"
+  },
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy/config": "workspace:*",
+    "@biomejs/biome": "2.5.15",
+    "@types/bun": "catalog:",
+    "turbo": "^2.11.7",
+    "typescript": "^6.0.3",
+    "ultracite": "8.0.0",
+    "varlock": "catalog:"
+  },
+  "overrides": {
+    "@next/env": "npm:@varlock/nextjs-integration@1.2.2"
+  },
+  "packageManager": "bun@1.4.2"
+}

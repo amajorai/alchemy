@@ -1,0 +1,3 @@
+{
+  "extends": "@alchemy/config/tsconfig.base.json"
+}

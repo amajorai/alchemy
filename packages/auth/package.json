@@ -1,0 +1,24 @@
+{
+  "name": "@alchemy/auth",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@alchemy/db": "workspace:*",
+    "@better-auth/expo": "catalog:",
+    "@polar-sh/better-auth": "catalog:",
+    "@polar-sh/sdk": "catalog:",
+    "better-auth": "catalog:",
+    "mongodb": "^7.6.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy/config": "workspace:*",
+    "typescript": "^6.0.3"
+  }
+}
