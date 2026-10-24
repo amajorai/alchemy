@@ -1,7 +1,12 @@
 import type { GameServerDoc } from "@alchemy/db/models/game-server.model";
 import type { ChangePlanResponse } from "@alchemy/shared/api";
 import { GAMES } from "@alchemy/shared/games";
-import { getPlan, PLANS, validatePlanChange } from "@alchemy/shared/plans";
+import {
+	getPlan,
+	PLANS,
+	validatePlanChange,
+	volumeFloorGb,
+} from "@alchemy/shared/plans";
 
 import { ApiHttpError, badRequest, conflict } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
@@ -75,7 +80,12 @@ export async function changeServerPlan(
 	}
 	const check = validatePlanChange({
 		current,
-		currentVolumeGb: server.hetzner?.volumeGb ?? undefined,
+		// v5 B1: a Volume of unknown size counts at its pre-v5 size.
+		currentVolumeGb: volumeFloorGb({
+			planId: current.id,
+			storedVolumeGb: server.hetzner?.volumeGb,
+			volumeExists: Boolean(server.hetzner?.volumeId),
+		}),
 		game,
 		location: server.location,
 		target,
@@ -102,9 +112,12 @@ export async function changeServerPlan(
 					: server.statusMessage,
 			},
 		})) ?? server;
+	// v5 B1: a move off a retired plan to its successor keeps the larger
+	// Volume (the deploy floors it at its current size).
+	const keepsLargerVolume = check.keepsLargerVolume === true;
 	await logActivity({
-		message: `Plan changed from ${current.name} to ${target.name}`,
-		metadata: { billingUpdated, from, to: target.id },
+		message: `Plan changed from ${current.name} to ${target.name}${keepsLargerVolume ? " (keeps the larger data volume)" : ""}`,
+		metadata: { billingUpdated, from, keepsLargerVolume, to: target.id },
 		serverId,
 		type: "server.plan_changed",
 		userId,

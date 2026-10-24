@@ -1,4 +1,8 @@
-import { toJobDetailDto, toJobSummaryDto } from "@alchemy/db/dto";
+import {
+	serverStaticIp,
+	toJobDetailDto,
+	toJobSummaryDto,
+} from "@alchemy/db/dto";
 import {
 	GameServer,
 	type GameServerDoc,
@@ -10,6 +14,7 @@ import {
 	validateVariables,
 } from "@alchemy/db/variables";
 import {
+	AcceptEulaInputSchema,
 	ChangePlanInputSchema,
 	CreateServerInputSchema,
 	PowerActionSchema,
@@ -19,9 +24,11 @@ import { type GameDefinition, getGame } from "@alchemy/shared/games";
 import { hasPermission, type ServerAccess } from "@alchemy/shared/permissions";
 import {
 	getPlan,
+	isLocationOpen,
 	LOCATIONS,
 	planAvailableIn,
 	planSupportsGame,
+	STATIC_IP_ADDON,
 	serverLimits,
 	TRIAL,
 } from "@alchemy/shared/plans";
@@ -48,6 +55,7 @@ import {
 	missingPermissionMessage,
 	serverFor,
 } from "../services/access";
+import { assertConsent } from "../services/account-state";
 import { listActivity, logActivity } from "../services/activity";
 import { subdomainAvailability } from "../services/domains";
 import { queueNetworkRedeploy } from "../services/network";
@@ -59,6 +67,16 @@ import {
 	STUCK_STARTING,
 } from "../services/power";
 import { requestServerDeletion } from "../services/server-delete";
+import {
+	assertCanSell,
+	assertEulaAccepted,
+	assertStaticIpAllowed,
+	capacityUnavailable,
+	eulaRequired,
+	planNotSellable,
+	staticIpRequired,
+	staticIpUnavailable,
+} from "../services/server-rules";
 import { requireUser } from "../services/session";
 import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
@@ -112,7 +130,9 @@ export function createServerRoutes(deps: AppDeps) {
 		const { user } = c.var;
 		assertAccountScope(c.var.principal?.scope, "create servers");
 		const input = await readJson(c, CreateServerInputSchema);
-		const { game, plan } = resolveCreateInput(input, billing);
+		// v5 B6: creating (and paying for) servers needs the current terms.
+		await assertConsent(user.id);
+		const { game, plan } = resolveCreateInput(input, billing, config);
 		const count = await GameServer.countDocuments({
 			status: { $ne: "deleted" },
 			userId: user.id,
@@ -122,23 +142,40 @@ export function createServerRoutes(deps: AppDeps) {
 				`You can have at most ${config.maxServersPerUser} servers`
 			);
 		}
+		// v5 B2: the Static IP add-on is opt-in (never on trials).
+		const staticIp = !input.trial && input.staticIp === true;
+		// v5 B1/B3/B5: sellable, open, in stock and below the account limits,
+		// all before any Polar call.
+		await assertCanSell(deps, {
+			location: input.location,
+			plan,
+			staticIp,
+		});
 		// v4 F10: a trial runs free (no checkout), auto-hibernates fast and
 		// is charged against the owner's free hours.
 		const paid = billing.enabled && !input.trial;
+		// v5 B2: in subscription mode the add-on is its own Polar product,
+		// bought once the plan is paid (PATCH staticIp); usage mode meters it.
+		const addonCheckoutLater = paid && staticIp && billing.mode === "subscription";
+		const now = new Date();
 		const server = await createServerDoc(deps, input, user, clientIp(c), {
 			autoHibernate: input.trial
 				? { enabled: true, idleMinutes: TRIAL.idleMinutes }
 				: undefined,
-			autoWake: { enabled: true },
+			autoWake: { enabled: staticIp && !addonCheckoutLater },
 			billing: {
 				mode:
 					input.trial || billing.mode === "disabled" ? "free" : billing.mode,
+				...(addonCheckoutLater ? { staticIpRequested: true } : {}),
 			},
 			desiredState: "running",
+			// v5 B7: accepted with the create (validated above).
+			...(game.eula ? { eula: { acceptedAt: now, acceptedBy: user.id } } : {}),
 			gameId: game.id,
 			location: input.location,
 			name: input.name,
 			planId: plan.id,
+			staticIp: staticIp && !addonCheckoutLater,
 			status: paid ? "pending_payment" : "queued",
 			statusMessage: paid ? "Waiting for payment" : "Queued for provisioning",
 			userId: user.id,
@@ -148,13 +185,23 @@ export function createServerRoutes(deps: AppDeps) {
 				mergeVariables(game.id, {}, input.variables)
 			).variables,
 		});
+		deps.capacity.invalidate();
 		const serverId = server._id.toString();
 		await logActivity({
-			message: `Server "${server.name}" created (${game.shortName}, ${input.trial ? "free trial" : plan.name}, ${input.location})`,
+			message: `Server "${server.name}" created (${game.shortName}, ${input.trial ? "free trial" : plan.name}, ${input.location}${staticIp ? ", Static IP" : ""})`,
 			serverId,
 			type: "server.created",
 			userId: user.id,
 		});
+		if (game.eula) {
+			await logActivity({
+				message: `${game.eula.name} accepted`,
+				metadata: { url: game.eula.url },
+				serverId,
+				type: "server.eula_accepted",
+				userId: user.id,
+			});
+		}
 		if (!paid) {
 			await queue.enqueue(serverId, "deploy");
 			return c.json({ checkoutUrl: null, server: store.toDto(server) }, 201);
@@ -191,11 +238,16 @@ export function createServerRoutes(deps: AppDeps) {
 			throw badRequest("Unknown game");
 		}
 		assertCanUpdate(access, game, input);
+		// v5 B2: the add-on first (auto-wake below depends on it).
+		const addon = await planStaticIp(deps, server, input, user);
 		const { changes, set, variablesChanged } = planServerUpdate(
 			server,
 			game,
-			input
+			input,
+			addon.staticIp
 		);
+		changes.unshift(...addon.changes);
+		Object.assign(set, addon.set);
 		const network = await planNetworkUpdate(server, game, input, config);
 		changes.push(...network.changes);
 		Object.assign(set, network.set);
@@ -216,6 +268,25 @@ export function createServerRoutes(deps: AppDeps) {
 			type: "server.updated",
 			userId: user.id,
 		});
+		if (addon.disabled) {
+			// The add-on's own subscription (subscription billing) ends with it.
+			await billing.cancelStaticIp(server);
+			await logActivity({
+				message:
+					"Static IP add-on turned off; the address may change when the server wakes",
+				serverId,
+				type: "server.static_ip_disabled",
+				userId: user.id,
+			});
+		} else if (addon.changes.length > 0) {
+			deps.capacity.invalidate();
+			await logActivity({
+				message: "Static IP add-on turned on",
+				serverId,
+				type: "server.static_ip_enabled",
+				userId: user.id,
+			});
+		}
 		if (variablesChanged && hub.isConnected(serverId)) {
 			await applyRuntimeConfig(deps, updated);
 		} else if (network.configChanged && hub.isConnected(serverId)) {
@@ -228,17 +299,57 @@ export function createServerRoutes(deps: AppDeps) {
 		) {
 			bus.publishPublicStatusChange([server.subdomain, updated.subdomain]);
 		}
-		if (network.redeploy) {
-			await queueNetworkRedeploy(deps, updated, network.changes.join(", "));
+		if (network.redeploy || addon.changes.length > 0) {
+			await queueNetworkRedeploy(
+				deps,
+				updated,
+				[...addon.changes, ...network.changes].join(", ")
+			);
 		}
 		const autoWakeFlipped =
-			input.autoWake !== undefined &&
-			input.autoWake.enabled !== (server.autoWake?.enabled ?? false);
-		if (autoWakeFlipped && (await needsAutoWakeReapply(queue, updated))) {
+			(updated.autoWake?.enabled ?? false) !==
+			(server.autoWake?.enabled ?? false);
+		if (
+			autoWakeFlipped &&
+			addon.changes.length === 0 &&
+			(await needsAutoWakeReapply(queue, updated))
+		) {
 			// Re-apply the hibernated stack: moves the Floating IP to / from the waker.
 			await queue.enqueue(serverId, "hibernate", {
 				context: { reason: "auto_wake_changed" },
 			});
+		}
+		return c.json(store.toDto(updated, access));
+	});
+
+	/** v5 B7: accept the game's EULA [power]; a running agent gets EULA=TRUE. */
+	app.post("/:id/eula", async (c) => {
+		const { user } = c.var;
+		const { access, server, serverId } = await serverFor(c, "power");
+		await readJson(c, AcceptEulaInputSchema);
+		const game = getGame(server.gameId);
+		if (!game?.eula) {
+			throw badRequest("This game has no EULA to accept");
+		}
+		if (server.eula?.acceptedAt) {
+			return c.json(store.toDto(server, access));
+		}
+		const updated =
+			(await store.update(serverId, {
+				$set: { eula: { acceptedAt: new Date(), acceptedBy: user.id } },
+			})) ?? server;
+		await logActivity({
+			message: `${game.eula.name} accepted`,
+			metadata: { url: game.eula.url },
+			serverId,
+			type: "server.eula_accepted",
+			userId: user.id,
+		});
+		if (hub.isConnected(serverId)) {
+			// No restart: the agent starts a game it held back for the EULA.
+			await applyRuntimeConfig(deps, updated, { restart: false }).catch(
+				() => undefined
+			);
 		}
 		return c.json(store.toDto(updated, access));
 	});
@@ -274,6 +385,8 @@ export function createServerRoutes(deps: AppDeps) {
 		if (["waking", "active", "installing"].includes(server.status)) {
 			return c.json(store.toDto(server, access));
 		}
+		// v5 B7: a user start needs the game's EULA accepted.
+		assertEulaAccepted(server);
 		const updated = await queueWake(deps, server, user.id);
 		return c.json(store.toDto(updated, access));
 	});
@@ -282,6 +395,7 @@ export function createServerRoutes(deps: AppDeps) {
 	app.post("/:id/redeploy", async (c) => {
 		const { user } = c.var;
 		const { access, server, serverId } = await serverFor(c, "power");
+		assertEulaAccepted(server);
 		const stuck =
 			STUCK_STARTING.has(server.status) &&
 			!(await queue.hasPendingJob(serverId));
@@ -309,7 +423,8 @@ export function createServerRoutes(deps: AppDeps) {
 
 	app.post("/:id/reinstall", async (c) => {
 		const { user } = c.var;
-		const { serverId } = await serverFor(c, "power");
+		const { server, serverId } = await serverFor(c, "power");
+		assertEulaAccepted(server);
 		const { wipeData } = await readJson(
 			c,
 			z.object({ wipeData: z.boolean().default(false) })
@@ -418,6 +533,9 @@ export function createServerRoutes(deps: AppDeps) {
 		const { user } = c.var;
 		const { access, server: current } = await serverFor(c, "billing");
 		const { planId } = await readJson(c, ChangePlanInputSchema);
+		// v5 B6: a plan change changes what the owner pays.
+		await assertConsent(user.id);
+		await assertPlanInStock(deps, current, planId);
 		let server = current;
 		if (server.trial?.active) {
 			// v4 F10: upgrading ends the trial. With billing enabled (subscription
@@ -461,6 +579,16 @@ export function createServerRoutes(deps: AppDeps) {
 				"invalid_state"
 			);
 		}
+		await assertConsent(user.id);
+		const plan = getPlan(server.planId);
+		if (plan) {
+			// v5 B1/B3: the plan may have been retired or sold out meanwhile.
+			await assertCanSell(deps, {
+				location: server.location,
+				plan,
+				staticIp: false,
+			});
+		}
 		const wait = deps.limits.checkout.take(user.id);
 		if (wait > 0) {
 			throw tooManyRequests(wait);
@@ -478,6 +606,32 @@ export function createServerRoutes(deps: AppDeps) {
 	});
 
 	return app;
+}
+
+/**
+ * v5 B3: a plan change boots the target's server type in the server's
+ * location; refuse it (409 `capacity_unavailable`) while that is sold out.
+ * Unknown or non-sellable targets are left to `validatePlanChange`.
+ */
+async function assertPlanInStock(
+	deps: AppDeps,
+	server: GameServerDoc,
+	planId: string
+): Promise<void> {
+	const target = getPlan(planId);
+	if (!(target?.sellable && target.id !== server.planId)) {
+		return;
+	}
+	if (
+		planAvailableIn(target, server.location) &&
+		!(await deps.availability.inStock(target.id, server.location))
+	) {
+		throw capacityUnavailable({
+			location: server.location,
+			planId: target.id,
+			reason: "sold_out",
+		});
+	}
 }
 
 /**
@@ -500,6 +654,13 @@ async function startTrialUpgradeCheckout(
 			`The ${target.name} plan is not available in this location`
 		);
 	}
+	// v5 B1/B3: no checkout for a retired, closed or sold-out plan.
+	await assertCanSell(deps, {
+		location: server.location,
+		plan: target,
+		skipCapacity: true,
+		staticIp: false,
+	});
 	const checkout = await deps.billing.createCheckout(
 		{ _id: server._id, planId: target.id, slug: server.slug },
 		{ email: user.email, id: user.id, name: user.name }
@@ -525,6 +686,14 @@ export function assertCanUpdate(
 	game: GameDefinition,
 	input: UpdateInput
 ): void {
+	// v5 B2: the add-on changes what the owner pays.
+	if (input.staticIp !== undefined) {
+		for (const permission of ["settings", "billing"] as const) {
+			if (!hasPermission(access, permission)) {
+				throw forbidden(missingPermissionMessage(permission));
+			}
+		}
+	}
 	if (hasPermission(access, "settings")) {
 		return;
 	}
@@ -535,6 +704,7 @@ export function assertCanUpdate(
 		input.extraPorts === undefined &&
 		input.publicStatus === undefined &&
 		input.sftpEnabled === undefined &&
+		input.staticIp === undefined &&
 		input.subdomain === undefined;
 	const groups = new Map(game.variables.map((v) => [v.key, v.group]));
 	const modKeysOnly = Object.keys(input.variables ?? {}).every((key) => {
@@ -553,11 +723,27 @@ export function assertCanUpdate(
 }
 
 /** Validate game/plan/variables of a create request. */
-function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
+function resolveCreateInput(
+	input: CreateInput,
+	billing: AppDeps["billing"],
+	config: AppDeps["config"]
+) {
 	const game = getGame(input.gameId);
 	const plan = getPlan(input.planId);
 	if (!(game && plan)) {
 		throw badRequest("Unknown game or plan");
+	}
+	// v5 B1: retired plans stay for existing servers only.
+	if (!plan.sellable) {
+		throw planNotSellable(plan);
+	}
+	// v5 M5: regions that are not open yet offer the waitlist.
+	if (!isLocationOpen(input.location)) {
+		throw capacityUnavailable({
+			location: input.location,
+			planId: plan.id,
+			reason: "region_closed",
+		});
 	}
 	if (!planSupportsGame(plan, game)) {
 		throw badRequest(
@@ -568,6 +754,23 @@ function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
 		throw badRequest(
 			`The ${plan.name} plan is not available in ${LOCATIONS[input.location].city}`
 		);
+	}
+	// v5 B7: games with an EULA need it accepted explicitly.
+	if (game.eula && input.acceptEula !== true) {
+		throw eulaRequired(game, 400);
+	}
+	if (input.staticIp === true) {
+		if (input.trial) {
+			throw staticIpUnavailable("trial");
+		}
+		assertStaticIpAllowed({ trial: null }, config);
+		if (
+			billing.enabled &&
+			billing.mode === "subscription" &&
+			!billing.staticIpProductId()
+		) {
+			throw badRequest("The Static IP add-on is not available for purchase right now");
+		}
 	}
 	const issues = validateVariables(game, input.variables);
 	if (issues.length > 0) {
@@ -620,7 +823,10 @@ async function insertWithUniqueSlug(
 	> & {
 		autoHibernate?: GameServerFields["autoHibernate"] | undefined;
 		autoWake: { enabled: boolean };
-		billing: { mode: GameServerFields["billing"]["mode"] };
+		billing: {
+			mode: GameServerFields["billing"]["mode"];
+			staticIpRequested?: boolean;
+		};
 		gameId: GameServerFields["gameId"];
 		variables: Record<string, string>;
 	}
@@ -642,11 +848,78 @@ async function insertWithUniqueSlug(
 	throw conflict("Could not allocate a unique server address, please retry");
 }
 
+interface StaticIpUpdate {
+	changes: string[];
+	/** The add-on was turned off (its subscription is canceled after the save). */
+	disabled: boolean;
+	set: Record<string, unknown>;
+	/** Whether the server has the add-on after the PATCH. */
+	staticIp: boolean;
+}
+
+/**
+ * v5 B2: PATCH `staticIp`. On: trials and platforms without Floating IPs
+ * refuse (409 `static_ip_unavailable`), the terms must be current, the
+ * account needs a Floating IP left, and a subscription-billed server buys
+ * the add-on first (402 `checkout_required`; the webhook turns it on).
+ * Off: auto-wake goes off with it. Either way a network redeploy creates
+ * or deletes the Floating IP.
+ */
+async function planStaticIp(
+	deps: AppDeps,
+	server: GameServerDoc,
+	input: UpdateInput,
+	user: { email: string; id: string; name: string }
+): Promise<StaticIpUpdate> {
+	const current = serverStaticIp(server);
+	const out: StaticIpUpdate = {
+		changes: [],
+		disabled: false,
+		set: {},
+		staticIp: current,
+	};
+	if (input.staticIp === undefined || input.staticIp === current) {
+		return out;
+	}
+	if (!input.staticIp) {
+		out.staticIp = false;
+		out.disabled = true;
+		out.set.staticIp = false;
+		out.set["autoWake.enabled"] = false;
+		out.set["billing.staticIpRequested"] = false;
+		out.changes.push("Static IP disabled");
+		return out;
+	}
+	assertStaticIpAllowed(server, deps.config);
+	await assertConsent(user.id);
+	if (await deps.capacity.blockingNeeded({ floating_ips: 1 })) {
+		throw capacityUnavailable({
+			location: server.location,
+			planId: server.planId,
+			reason: "account_limit",
+		});
+	}
+	if (server.billing?.mode === "subscription" && deps.billing.enabled) {
+		const checkout = await deps.billing.createStaticIpCheckout(server, user);
+		throw new ApiHttpError(
+			402,
+			"checkout_required",
+			"Complete the checkout to add the Static IP",
+			{ addon: STATIC_IP_ADDON.id, checkoutUrl: checkout.url }
+		);
+	}
+	out.staticIp = true;
+	out.set.staticIp = true;
+	out.changes.push("Static IP enabled");
+	return out;
+}
+
 /** Compute the `$set` for a PATCH (validating variables). */
 function planServerUpdate(
 	server: GameServerDoc,
 	game: GameDefinition,
-	input: UpdateInput
+	input: UpdateInput,
+	staticIp: boolean
 ) {
 	const set: Record<string, unknown> = {};
 	const changes: string[] = [];
@@ -663,6 +936,13 @@ function planServerUpdate(
 		input.autoWake &&
 		input.autoWake.enabled !== (server.autoWake?.enabled ?? false)
 	) {
+		// v5 B2: wake-on-connect routes the Floating IP to the waker.
+		if (input.autoWake.enabled && server.trial?.active) {
+			throw staticIpUnavailable("trial");
+		}
+		if (input.autoWake.enabled && !staticIp) {
+			throw staticIpRequired();
+		}
 		set["autoWake.enabled"] = input.autoWake.enabled;
 		changes.push("auto-wake");
 	}

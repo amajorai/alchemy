@@ -150,14 +150,7 @@ handled by the sweep.
 
 ## Retention and slots
 
-| Plan | Offsite slots | Kept for |
-| --- | --- | --- |
-| Spark | 3 | 7 days |
-| Ember | 5 | 14 days |
-| Blaze | 10 | 30 days |
-| Inferno | 10 | 30 days |
-| Titan | 20 | 30 days |
-| Free trial | 0 | |
+<BackupSlotsTable />
 
 Plans are defined in `packages/shared/src/plans.ts` (`backupSlots`,
 `backupRetentionDays`). Size the bucket for roughly

@@ -35,6 +35,11 @@ dependency and `bun x` would download whatever version npm serves.
 | `src/platform-paths.ts` | Layout of the control VM's state Volume (releases, `current`, shared state). |
 | `src/platform-backup.ts` | Control-plane backup config, systemd timers, `platform_meta` record. |
 | `src/migrate-state.ts` | Local → Postgres state copy (run by `scripts/migrate-state.ts`). |
+| `src/customer-base.ts` | v5 B4 `CustomerBase` stack: one shared Firewall per catalog game in the customer project (see below). |
+| `src/game-firewalls.ts` | Labels of the shared game Firewalls, `fetchGameFirewallIds` (provisioner: `GS_FIREWALL_ID` per game), `GS_GAME_FIREWALL_IDS` parsing. |
+| `src/docs-site.ts` | v5 B8 `DocsSite`: `apps/fumadocs` as a Next.js unit on :4000 of the control VM. |
+| `src/server-types.ts` | Memory per Hetzner type (`GS_SERVER_TYPE` validation), CPX capacity fallbacks, waker type candidates per location. Pure. |
+| `src/hetzner-api.ts` | Minimal read-only Hetzner API client (plan-time lookups and the operator scripts). |
 | `src/dns.ts` | Looks up an existing Hetzner DNS zone (apex) for a (sub)domain. |
 | `src/state.ts` | State store selection (local or Postgres). |
 | `../../apps/agent/src/service.ts` | The agent's `Hetzner.Service` class (launcher). |
@@ -58,6 +63,10 @@ Validated with `GameServerStackEnvSchema` (`@alchemy/shared/api`) from
 | `GS_HOSTNAME_LABEL` | optional (v4 F5), with `GS_DNS_ZONE`: vanity label (`SubdomainSchema`), adds `<label>.<GS_DNS_ZONE>` records next to the slug's; the `hostname` output becomes the vanity name. Removing it removes exactly its records. |
 | `GS_EXTRA_PORTS` | optional (v4 F13): `"19132/udp,8100/tcp"` (`formatExtraPortsEnv`), opened on the Firewall from anywhere |
 | `GS_SFTP_ENABLED` | optional (v4 F9): `"1"` opens `2022/tcp` (the agent's SFTP server) on the Firewall. The control plane sets it only for agents with the `sftp` feature. |
+| `GS_STABLE_IP` | optional (v5 B2): `"false"` = no Floating IP and no `FloatingIpAssignment`; DNS A records point at the VM's own IPv4 and `GS_WAKER_SERVER_ID` is ignored (no wake-on-connect; the address can change on every wake). The control plane sets it per server (`staticIp && !trial`); it wins over a platform-wide passthrough value. |
+| `GS_FIREWALL_ID` | optional (v5 B4): the game's shared CustomerBase Firewall. The VM references it by id (never owned by the stage, so destroying a customer stage never deletes it); the stage's own `Firewall` then only holds extra ports/SFTP and is deleted when there are none. |
+| `GS_SERVER_TYPE` | optional (v5 B3): VM type instead of the plan's, for a capacity fallback wake; must be a known type with at least the plan's memory. |
+| `GS_IMAGE` | optional (v5 H2): VM image (golden snapshot id/name), default `ubuntu-24.04`. |
 | `GS_SSH_KEYS` | optional comma/newline separated operator public keys, appended to root's `authorized_keys` by cloud-init (not `Hetzner.SshKey`s: Hetzner keys are unique per fingerprint per project, so per-server stages cannot each own one) |
 
 Optional, additive knobs (not part of the shared contract; the provisioner's
@@ -66,7 +75,6 @@ Optional, additive knobs (not part of the shared contract; the provisioner's
 | Var | Default | |
 | --- | --- | --- |
 | `GS_SSH_ALLOWED_CIDRS` | `0.0.0.0/0,::/0` | sources for tcp/22. The Platform stack sets it to the control VM's `/32`. |
-| `GS_STABLE_IP` | `true` | `false` skips the Floating IP (cheaper; IPv4 changes on wake — pair with DNS). |
 | `GS_VOLUME_GB` | – | volume size floor (see "Volume size"). |
 | `GS_RETAIN_VOLUME` | `false` | `true`: `alchemy destroy` forgets the Volume instead of deleting it. |
 | `GS_DNS_ZONE_ID` | – | pin the zone id instead of looking it up. |
@@ -368,6 +376,40 @@ knobs forwarded from the caller's env, the stack env, `CI=true`,
 `HCLOUD_TOKEN`, `NO_COLOR=1`); pass it as-is rather than merging the parent
 environment. Exit code 0 = success.
 
+## CustomerBase stack (v5 B4)
+
+```sh
+HCLOUD_TOKEN=$PROVISIONER_HCLOUD_TOKEN PLATFORM_HCLOUD_TOKEN=$HCLOUD_TOKEN \
+  bun packages/infra/node_modules/alchemy/bin/cli.js deploy \
+  --config packages/infra/src/customer-base.ts --stage prod --yes --no-input
+```
+
+One `Firewall "GameFirewall-<game>"` per catalog game in the customer
+project (labels `alchemy-game-cloud/role=game-firewall`,
+`alchemy-game-cloud/game=<id>`; rules = `gameFirewallRules`: public game
+ports, ICMP, tcp/22 from `GS_SSH_ALLOWED_CIDRS`, else the control plane's
+`/32` found with `PLATFORM_HCLOUD_TOKEN`, else anywhere with a warning).
+Output: `firewallIds: { <game>: <id> }`. The platform workflow deploys it
+after every Platform deploy; Hetzner's 50-Firewall limit then no longer caps
+the number of customers.
+
+Safety (alchemy 2.0.0-beta.83 semantics):
+
+- Game server stages pass `{ id: GS_FIREWALL_ID }` to `Server.firewalls`, a
+  stub, not a resource: destroying or hibernating a stage never deletes it.
+- alchemy's Firewall reconcile detaches every server not in `applyTo`, so the
+  stack reads each Firewall's current `applied_to` at plan time and declares
+  exactly those servers (it fails rather than deploy without them).
+- The Firewalls are retained on delete (`alchemy destroy` or a game leaving
+  the catalog only forgets them); `CUSTOMER_BASE_DELETE_FIREWALLS=true`
+  allows real deletion once no server uses them.
+
+Migration of an existing server: the provisioner sets `GS_FIREWALL_ID` on
+its next deploy. A server with extra ports/SFTP keeps its `Firewall`
+resource with only those rules (in-place update); one without has its old
+per-server Firewall deleted after the VM switched (orphan delete runs after
+the Server update). VM, Volume and Floating IP are untouched.
+
 ## Platform stack (root `alchemy.run.ts`)
 
 (Waker VMs: see "Wakers" below.)
@@ -385,7 +427,18 @@ Resources: `Firewall "ControlFirewall"` (80/443 tcp, 443 udp, ICMP, 22 tcp from
 cloud-init installs git, build tools, Bun and Caddy), `Website.Nextjs "Web"`
 (`apps/web`, `next build` on the deploying machine, unit on :3000 with
 `NEXT_PUBLIC_SERVER_URL=https://api.<domain>`), `PlatformSupervisor` Service,
-and `A` records `app`/`api` when `PLATFORM_DNS_ZONE` is set.
+and `A` records `app`/`api` (and `docs`) when `PLATFORM_DNS_ZONE` is set.
+
+v5 B8 production wiring: with `PLATFORM_DOCS_HOST` (e.g. `docs.example.com`)
+the docs site (`apps/fumadocs`, `DocsSite "Docs"`, unit on :4000) is
+deployed, Caddy serves the host, and the web gets
+`NEXT_PUBLIC_DOCS_URL=https://<docs host>` unless it is set explicitly.
+`RESEND_API_KEY`, `EMAIL_FROM`, `SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`,
+`STATUS_PAGE_URL`, `LEGAL_*` and `HETZNER_LIMIT_*` pass through to the API;
+`NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_DOCS_URL` and `LEGAL_*` to the web
+build. The plan warns while `RESEND_API_KEY`/`EMAIL_FROM` or the docs are
+missing, and refuses `E2E_*` / `NOTIFY_ALLOW_PRIVATE_HOSTS` on the API. It
+also checks that `GS_DNS_ZONE` exists in the customer project.
 
 The supervisor (Node unit) on every (re)start:
 
@@ -490,6 +543,15 @@ changes and deploys/destroys the platform on `workflow_dispatch` with
 
 ### Wakers
 
+v5 H5: a Floating IP can be routed to any VM of its network zone, so one
+waker serves a whole zone. `PLATFORM_WAKER_LOCATIONS` takes locations or
+zone names (`eu-central` = nbg1) and refuses two wakers in one zone; launch
+with `PLATFORM_WAKER_LOCATIONS=eu-central` only (a waker outside
+`LAUNCH_WAKER_NETWORK_ZONES` warns about its fixed cost). An existing waker
+keeps the type it runs (a type change would replace the VM), a new one
+gets the first in-stock type of `WAKER_SERVER_TYPE_CANDIDATES`;
+`PLATFORM_WAKER_SERVER_TYPE` always wins.
+
 For each `PLATFORM_WAKER_LOCATIONS` entry: `Firewall "WakerFirewall-<loc>"`
 (every catalog game port from `wakerListenPorts()` from anywhere, ICMP, 22
 tcp from `PLATFORM_SSH_ALLOWED_CIDRS`), `Server "Waker-<loc>"`
@@ -523,6 +585,10 @@ monitor.
 | `scripts/migrate-state.ts` | copies `.alchemy/state` into Postgres (`ALCHEMY_STATE_URL`); copy-only, reports conflicts, `--dry-run`, `--overwrite` |
 | `scripts/platform-backup.ts` | one backup run (`state` or `mongo`), started by the backup timers |
 | `scripts/platform-restore-drill.ts` | quarterly restore drill against the newest snapshots |
+| `scripts/check-unit-economics.ts` | v5 H4: Hetzner `GET /v1/pricing` (`HCLOUD_TOKEN`, read-only is enough) → cost vs price and margin per plan and the Static IP add-on; exits 1 when any sellable price has < 10% gross margin. `--snapshot` checks the committed `COST_ASSUMPTIONS` offline, `--json`. |
+| `scripts/hetzner-preflight.ts` | v5 B3: `GET /v1/server_types` → every sellable plan × launch location without stock (with in-stock CPX wake fallbacks), the EU waker type, memory-table drift. Exits 1 on a plan with no EU stock at all, no waker type or drift (`--strict`: any sold-out pair). |
+| `scripts/launch-smoke.ts` | Runbook stage 3: creates ONE REAL server per game through the API (`SMOKE_API_URL`, `SMOKE_API_KEY` of an internal account, `SMOKE_CS2_GSLT`), probes it as a player, hibernates, checks the waker, wakes and deletes it. Refuses to run without `--confirm-real-servers`; never run in CI. |
+| `scripts/game-probes.ts` | Player-side status probes (Minecraft SLP, A2S, RakNet) used by the smoke test. |
 
 They are type-checked and tested with this package (`tsconfig.json`
 includes `../../scripts`).

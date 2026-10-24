@@ -1,4 +1,5 @@
 import { createHetznerReader } from "./lib/hetzner-api";
+import { HetznerBudget } from "./lib/hetzner-budget";
 import { HetznerAvailability } from "./lib/hetzner-availability";
 import { CapacityGauge } from "./services/capacity-gauge";
 import { type DomainResolver, DomainService } from "./services/domains";
@@ -19,6 +20,7 @@ export type FeatureServices = Pick<
 	AppDeps,
 	| "availability"
 	| "capacity"
+	| "hetzner"
 	| "domains"
 	| "fleet"
 	| "metrics"
@@ -70,10 +72,16 @@ export function createFeatureServices(
 		hub,
 	});
 	const sftp = new SftpService({ dnsZone: config.dnsZone, hub });
-	// v5 B3/B5: live stock and account usage from the customer project.
+	// v5 B3/B5/M3: live stock, account usage and the API budget of the
+	// customer project (alchemy driver, or tests injecting `hetznerFetch`).
+	const hetznerBudget = new HetznerBudget({
+		reserve: config.hetznerRateLimitReserve,
+	});
 	const hetzner =
-		config.provisionerDriver === "alchemy" && config.hcloudToken
+		config.hcloudToken &&
+		(config.provisionerDriver === "alchemy" || options.hetznerFetch)
 			? createHetznerReader({
+					budget: hetznerBudget,
 					fetch: options.hetznerFetch,
 					token: config.hcloudToken,
 				})
@@ -129,6 +137,7 @@ export function createFeatureServices(
 	});
 	return {
 		availability: new HetznerAvailability({ reader: hetzner }),
+		hetzner: hetzner ? { budget: hetznerBudget, reader: hetzner } : null,
 		capacity: new CapacityGauge({
 			config,
 			email: base.email,

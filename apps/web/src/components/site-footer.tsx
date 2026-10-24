@@ -1,14 +1,16 @@
-import { GAME_LIST } from "@alchemy/shared/games";
+import { GAME_LIST, MINECRAFT_DISCLAIMER } from "@alchemy/shared/games";
+import { LEGAL_DOCUMENT_LIST } from "@alchemy/shared/legal";
 import Link from "next/link";
 
-import { DOCS_URL, routes } from "@/lib/routes";
+import { routes } from "@/lib/routes";
+import { DOCS_URL } from "@/lib/site";
 
 import { Logo } from "./logo";
 
 export function SiteFooter() {
 	return (
 		<footer className="border-t">
-			<div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:grid-cols-2 sm:px-6 lg:grid-cols-4">
+			<div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:grid-cols-2 sm:px-6 lg:grid-cols-5">
 				<div className="space-y-3">
 					<Logo />
 					<p className="max-w-xs text-muted-foreground text-sm leading-relaxed">
@@ -46,15 +48,22 @@ export function SiteFooter() {
 					</li>
 				</FooterColumn>
 				<FooterColumn title="Resources">
+					{DOCS_URL ? (
+						<li>
+							<a
+								className="hover:text-foreground"
+								href={DOCS_URL}
+								rel="noopener"
+								target="_blank"
+							>
+								Documentation
+							</a>
+						</li>
+					) : null}
 					<li>
-						<a
-							className="hover:text-foreground"
-							href={DOCS_URL}
-							rel="noopener"
-							target="_blank"
-						>
-							Documentation
-						</a>
+						<Link className="hover:text-foreground" href={routes.support}>
+							Support
+						</Link>
 					</li>
 					<li>
 						<a
@@ -77,13 +86,28 @@ export function SiteFooter() {
 						</a>
 					</li>
 				</FooterColumn>
+				<FooterColumn title="Legal">
+					{LEGAL_DOCUMENT_LIST.map((doc) => (
+						<li key={doc.id}>
+							<Link
+								className="hover:text-foreground"
+								href={routes.legal(doc.id)}
+							>
+								{doc.title}
+							</Link>
+						</li>
+					))}
+				</FooterColumn>
 			</div>
 			<div className="border-t">
 				<div className="mx-auto flex max-w-6xl flex-col justify-between gap-2 px-4 py-6 text-muted-foreground text-xs sm:flex-row sm:px-6">
 					<span>© {new Date().getFullYear()} Alchemy Game Cloud</span>
-					<span>
-						Minecraft, Counter-Strike 2 and Team Fortress 2 are trademarks of
-						their respective owners. Not affiliated.
+					<span className="grid gap-1 sm:max-w-xl sm:text-right">
+						<span>
+							Minecraft, Counter-Strike 2 and Team Fortress 2 are trademarks of
+							their respective owners. Not affiliated.
+						</span>
+						<span>{MINECRAFT_DISCLAIMER}</span>
 					</span>
 				</div>
 			</div>

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { FetchLike } from "../packages/infra/src/hetzner-api";
 import {
 	COST_ASSUMPTIONS,
+	type CostAssumptions,
 	EUR_TO_USD_BUFFERED,
 	MIN_SELLABLE_MARGIN,
 } from "../packages/shared/src/economics";
@@ -85,8 +86,12 @@ describe("check-unit-economics", () => {
 		expect(result.violations).toEqual([]);
 		expect(result.assumptions.source).toBe("live");
 		expect(result.assumptions.asOf).toBe("2026-10-24");
-		expect(result.assumptions.serverTypes.cx23.monthlyCents).toBeCloseTo(
-			COST_ASSUMPTIONS.serverTypes.cx23.monthlyCents,
+		const cx23Monthly = (assumptions: CostAssumptions): number =>
+			Object.entries(assumptions.serverTypes).find(
+				([type]) => type === "cx23"
+			)?.[1].monthlyCents ?? Number.NaN;
+		expect(cx23Monthly(result.assumptions)).toBeCloseTo(
+			cx23Monthly(COST_ASSUMPTIONS),
 			3
 		);
 		expect(seen[0]).toContain("https://api.hetzner.cloud/v1/pricing");

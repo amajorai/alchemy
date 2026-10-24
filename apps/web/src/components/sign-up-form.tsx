@@ -1,13 +1,16 @@
 "use client";
 
 import { Button } from "@alchemy/ui/components/button";
-import { useForm } from "@tanstack/react-form";
+import { Checkbox } from "@alchemy/ui/components/checkbox";
+import { type AnyFieldApi, useForm } from "@tanstack/react-form";
 import type { Route } from "next";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
+import { signUpConsentFields } from "@/lib/account-data";
 import { authClient } from "@/lib/auth-client";
 import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
 import { READY_IN } from "@/lib/copy";
@@ -25,13 +28,84 @@ const submitSelector = (state: {
 	isSubmitting: state.isSubmitting,
 });
 
-const FIELD_ORDER = ["name", "email", "password"] as const;
+const FIELD_ORDER = ["name", "email", "password", "acceptTerms"] as const;
 
 const schema = z.object({
+	acceptTerms: z.boolean().refine((value) => value, {
+		message: "Accept the Terms of Service and Privacy Policy to continue",
+	}),
 	email: z.email("Invalid email address"),
 	name: z.string().min(2, "Name must be at least 2 characters"),
 	password: z.string().min(8, "Password must be at least 8 characters"),
 });
+
+const LEGAL_LINK =
+	"underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** Required consent checkbox (v5 B6); the version is sent with the sign-up. */
+function ConsentField({ field }: { field: AnyFieldApi }) {
+	const onCheckedChange = useCallback(
+		(checked: boolean) => field.handleChange(checked),
+		[field]
+	);
+	const errors = (
+		field.state.meta.errors as ({ message?: string } | undefined)[]
+	)
+		.map((error) => error?.message)
+		.filter((message): message is string => Boolean(message));
+	const errorId = `${field.name}-error`;
+	return (
+		<div className="grid gap-1.5">
+			<div className="flex items-start gap-2.5">
+				<Checkbox
+					aria-describedby={errors.length ? errorId : undefined}
+					aria-invalid={errors.length ? true : undefined}
+					aria-required
+					checked={field.state.value as boolean}
+					className="mt-0.5"
+					id={field.name}
+					name={field.name}
+					onCheckedChange={onCheckedChange}
+				/>
+				<label
+					className="text-muted-foreground text-xs leading-relaxed"
+					htmlFor={field.name}
+				>
+					I agree to the{" "}
+					<Link
+						className={LEGAL_LINK}
+						href={routes.legal("terms")}
+						rel="noopener" target="_blank"
+					>
+						Terms of Service
+					</Link>{" "}
+					and{" "}
+					<Link
+						className={LEGAL_LINK}
+						href={routes.legal("acceptable-use")}
+						rel="noopener" target="_blank"
+					>
+						Acceptable Use Policy
+					</Link>
+					, and I have read the{" "}
+					<Link
+						className={LEGAL_LINK}
+						href={routes.legal("privacy")}
+						rel="noopener" target="_blank"
+					>
+						Privacy Policy
+					</Link>
+					.
+				</label>
+			</div>
+			{errors.length ? (
+				<p className="text-destructive text-xs" id={errorId}>
+					{errors.join(". ")}
+				</p>
+			) : null}
+		</div>
+	);
+}
 
 export default function SignUpForm({
 	onSwitchToSignIn,
@@ -48,7 +122,7 @@ export default function SignUpForm({
 	const [verifyEmail, setVerifyEmail] = useState<string | null>(null);
 
 	const form = useForm({
-		defaultValues: { email: "", name: "", password: "" },
+		defaultValues: { acceptTerms: false, email: "", name: "", password: "" },
 		onSubmit: async ({ value }) => {
 			await authClient.signUp.email(
 				{
@@ -57,6 +131,8 @@ export default function SignUpForm({
 					email: value.email,
 					name: value.name,
 					password: value.password,
+					// v5 B6: the API stores the accepted legal version and time.
+					...signUpConsentFields(),
 				},
 				{
 					onError: (error) => {
@@ -157,6 +233,9 @@ export default function SignUpForm({
 							type="password"
 						/>
 					)}
+				</form.Field>
+				<form.Field name="acceptTerms">
+					{(field) => <ConsentField field={field} />}
 				</form.Field>
 				<FormError message={formError} />
 				<form.Subscribe selector={submitSelector}>

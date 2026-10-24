@@ -83,6 +83,19 @@ export interface AppConfig {
 	provisionerDriver: ProvisionerDriverName;
 	/** v4 F4: provision jobs running at once across all API instances. */
 	provisionerGlobalConcurrency: number;
+	/**
+	 * v5 M3: Hetzner API budget. `maxConcurrentJobs` per instance
+	 * (PROVISIONER_MAX_CONCURRENT_JOBS); below `rateLimitReserve` remaining
+	 * requests (HETZNER_RATE_LIMIT_RESERVE) only wakes are started.
+	 */
+	provisionerMaxConcurrentJobs: number;
+	/** v5 M3: see `provisionerMaxConcurrentJobs`. */
+	hetznerRateLimitReserve: number;
+	/**
+	 * v5 B4: shared game Firewall ids (GS_GAME_FIREWALL_IDS, raw); null =
+	 * looked up by label.
+	 */
+	gameFirewallIds: string | null;
 	/** http(s) base URL agents dial. */
 	publicApiUrl: string;
 	/** Public base URL of the web app (invite links). */
@@ -158,6 +171,11 @@ function splitList(value: string | undefined | null): string[] {
 		.filter(Boolean);
 }
 
+/** v5 M3: provision jobs one API instance runs at once (default). */
+export const DEFAULT_MAX_CONCURRENT_JOBS = 4;
+/** v5 M3: Hetzner requests kept for wakes (of 3600 per hour). */
+export const DEFAULT_HETZNER_RATE_LIMIT_RESERVE = 300;
+
 /** `HETZNER_LIMIT_*` as numbers (unset / invalid = unknown). */
 export function parseHetznerLimits(
 	env: Record<string, unknown>
@@ -232,9 +250,12 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		databaseUrl: env.DATABASE_URL,
 		dnsZone: blank(env.GS_DNS_ZONE),
 		e2e: parseE2eConfig(env),
+		gameFirewallIds: blank(env.GS_GAME_FIREWALL_IDS),
 		emailFrom: blank(env.EMAIL_FROM),
 		googleApiKey: blank(env.GOOGLE_GENERATIVE_AI_API_KEY),
 		hcloudToken: blank(env.HCLOUD_TOKEN),
+		hetznerRateLimitReserve:
+			env.HETZNER_RATE_LIMIT_RESERVE ?? DEFAULT_HETZNER_RATE_LIMIT_RESERVE,
 		hetznerLimits: parseHetznerLimits(env as unknown as Record<string, unknown>),
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
@@ -257,6 +278,8 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		provisionerGlobalConcurrency:
 			env.PROVISIONER_GLOBAL_CONCURRENCY ??
 			DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
+		provisionerMaxConcurrentJobs:
+			env.PROVISIONER_MAX_CONCURRENT_JOBS ?? DEFAULT_MAX_CONCURRENT_JOBS,
 		publicApiUrl: (blank(env.PUBLIC_API_URL) ?? env.BETTER_AUTH_URL).replace(
 			TRAILING_SLASHES,
 			""

@@ -72,9 +72,37 @@ export const formatGameFirewallIdsEnv = (ids: GameFirewallIds): string =>
 		.join(",");
 
 interface ApiFirewall {
+	applied_to?: Array<{ server?: { id?: number } | null; type?: string }>;
 	id: number;
 	labels?: Record<string, string>;
 }
+
+/** Every shared game Firewall in the token's project (label lookup), by game. */
+const listGameFirewalls = async (
+	options: HetznerClientOptions
+): Promise<Map<GameId, ApiFirewall[]>> => {
+	const firewalls = await hetznerList<ApiFirewall>(
+		"/firewalls",
+		"firewalls",
+		options,
+		{
+			label_selector: labelSelector({
+				[`${LABEL_PREFIX}/role`]: GAME_FIREWALL_ROLE,
+			}),
+		}
+	);
+	const byGame = new Map<GameId, ApiFirewall[]>();
+	for (const firewall of firewalls) {
+		const game = GameIdSchema.safeParse(
+			firewall.labels?.[`${LABEL_PREFIX}/game`]
+		);
+		if (!game.success || typeof firewall.id !== "number") {
+			continue;
+		}
+		byGame.set(game.data, [...(byGame.get(game.data) ?? []), firewall]);
+	}
+	return byGame;
+};
 
 /**
  * Ids of the shared game Firewalls in the token's project, by game (label
@@ -86,32 +114,38 @@ interface ApiFirewall {
 export async function fetchGameFirewallIds(
 	options: HetznerClientOptions
 ): Promise<GameFirewallIds> {
-	const firewalls = await hetznerList<ApiFirewall>(
-		"/firewalls",
-		"firewalls",
-		options,
-		{
-			label_selector: labelSelector({
-				[`${LABEL_PREFIX}/role`]: GAME_FIREWALL_ROLE,
-			}),
-		}
-	);
-	const ids: Partial<Record<GameId, number>> = {};
-	for (const firewall of firewalls) {
-		const game = GameIdSchema.safeParse(
-			firewall.labels?.[`${LABEL_PREFIX}/game`]
-		);
-		if (!game.success || typeof firewall.id !== "number") {
-			continue;
-		}
-		const current = ids[game.data];
-		if (current === undefined || firewall.id < current) {
-			ids[game.data] = firewall.id;
-		}
-	}
 	const result: GameFirewallIds = {};
-	for (const [game, id] of Object.entries(ids)) {
-		result[game as GameId] = String(id);
+	for (const [game, firewalls] of await listGameFirewalls(options)) {
+		const lowest = Math.min(...firewalls.map((firewall) => firewall.id));
+		result[game] = String(lowest);
+	}
+	return result;
+}
+
+/** Server ids a Firewall is applied to directly (`type=server`). */
+export const appliedServerIds = (firewall: {
+	readonly applied_to?: ApiFirewall["applied_to"];
+}): number[] =>
+	(firewall.applied_to ?? [])
+		.filter((item) => item.type === "server")
+		.map((item) => item.server?.id)
+		.filter((id): id is number => typeof id === "number");
+
+/**
+ * Servers each game's shared Firewall is applied to right now, by game
+ * (sorted, unique). Game server stages attach the Firewall from their side
+ * (`Server.firewalls`), so CustomerBase passes these as the Firewall's
+ * `applyTo`: alchemy's Firewall reconcile detaches every server that is not
+ * in `applyTo`, which would strip the Firewall from all customer servers on
+ * every CustomerBase deploy.
+ */
+export async function fetchGameFirewallAttachments(
+	options: HetznerClientOptions
+): Promise<Partial<Record<GameId, number[]>>> {
+	const result: Partial<Record<GameId, number[]>> = {};
+	for (const [game, firewalls] of await listGameFirewalls(options)) {
+		const ids = new Set(firewalls.flatMap(appliedServerIds));
+		result[game] = [...ids].sort((a, b) => a - b);
 	}
 	return result;
 }

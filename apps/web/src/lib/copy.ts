@@ -1,12 +1,38 @@
-import { GAME_LIST } from "@alchemy/shared/games";
+import { GAME_LIST, type GameDefinition } from "@alchemy/shared/games";
 
 /**
  * Shared customer copy (v4 U9): one setup-time phrase, game lists built
  * from the catalog, and no provider jargon.
  */
 
-/** How long a deploy or wake takes, as shown everywhere in the product. */
-export const READY_IN = "about a minute";
+/**
+ * How long a wake takes, as shown everywhere in the product (v5 H10: no
+ * "under a minute" promise; a wake re-creates the VM and starts the game).
+ */
+export const READY_IN = "a few minutes";
+
+/** Longest first boot of any game, for game-agnostic copy. */
+export const MAX_FIRST_BOOT_MINUTES = Math.max(
+	...GAME_LIST.map((game) => game.firstBootMinutes ?? 0)
+);
+
+/**
+ * First-boot time of a game (v5 H10): create → joinable, image pull and
+ * game download included ("up to 6 minutes"). Falls back to {@link READY_IN}.
+ */
+export function firstBootText(
+	game: Pick<GameDefinition, "firstBootMinutes"> | undefined
+): string {
+	const minutes = game?.firstBootMinutes;
+	if (!minutes) {
+		return READY_IN;
+	}
+	return `up to ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
+/** Usage billing rounding (v5 H3): Hetzner bills each VM per started hour. */
+export const BILLED_PER_STARTED_HOUR =
+	"Billed per started hour: each wake counts at least one full running hour.";
 
 /** "Minecraft: Java Edition, Minecraft: Bedrock Edition, Counter-Strike 2 and Team Fortress 2". */
 export function gameNamesSentence(

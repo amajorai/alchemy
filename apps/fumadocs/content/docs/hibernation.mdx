@@ -1,13 +1,13 @@
 ---
 title: Serverless hibernation
-description: How scale-to-zero works, why your address never changes, auto-hibernate, wake-on-connect and what it means for your bill.
+description: How scale-to-zero works, what happens to your address, auto-hibernate, wake-on-connect and what it means for your bill.
 icon: Moon
 ---
 
 Game servers are usually idle. A friends' Minecraft world might be busy two evenings
 a week and empty the rest of the time. Alchemy Game Cloud lets the server **scale to
-zero** in between: the VM disappears, your data and address stay, and the server
-comes back when someone needs it.
+zero** in between: the VM disappears, your data stays, and the server comes back
+when someone needs it.
 
 ## What happens when a server hibernates
 
@@ -18,13 +18,13 @@ comes back when someone needs it.
 </Step>
 <Step>
 **Infrastructure scales down.** The provisioner redeploys the server's Alchemy stack
-with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit, moves the
-Floating IP to the location's **waker** (or unassigns it when wake-on-connect is
-off) and **deletes the VM**.
+with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit and **deletes the
+VM**. With the [Static IP add-on](/docs/static-ip), the Floating IP moves to the
+**waker** (or is unassigned when wake-on-connect is off).
 </Step>
 <Step>
-**State is kept.** The Hetzner **Volume** (your data and backups), the **Floating
-IP**, the **Firewall** and the **DNS record** all stay. The status becomes
+**State is kept.** The Hetzner **Volume** (your data and backups), the **DNS
+record** and, with the add-on, the **Floating IP** all stay. The status becomes
 **Hibernated**.
 </Step>
 </Steps>
@@ -34,9 +34,10 @@ IP**, the **Firewall** and the **DNS record** all stay. The status becomes
 | VM (Hetzner Server) | ✅ | — deleted |
 | Agent (systemd Service) | ✅ | — deleted |
 | Volume (data + backups) | ✅ attached | ✅ detached, kept |
-| Floating IPv4 (connect address) | ✅ assigned to the VM | ✅ kept; routed to the waker with auto-wake, otherwise unassigned |
-| DNS record `<slug>.<zone>` | ✅ | ✅ unchanged |
-| Firewall | ✅ | ✅ |
+| VM's own IPv4 (connect address without the add-on) | ✅ | — released; the next VM gets a new one |
+| Floating IPv4 (Static IP add-on only) | ✅ assigned to the VM | ✅ kept; routed to the waker with auto-wake, otherwise unassigned |
+| DNS record `<slug>.<zone>` | ✅ | ✅ kept, and updated on wake when the IP changed |
+| Firewall (shared per game) | ✅ | ✅ |
 
 ## Waking up
 
@@ -45,13 +46,20 @@ Click **Wake** in the panel, the mobile app or the browser extension, or call
 `GS_RUNNING=true`:
 
 1. A new VM of your plan's type is created with the Volume attached.
-2. cloud-init installs Docker and assigns the Floating IP to the new VM.
+2. cloud-init prepares the VM and, with the add-on, assigns the Floating IP to it.
+   Without the add-on, the DNS record is pointed at the new VM's IPv4.
 3. Alchemy installs the agent unit, which mounts the Volume at `/mnt/gamevol`, dials
    the control plane and starts the game.
 
-Waking typically takes **about a minute**, plus the game's own start time. The game
-image is pre-pulled during boot. The game files are already on the Volume, so
-nothing is downloaded again except updates.
+Waking typically takes **one to a few minutes**, plus the game's own start time.
+The game files are already on the Volume, so nothing is downloaded again except
+updates.
+
+If Hetzner has no capacity for your server type at that moment, the wake is
+retried after 5, 15 and 60 minutes, and you get a `server.wake_failed_capacity`
+notification. No running time is billed while it waits. As a last resort the
+server may wake on a comparable server type with the same memory in the same
+location. It never moves to another location, because the Volume lives there.
 
 ## Wake-on-connect
 
@@ -59,8 +67,14 @@ With **Settings → Auto-hibernate → Auto-wake on connect** turned on, a hiber
 server wakes up by itself when a player tries to join. It's what makes
 hibernation feel serverless: players never need the panel.
 
+<Callout type="info" title="Needs the Static IP add-on">
+  Wake-on-connect works by moving the server's Floating IP to a waker, so it is
+  only available with the [Static IP + wake-on-connect add-on](/docs/static-ip).
+  Without it the switch is disabled. Free trial servers never auto-wake.
+</Callout>
+
 While the server sleeps, its Floating IP is routed to a small shared **waker** VM in
-the same location. The waker answers on every game port as if it were your server:
+the same Hetzner network zone (one EU waker serves fsn1, nbg1 and hel1). The waker answers on every game port as if it were your server:
 
 | Game | What players see while it sleeps | What wakes the server |
 | --- | --- | --- |
@@ -92,12 +106,12 @@ same step, so the address never changes. The Activity log records "Woken by
 </Step>
 </Steps>
 
-Waking takes about a minute plus the game's start time, so players usually join on
-their second try.
+Waking takes a minute or more plus the game's start time, so players usually join
+on their second or third try.
 
 <Callout type="info" title="When auto-wake isn't available">
-  The switch only appears when the operator runs a waker in your server's location
-  (see [Wakers](/docs/self-hosting/wakers)). Turning it on or off while the server
+  The switch only appears when the server has the Static IP add-on and the operator
+  runs a waker for your server's region (see [Wakers](/docs/self-hosting/wakers)). Turning it on or off while the server
   is hibernated re-applies the hibernated infrastructure, which moves the IP to or
   from the waker within a few seconds. A server that is suspended or has auto-wake
   off still shows as sleeping but is never woken; Minecraft Java players are told
@@ -109,20 +123,22 @@ Scheduled tasks can also wake and hibernate a server at fixed times; see
 and **Wake now** enabled, visitors can wake it from the page too, under the same
 checks.
 
-## A stable address
+## Your connect address
 
-Your **connect address doesn't change** across hibernation:
+What players connect to depends on the [Static IP add-on](/docs/static-ip):
 
-- The **Floating IP** is a Hetzner IPv4 that moves to each new VM, so the IP address
-  players bookmarked keeps working.
-- If the platform has a DNS zone configured, you also get a hostname like
-  `mc-abc123.play.example.com`. The DNS record points at the Floating IP, so it never
-  has to change and there's no waiting for DNS caches to expire.
+| | With the add-on | Without it |
+| --- | --- | --- |
+| IP address | A Floating IP that never changes | The VM's own IPv4, which **may change on every wake** |
+| Hostname `<slug>.<zone>` | Points at the Floating IP, never changes | Follows the new IP after each wake |
+| Wake-on-connect | Available | Not available |
 
-<Callout type="info">
-  The VM's own IPv4 and IPv6 do change on every wake. Always share the connect
-  address shown in the panel.
-</Callout>
+- If the platform has a DNS zone configured, always share the **hostname**, such as
+  `mc-abc123.play.example.com`. It keeps working either way.
+- Without the add-on, a player who saved the raw IP address has to update it after
+  a wake. The panel says so next to the connect address.
+- Some game clients cache DNS answers. If a hostname join fails right after a wake,
+  restart the game client.
 
 ## Auto-hibernate
 
@@ -153,11 +169,14 @@ Once the subscription is active again, the lock is lifted and the server goes ba
 | Billing mode | While running | While hibernated |
 | --- | --- | --- |
 | Subscription | Flat monthly price | Same flat price: hibernation saves the platform money, not yours |
-| Usage | Plan's **running** hourly rate | Plan's **hibernated** hourly rate (Volume + IP only) |
+| Usage | Plan's **running** hourly rate, per started hour | Plan's **hibernated** hourly rate (Volume only) |
 
-On usage billing, a Spark server played 40 hours a month costs about
-`40 × $0.012 + 690 × $0.002 ≈ $1.86`, compared with $7.99 for a flat month. See
-[Billing](/docs/billing).
+The Static IP add-on is billed on top in both states.
+
+On usage billing, a Spark server without the add-on played 40 hours a month (in
+whole-hour sessions) costs about `40 × $0.019 + 690 × $0.003 ≈ $2.83`, which the
+monthly minimum raises to $3.00, compared with $9.99 for a flat month. See
+[Plans and billing](/docs/billing).
 
 <Callout type="warn" title="Things that need a running VM">
   The console, file manager, backups and stats all run on the agent inside the VM.

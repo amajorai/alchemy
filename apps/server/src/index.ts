@@ -17,6 +17,7 @@ import type { ProvisionDriver } from "./provisioner/drivers/types";
 import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
 import { createServices } from "./services";
+import { GameFirewallResolver } from "./services/game-firewalls";
 import { releaseDeletedServerNames } from "./services/server-delete";
 import { resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
@@ -47,6 +48,10 @@ const app = createApp(deps);
 const WEBSOCKET_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60_000;
 
+const gameFirewalls = GameFirewallResolver.forToken(
+	config.gameFirewallIds,
+	config.provisionerDriver === "alchemy" ? config.hcloudToken : null
+);
 const driver: ProvisionDriver =
 	config.provisionerDriver === "alchemy"
 		? new AlchemyDriver({
@@ -54,6 +59,7 @@ const driver: ProvisionDriver =
 				dnsZone: config.dnsZone,
 				hcloudToken: config.hcloudToken ?? "",
 				repoRoot: config.repoRoot,
+				resolveGameFirewallId: (gameId) => gameFirewalls.idFor(gameId),
 				resolveWakerServerId: (location) =>
 					resolveWakerServerId(config, location),
 				sshKeys: config.sshKeys,

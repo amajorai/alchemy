@@ -22,7 +22,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
-import { DOCS_URL, routes } from "@/lib/routes";
+import { routes } from "@/lib/routes";
+import { DOCS_URL } from "@/lib/site";
 
 import { GameIcon } from "./game-icon";
 import { Logo } from "./logo";
@@ -106,15 +107,17 @@ export default function Header() {
 						>
 							Pricing
 						</Link>
-						<a
-							className={cn(NAV_LINK, "flex items-center gap-1")}
-							href={DOCS_URL}
-							rel="noopener"
-							target="_blank"
-						>
-							Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
-							<span className="sr-only"> (opens in a new tab)</span>
-						</a>
+						{DOCS_URL ? (
+							<a
+								className={cn(NAV_LINK, "flex items-center gap-1")}
+								href={DOCS_URL}
+								rel="noopener"
+								target="_blank"
+							>
+								Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
+								<span className="sr-only"> (opens in a new tab)</span>
+							</a>
+						) : null}
 						<Link
 							aria-current={current(dashboardActive)}
 							className={cn(NAV_LINK, dashboardActive && "text-foreground")}
@@ -196,15 +199,17 @@ function MobileNav() {
 					>
 						Pricing
 					</Link>
-					<a
-						className={cn(MOBILE_LINK, "flex items-center gap-1")}
-						href={DOCS_URL}
-						rel="noopener"
-						target="_blank"
-					>
-						Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
-						<span className="sr-only"> (opens in a new tab)</span>
-					</a>
+					{DOCS_URL ? (
+						<a
+							className={cn(MOBILE_LINK, "flex items-center gap-1")}
+							href={DOCS_URL}
+							rel="noopener"
+							target="_blank"
+						>
+							Docs <ExternalLink aria-hidden className="size-3 opacity-60" />
+							<span className="sr-only"> (opens in a new tab)</span>
+						</a>
+					) : null}
 					<Link
 						aria-current={current(
 							isActive("/dashboard") || isActive("/servers")

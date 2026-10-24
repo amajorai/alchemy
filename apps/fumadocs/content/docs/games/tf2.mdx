@@ -4,40 +4,26 @@ description: Dedicated Source server (SRCDS) with RCON and full file access, rea
 icon: Crosshair
 ---
 
-| | |
-| --- | --- |
-| Image | `cm2network/tf2:latest`, [pinned by digest](/docs/self-hosting/operations#image-digests) |
-| Recommended plan | **Ember** |
-| Data path in container | `/home/steam/tf-dedicated` |
-| Minimum RAM | 2 GB (any plan) |
-| Install size | about 12 GB |
-| Stop command | `quit` |
-| Player count | Steam A2S query (used by auto-hibernate) |
+<GameFacts game="tf2" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
 
 ## Ports
 
-| Name | Port | Protocol | Public |
-| --- | --- | --- | --- |
-| game | 27015 | UDP | yes |
-| rcon | 27015 | TCP | yes |
-| sourcetv | 27020 | UDP | yes |
+<GamePorts game="tf2" />
 
 Players join from the developer console with `connect <address>`, or add the
 address to their favourites in the server browser.
 
 ## Startup variables
 
-| Variable | Label | Default | Notes |
-| --- | --- | --- | --- |
-| `SRCDS_HOSTNAME` | Server name | `Alchemy TF2` | |
-| `SRCDS_STARTMAP` | Start map | `ctf_2fort` | |
-| `SRCDS_MAXPLAYERS` | Max players | `24` | |
-| `SRCDS_REGION` | Region | `3` | Steam master server region code (`255` = world) |
-| `SRCDS_RCONPW` | RCON password | _generated_ | Secret. A random password is generated when the server is created, because the RCON port is public. `changeme` and empty values are refused. See [RCON passwords](/docs/security#rcon-passwords) |
-| `SRCDS_PW` | Join password | _(empty)_ | Secret. Leave empty for a public server. Always passed to the image, so its default password never applies |
-| `SRCDS_TOKEN` | Steam GSLT | _(empty)_ | Secret. See below |
+<GameVariables game="tf2" />
 
-The platform always sets `SRCDS_PORT=27015` and `SRCDS_TV_PORT=27020`.
+`SRCDS_REGION` is the Steam master server region code (`255` = world). The RCON
+password is generated because the RCON port is public; `changeme` and empty values
+are refused (see [RCON passwords](/docs/security#rcon-passwords)). The join
+password is always passed to the image, so its built-in default never applies. The
+platform always sets `SRCDS_PORT=27015` and `SRCDS_TV_PORT=27020`.
 
 ## Config files
 
@@ -49,8 +35,9 @@ The platform always sets `SRCDS_PORT=27015` and `SRCDS_TV_PORT=27020`.
 
 ## Steam Game Server Login Token (GSLT)
 
-Without a GSLT, the server still works for direct `connect`. To be listed in the
-public server browser, it needs a token:
+Unlike CS2, a TF2 server without a GSLT still accepts internet players who join
+with `connect <address>`. To be listed in the public server browser, it needs a
+token:
 
 <Steps>
 <Step>
@@ -81,3 +68,7 @@ Paste it into the `SRCDS_TOKEN` startup variable and restart.
 - **Updates:** Valve updates are installed when the container starts, so a
   **Restart** picks them up.
 - **SourceTV:** `tv_enable 1` in `server.cfg` lets spectators connect on port 27020.
+- **Favourites and hibernation:** without the [Static IP add-on](/docs/static-ip)
+  the IP may change on every wake, so favourite the hostname, not the raw IP.
+
+Something wrong? See [Troubleshooting TF2](/docs/troubleshooting/tf2).

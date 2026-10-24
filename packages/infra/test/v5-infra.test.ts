@@ -20,7 +20,9 @@ import {
 } from "../src/customer-base";
 import { DOCS_PORT } from "../src/docs-site";
 import {
+	appliedServerIds,
 	LABEL_PREFIX as FIREWALL_LABEL_PREFIX,
+	fetchGameFirewallAttachments,
 	fetchGameFirewallIds,
 	formatGameFirewallIdsEnv,
 	GAME_FIREWALL_ROLE,
@@ -204,6 +206,76 @@ describe("B4: shared game firewalls (CustomerBase)", () => {
 		expect(parseGameFirewallIdsEnv("cs2=21, tf2=12")).toEqual(ids);
 		expect(() => parseGameFirewallIdsEnv("mars=1")).toThrow("unknown game");
 		expect(() => parseGameFirewallIdsEnv("cs2=abc")).toThrow("firewall id");
+	});
+
+	test("CustomerBase keeps every server the shared Firewall is applied to", async () => {
+		const seen: string[] = [];
+		const attachments = await fetchGameFirewallAttachments({
+			fetch: fakeFetch(
+				{
+					"/v1/firewalls": {
+						firewalls: [
+							{
+								applied_to: [
+									{ server: { id: 7 }, type: "server" },
+									{
+										label_selector: { selector: "x=y" },
+										type: "label_selector",
+									},
+									{ server: { id: 3 }, type: "server" },
+								],
+								id: 30,
+								labels: { "alchemy-game-cloud/game": "cs2" },
+							},
+							{
+								applied_to: [{ server: { id: 7 }, type: "server" }],
+								id: 31,
+								labels: { "alchemy-game-cloud/game": "cs2" },
+							},
+							{ id: 12, labels: { "alchemy-game-cloud/game": "tf2" } },
+						],
+						meta: { pagination: { next_page: null } },
+					},
+				},
+				seen
+			),
+			token: "customer",
+		});
+		expect(attachments).toEqual({ cs2: [3, 7], tf2: [] });
+		expect(decodeURIComponent(seen[0] ?? "")).toContain(
+			"label_selector=alchemy-game-cloud/role=game-firewall"
+		);
+		expect(appliedServerIds({})).toEqual([]);
+
+		const plan = customerBasePlan(GAME_LIST, ["10.0.0.1/32"], attachments);
+		const byGame = Object.fromEntries(
+			plan.map((entry) => [entry.gameId, entry.applyTo])
+		);
+		expect(byGame.cs2).toEqual([{ serverId: 3 }, { serverId: 7 }]);
+		expect(byGame.tf2).toEqual([]);
+		expect(byGame["minecraft-java"]).toEqual([]);
+	});
+
+	test("the shared Firewalls are retained on delete and need the customer token", () => {
+		const code = source("customer-base.ts");
+		expect(code).toContain("applyTo: plan.applyTo,");
+		expect(code).toContain(
+			".pipe(RemovalPolicy.retain(!inputs.deleteFirewalls))"
+		);
+		expect(code).toContain("yield* lookupAttachments(inputs.token)");
+		expect(readCustomerBaseInputs({}).deleteFirewalls).toBe(false);
+		expect(readCustomerBaseInputs({}).token).toBeUndefined();
+		const inputs = readCustomerBaseInputs({
+			CUSTOMER_BASE_DELETE_FIREWALLS: "true",
+			HCLOUD_TOKEN: " customer ",
+		});
+		expect(inputs.deleteFirewalls).toBe(true);
+		expect(inputs.token).toBe("customer");
+		// A game server stage only references the shared Firewall by id, so
+		// destroying a customer stage can never delete it.
+		expect(source("game-server.ts")).toContain(
+			"stagePlan.sharedFirewall ? [stagePlan.sharedFirewall] : []"
+		);
 	});
 
 	test("with GS_FIREWALL_ID the VM uses the shared Firewall and declares none of its own", () => {

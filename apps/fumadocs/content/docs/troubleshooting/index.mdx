@@ -1,0 +1,135 @@
+---
+title: Troubleshooting
+description: Symptom-first fixes for servers that players can't join, crash loops, stuck installs, payment and plan errors, and error codes in the panel.
+icon: Stethoscope
+---
+
+Find your symptom below. Game-specific guides go deeper:
+[Minecraft Java](/docs/troubleshooting/minecraft-java),
+[Minecraft Bedrock](/docs/troubleshooting/minecraft-bedrock),
+[TF2](/docs/troubleshooting/tf2) and [CS2](/docs/troubleshooting/cs2).
+
+Still stuck? See [Getting help](/docs/support).
+
+## Players can't connect
+
+Work through these in order. Each step rules out one layer.
+
+<Steps>
+<Step>
+**Is the server online and the game running?** The panel header must show
+**Online** and the power chip **Running**. _Starting_ means the game is still
+loading: watch the console for the "started" line. _Hibernated_ means the VM is
+off; press **Wake** (or join, with [wake-on-connect](/docs/static-ip)).
+</Step>
+<Step>
+**Is it the current address?** Copy the connect address from the panel again.
+Without the [Static IP add-on](/docs/static-ip) the IP address **changes on every
+wake**; a saved raw IP or a Steam favourite then points at nothing (or someone
+else). Use the `<name>.<zone>` hostname, which always follows the server.
+</Step>
+<Step>
+**Right port and protocol?** Each game listens on fixed ports (below). Bedrock is
+**UDP 19132**, not 25565. Source games need UDP 27015 for players.
+</Step>
+<Step>
+**Game-level checks.** CS2 without a GSLT is LAN-only (see [GSLT](#cs2-cant-be-joined-gslt)).
+A join password, an allowlist or `online-mode` mismatch (Minecraft) reject players
+even though the network works.
+</Step>
+<Step>
+**Just woke up?** A woken server needs a minute or more before the game accepts
+players. Some game clients also cache the old DNS answer for a while; restart the
+game client.
+</Step>
+<Step>
+**Still nothing?** Look for network errors in the console. Run `status` (Source
+games) or `list` (Minecraft) to check the server sees itself as up, then contact
+support with the diagnostics block from **Get help**.
+</Step>
+</Steps>
+
+### Ports per game
+
+| Game | Players connect on | Other public ports |
+| --- | --- | --- |
+| Minecraft Java | TCP 25565 | none (RCON 25575 is bound to the VM only) |
+| Minecraft Bedrock | UDP 19132 | none |
+| Team Fortress 2 | UDP 27015 | TCP 27015 (RCON), UDP 27020 (SourceTV) |
+| Counter-Strike 2 | UDP 27015 | TCP 27015 (RCON), UDP 27020 (SourceTV) |
+
+Only these ports and any [extra ports](/docs/panel/extra-ports) you added are open on
+the Firewall. A plugin that listens on another port (a web map, voice chat, a
+query port) needs an extra port, and you must configure the plugin to use it.
+
+## The server keeps crashing (crash loop)
+
+When the game process exits unexpectedly, the agent restarts it after 5 seconds. After
+**3 crashes within 10 minutes** it stops trying, the power state stays
+**Crashed**, and you get a `server.crash_loop` notification. Then:
+
+1. Open the **Console**. The last lines before the exit almost always name the
+   cause. The scrollback survives the crash.
+2. Common causes:
+   - **Out of memory:** `OutOfMemoryError`, `Killed`, or exit code 137. Remove heavy
+     mods, lower view distance, or move to a bigger plan.
+   - **A broken mod, plugin or config:** undo the last change. Rename the newest
+     file in `plugins/`, `mods/` or `addons/` to `*.disabled` and start again.
+   - **Disk full:** the panel shows a disk banner at 85%, 95% and 98% (uploads and backups stop at 98%). Delete old
+     backups or logs.
+   - **Wrong version:** a world or mod made for a newer game version.
+3. Fix the cause in the file manager (it works while the game is stopped), then
+   press **Start**.
+
+A Minecraft server that stops with **"Minecraft EULA not accepted"** isn't
+crashing: accept the [EULA](/docs/legal/minecraft-eula) in the panel and start it.
+
+## Stuck on Installing or Provisioning
+
+- **Installing** is the game download. First boots take up to about 6 minutes for
+  Minecraft, 12 for TF2 and 30 for CS2 (60 GB). The panel shows progress.
+- **Provisioning** or **Waking** for more than 15 minutes usually means Hetzner is
+  short on capacity or an infrastructure step failed. Open the job log (the server's
+  **Activity** page). A capacity wait says so and is retried automatically; you
+  aren't billed for running time meanwhile.
+- **Error** with a job log: press **Redeploy** (or **Wake** for a hibernated
+  server). Retrying is safe; existing resources are reused, never duplicated.
+
+## Address changed after a wake
+
+Expected without the [Static IP add-on](/docs/static-ip): every wake creates a VM
+with a new IP. The hostname follows it. Share the hostname, or add the add-on to keep
+one IP.
+
+## CS2 can't be joined (GSLT)
+
+CS2 servers **without a Steam Game Server Login Token are LAN-only**: nobody can join
+over the internet. The panel warns while `SRCDS_TOKEN` is empty. Create a token for
+app id **730** and paste it into the startup variable. See
+[CS2 troubleshooting](/docs/troubleshooting/cs2#gslt-problems).
+
+## Error codes in the panel and API
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `eula_required` | A Minecraft server's EULA hasn't been accepted | Accept it in the panel's prompt, then retry |
+| `capacity_unavailable` | Hetzner is out of that server type there, the location isn't open yet, or the platform is at its limits | Pick another EU location or plan, or join the waitlist |
+| `plan_not_sellable` / `not_sellable` | The plan is retired | Pick a plan from the current lineup |
+| `static_ip_required` | Auto-wake needs the Static IP add-on | Turn on the add-on first |
+| `static_ip_unavailable` | Free trial servers can't have a static IP | Upgrade the server |
+| `consent_required` | The terms changed and you haven't accepted the new version | Accept them in the web app |
+| `deletion_pending` | Your account is scheduled for deletion | Cancel the deletion in Account to use it again |
+| `agent_outdated` | The server's agent is too old for this feature | **Redeploy** from Settings, or it updates on the next wake |
+| `agent_offline` | The VM is off or unreachable | Wake the server; if it is online, wait a minute or redeploy |
+| `trial_exhausted` | The free trial's hours are used up | Upgrade under Settings → Plan |
+| `game_must_be_stopped` | The action needs the game stopped | Stop the game first |
+
+## Payments
+
+- **Stuck on Awaiting payment:** you closed the checkout. Press **Complete payment**
+  on the server.
+- **Suspended:** the subscription lapsed (failed payment or canceled). Fix it in
+  **Account → Manage billing**; the server unlocks once Polar reports it active.
+- **Plan change refused:** read the reason in the picker: retired plan, the game
+  doesn't fit, or the Volume would shrink. See
+  [Changing plans](/docs/billing#changing-plans).

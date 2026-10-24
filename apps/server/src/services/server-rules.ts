@@ -11,7 +11,7 @@ import {
 	type Plan,
 } from "@alchemy/shared/plans";
 
-import { ApiHttpError } from "../lib/errors";
+import { ApiHttpError, conflict } from "../lib/errors";
 import type { HetznerAvailability } from "../lib/hetzner-availability";
 import type { CapacityGauge } from "./capacity-gauge";
 
@@ -132,4 +132,37 @@ export function assertEulaAccepted(
 /** Whether the server already left the free trial (paid plan). */
 export function isTrialServer(server: Pick<GameServerDoc, "trial">): boolean {
 	return server.trial?.active === true;
+}
+
+/** 409 `static_ip_required`: auto-wake needs the Static IP add-on (B2). */
+export const staticIpRequired = () =>
+	conflict(
+		"Wake-on-connect needs the Static IP add-on: turn it on first",
+		"static_ip_required"
+	);
+
+/** 409 `static_ip_unavailable`: trial servers (or the platform) have none (B2). */
+export const staticIpUnavailable = (reason: "platform" | "trial") =>
+	conflict(
+		reason === "trial"
+			? "Free trial servers have no static IP or wake-on-connect; upgrade the server first"
+			: "Static IPs are not offered on this platform",
+		"static_ip_unavailable"
+	);
+
+/**
+ * v5 B2: whether the Static IP add-on (and auto-wake) may be turned on for
+ * a server: never on trials, never when the platform runs without Floating
+ * IPs (`GS_STABLE_IP=false`).
+ */
+export function assertStaticIpAllowed(
+	server: { trial?: { active?: boolean } | null },
+	config: { stableIp: boolean }
+): void {
+	if (server.trial?.active) {
+		throw staticIpUnavailable("trial");
+	}
+	if (!config.stableIp) {
+		throw staticIpUnavailable("platform");
+	}
 }

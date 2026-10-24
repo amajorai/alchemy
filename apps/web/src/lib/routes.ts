@@ -1,3 +1,4 @@
+import type { LegalDocumentId } from "@alchemy/shared/legal";
 import type { Route } from "next";
 
 /**
@@ -7,6 +8,8 @@ import type { Route } from "next";
 export const routes = {
 	/** Personal API keys (v4 F3). */
 	accountApiKeys: "/account/api-keys" as Route,
+	/** Data export and account deletion (v5 H7). */
+	accountData: "/account/data" as Route,
 	/** SFTP password (v4 F9). */
 	accountSftp: "/account/sftp" as Route,
 	/** Operator fleet view (v4 F4), only for `AccountDto.isAdmin`. */
@@ -27,6 +30,8 @@ export const routes = {
 	home: "/" as Route,
 	/** Invitation accept page (F5); the token is the last path segment. */
 	invite: (token: string) => `/invite/${encodeURIComponent(token)}` as Route,
+	/** Legal documents (v5 B6), `/legal/terms` etc. */
+	legal: (doc: LegalDocumentId) => `/legal/${doc}` as Route,
 	login: (next?: string) =>
 		(next ? `/login?next=${encodeURIComponent(next)}` : "/login") as Route,
 	pricing: "/pricing" as Route,
@@ -35,6 +40,8 @@ export const routes = {
 	server: (id: string) => `/servers/${id}` as Route,
 	success: (serverId: string) =>
 		`/success?serverId=${encodeURIComponent(serverId)}` as Route,
+	/** Support channels and troubleshooting (v5 H8). */
+	support: "/support" as Route,
 };
 
 /** Only allow same-origin relative redirects (prevents open redirects via ?next=). */
@@ -48,6 +55,3 @@ export function safeNextPath(next: string | null | undefined): Route {
 	}
 	return next as Route;
 }
-
-export const DOCS_URL =
-	process.env.NEXT_PUBLIC_DOCS_URL ?? "http://localhost:4000";

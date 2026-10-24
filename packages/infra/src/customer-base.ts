@@ -23,16 +23,34 @@
  *   3. anywhere, with a plan-time warning (deploys still work: SSH is
  *      key-only and password auth is off).
  *
+ * Ownership and safety (alchemy@2.0.0-beta.83 semantics, re-check on upgrade):
+ *   - Game server stages reference the shared Firewall as a `{ id }` stub,
+ *     never as a resource of their own, so destroying (or hibernating) a
+ *     customer stage never deletes it; Hetzner just drops that server from
+ *     the Firewall's `applied_to`.
+ *   - The servers attach the Firewall from their side (`Server.firewalls`).
+ *     alchemy's Firewall reconcile detaches every server that is not in the
+ *     Firewall's `applyTo`, so this stack reads the current attachments at
+ *     plan time and declares exactly those ({@link fetchGameFirewallAttachments}).
+ *     Without the customer-project token (`HCLOUD_TOKEN`) the plan fails
+ *     instead of detaching anything.
+ *   - The Firewalls are retained on delete (`RemovalPolicy.retain`): an
+ *     `alchemy destroy` of this stack, or a game leaving the catalog, only
+ *     forgets them, because deleting one would first detach it from every
+ *     server of that game. `CUSTOMER_BASE_DELETE_FIREWALLS=true` opts into
+ *     real deletion (only once no server uses them).
+ *
  * Redeploy it whenever the control VM is replaced (new IPv4) or a game's
  * ports change; the workflow deploys it after every Platform deploy.
  */
 import type { GameDefinition, GameId } from "@alchemy/shared/games";
 import { GAME_LIST } from "@alchemy/shared/games";
-import { Stack } from "alchemy";
+import { RemovalPolicy, Stack } from "alchemy";
 import { Firewall, type FirewallRule, providers } from "alchemy/Hetzner";
 import { Effect } from "effect";
 
 import {
+	fetchGameFirewallAttachments,
 	gameFirewallLabels,
 	gameFirewallResourceId,
 	LABEL_PREFIX,
@@ -54,12 +72,18 @@ export type SshSourceKind = "configured" | "control-plane" | "anywhere";
 export interface CustomerBaseInputs {
 	/** `GS_SSH_ALLOWED_CIDRS` when set, else undefined (resolved at plan time). */
 	readonly configuredSshCidrs: string[] | undefined;
+	/** `CUSTOMER_BASE_DELETE_FIREWALLS=true`: a delete really deletes (default: retain). */
+	readonly deleteFirewalls: boolean;
 	readonly games: readonly GameDefinition[];
 	/** Token of the platform project, to find the control plane's address. */
 	readonly platformToken: string | undefined;
+	/** Customer-project token (`HCLOUD_TOKEN`), to read the current attachments. */
+	readonly token: string | undefined;
 }
 
 export interface GameFirewallPlan {
+	/** Servers the Firewall stays applied to (see the module comment). */
+	readonly applyTo: { readonly serverId: number }[];
 	readonly gameId: GameId;
 	readonly id: string;
 	readonly labels: Record<string, string>;
@@ -83,8 +107,10 @@ export const readCustomerBaseInputs = (
 	}
 	return {
 		configuredSshCidrs: configured.length > 0 ? configured : undefined,
+		deleteFirewalls: env.CUSTOMER_BASE_DELETE_FIREWALLS === "true",
 		games: GAME_LIST,
 		platformToken: env.PLATFORM_HCLOUD_TOKEN?.trim() || undefined,
+		token: env.HCLOUD_TOKEN?.trim() || undefined,
 	};
 };
 
@@ -125,9 +151,11 @@ export const resolveSshSources = (input: {
 /** The Firewall of every catalog game (pure; the program declares exactly these). */
 export const customerBasePlan = (
 	games: readonly GameDefinition[],
-	sshCidrs: string[]
+	sshCidrs: string[],
+	attachments: Partial<Record<GameId, readonly number[]>> = {}
 ): GameFirewallPlan[] =>
 	games.map((game) => ({
+		applyTo: (attachments[game.id] ?? []).map((serverId) => ({ serverId })),
 		gameId: game.id,
 		id: gameFirewallResourceId(game.id),
 		labels: gameFirewallLabels(game.id),
@@ -145,8 +173,23 @@ const lookupControlPlane = (token: string | undefined) =>
 			}).pipe(Effect.orDie)
 		: Effect.succeed(undefined);
 
+const lookupAttachments = (token: string | undefined) =>
+	Effect.tryPromise({
+		catch: (cause) =>
+			new Error(
+				`CustomerBase: reading the shared Firewalls' attachments failed (deploying without them would detach the Firewalls from every customer server): ${cause instanceof Error ? cause.message : String(cause)}`
+			),
+		try: () => {
+			if (!token) {
+				throw new Error("HCLOUD_TOKEN (customer project) is not set");
+			}
+			return fetchGameFirewallAttachments({ token });
+		},
+	}).pipe(Effect.orDie);
+
 const customerBaseProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readCustomerBaseInputs());
+	const attachments = yield* lookupAttachments(inputs.token);
 	const controlPlane = inputs.configuredSshCidrs
 		? undefined
 		: yield* lookupControlPlane(inputs.platformToken);
@@ -161,11 +204,12 @@ const customerBaseProgram = Effect.gen(function* () {
 	}
 
 	const firewallIds: Record<string, unknown> = {};
-	for (const plan of customerBasePlan(inputs.games, ssh.cidrs)) {
+	for (const plan of customerBasePlan(inputs.games, ssh.cidrs, attachments)) {
 		const firewall = yield* Firewall(plan.id, {
+			applyTo: plan.applyTo,
 			labels: plan.labels,
 			rules: plan.rules,
-		});
+		}).pipe(RemovalPolicy.retain(!inputs.deleteFirewalls));
 		firewallIds[plan.gameId] = firewall.id;
 	}
 

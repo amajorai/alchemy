@@ -1,6 +1,6 @@
 ---
-title: Billing
-description: Subscription and usage-based billing with Polar, including checkout, plan changes, renewals, cancellation and suspension.
+title: Plans and billing
+description: The plan lineup and prices, the Static IP add-on, subscription and usage billing with Polar, plan changes, retired plans and cancellation.
 icon: CreditCard
 ---
 
@@ -9,9 +9,55 @@ plugin. Each game server has its **own subscription**, so you can cancel one ser
 without touching the others.
 
 <Callout type="info" title="Try it free">
-  New accounts with a verified email can run one Minecraft server on Spark for
-  20 running hours without paying. See [Free trial](/docs/free-trial).
+  New accounts with a verified email can run one Minecraft server on <Fact name="trialPlan" /> for
+  <Fact name="trialFreeHours" /> of running time without paying. See [Free trial](/docs/free-trial).
 </Callout>
+
+## Plans
+
+Every plan is its own Hetzner Cloud VM with a persistent Volume for your game
+data. All plans on sale use **shared vCPUs**: the VM shares host CPU time with
+other Hetzner customers, which suits game servers well, but CPU time is not
+reserved for you. Prices are in USD and exclude VAT.
+
+<PlanTable />
+
+- **Monthly** is the subscription price. It is the same whether the server runs all
+  month or mostly sleeps.
+- **Running / h** and **Hibernated / h** are the usage-mode rates (see below).
+  Hibernated time covers the Volume only.
+- New servers can be created in the EU locations only for now. See
+  [Regions and availability](/docs/regions).
+- Plans the game can't run (not enough memory, or a Volume too small for the
+  install) are disabled in the wizard. CS2's 60 GB install needs Blaze or Colossus.
+
+## Static IP + wake-on-connect add-on
+
+By default a server gets the public IPv4 of its VM. Hibernating deletes the VM, so
+**the IP address can change every time the server wakes**. The `<name>.<zone>`
+hostname always follows the new address, so players who join by hostname never
+notice; players who saved the raw IP must update it.
+
+The **<Fact name="staticIpName" />** add-on gives the server a Hetzner Floating IP
+that stays the same across hibernate, wake, plan changes and redeploys. It is also
+what makes **wake-on-connect** possible: while the server sleeps, the IP is moved
+to a small "waker" VM that answers players and wakes the server when someone
+joins.
+
+| | Price |
+| --- | --- |
+| Subscription | **<Fact name="staticIpMonthly" />/month** per server, added to the plan |
+| Usage | **<Fact name="staticIpHourly" /> per hour** for every hour the server exists, running or hibernated |
+
+- Turn it on in the deploy wizard or later on the **Static IP** card in the server's **Settings** (owners, or
+  members with the Settings and Billing permissions).
+- Turning it on or off applies a network redeploy: the address changes **once**,
+  to the new static IP or back to the VM's own IP.
+- Turning it off also turns auto-wake off.
+- Free trial servers can't have the add-on.
+- Servers created before the add-on existed already had a static IP and keep it.
+
+See [Static IP and wake-on-connect](/docs/static-ip) for details.
 
 ## Billing modes
 
@@ -20,55 +66,34 @@ The operator picks a platform-wide mode with `BILLING_MODE`:
 <Tabs items={["subscription", "usage", "disabled"]}>
 <Tab value="subscription">
 
-**One monthly subscription per server**, at the plan's monthly price:
-
-| Plan | Monthly |
-| --- | --- |
-| Spark | $7.99 |
-| Ember | $14.99 |
-| Blaze | $27.99 |
-| Inferno (dedicated vCPU) | $44.99 |
-| Titan (dedicated vCPU) | $84.99 |
-
-The price is the same whether the server runs all month or mostly hibernates.
+**One monthly subscription per server**, at the plan's monthly price from the table
+above, plus <Fact name="staticIpMonthly" />/month when the Static IP add-on is on.
 
 </Tab>
 <Tab value="usage">
 
-The subscription is combined with **metered runtime**. Every 5 minutes, the API
-server sends one Polar event per server:
+You pay for the time the server exists, at the plan's **running** and
+**hibernated** hourly rates, plus the add-on's hourly rate while it is on.
 
-```json
-{
-  "name": "gameserver.runtime",
-  "externalCustomerId": "<user id>",
-  "metadata": { "serverId": "…", "planId": "ember", "minutes": 5, "state": "running" }
-}
-```
+- **Billed per started hour.** Hetzner bills us for every started hour of a VM,
+  and every wake creates a new VM. So each time the server runs, the running time
+  is rounded up to whole hours, with at least <Fact name="billedHourMinutes" />:
+  a 10-minute session bills 1 hour, a 70-minute session bills 2 hours.
+- Idle auto-hibernate waits until just before the started hour ends, so you get
+  the time you pay for. **Hibernate** by hand is still immediate.
+- **Monthly minimum:** usage invoices are at least <Fact name="usageMinimumMonthly" /> a month
+  per account.
 
-- `state: "running"` covers every status in which a VM exists: provisioning,
-  installing, online, waking, unreachable and hibernating.
-- `state: "hibernated"` covers hibernated and suspended servers (Volume and IP
-  only).
-
-The operator turns these events into prices with Polar meters, for example
-filtering on `metadata.state` and summing `metadata.minutes`. The catalog's
-suggested rates are:
-
-| Plan | Running / hour | Hibernated / hour |
-| --- | --- | --- |
-| Spark | $0.012 | $0.002 |
-| Ember | $0.022 | $0.0035 |
-| Blaze | $0.040 | $0.008 |
-| Inferno | $0.065 | $0.008 |
-| Titan | $0.120 | $0.015 |
+The API server sends Polar usage events named `gameserver.runtime` with
+`metadata.state` set to `running`, `hibernated` or `static_ip`, and
+`metadata.minutes`. Operators turn these into prices with Polar meters (see
+[Unit economics](/docs/self-hosting/unit-economics#polar-meters)).
 
 Minutes are also stored in hourly buckets in MongoDB (`UsageRecord`) for auditing.
-Each bucket is also an outbox: it stays `pending` until Polar accepts its events.
+Each bucket is an outbox: it stays `pending` until Polar accepts its events.
 Failed sends are retried with exponential backoff (5 minutes doubling up to 6
 hours), and every event carries an idempotent external id, so retries never
-double-bill. A record that Polar rejects as invalid 10 times in a row is set aside
-and logged at error level so it can't block the queue.
+double-bill.
 
 </Tab>
 <Tab value="disabled">
@@ -84,8 +109,11 @@ local development.
 
 <Steps>
 <Step>
-**Checkout.** Creating a server returns a Polar checkout URL for the plan's product.
-The checkout carries `metadata.serverId`, so the payment is linked to that server.
+**Checkout.** Creating a server returns a Polar checkout URL for the plan's product
+(and the add-on, when chosen). The checkout carries `metadata.serverId`, so the
+payment is linked to that server. Before any checkout, the API checks that the
+plan is on sale, that the location is open, and that Hetzner has the server type
+in stock there; otherwise you get `capacity_unavailable` and nothing is charged.
 </Step>
 <Step>
 **Paid.** Polar's `order.paid` or `subscription.active` webhook moves the server
@@ -121,21 +149,22 @@ this button.
 ## Changing plans
 
 Owners can move a server to another plan under **Settings → Plan**. The picker
-shows a side-by-side comparison (vCPU, RAM, disk, Volume and price) and disables
-plans that can't be used, with the reason:
+shows a side-by-side comparison and disables plans that can't be used, with the
+reason:
 
+- The plan must be **on sale**. Retired plans can't be chosen (see below).
 - The plan must support the game. CS2, for example, needs Blaze or larger.
-- The plan must be available in the server's location (dedicated-vCPU plans aren't
-  offered everywhere).
+- The plan must be available in the server's location.
 - **Volumes can only grow.** You can't move to a plan with a smaller Volume than
-  the server's current one, because Hetzner can't shrink a Volume.
+  the server's current one, because Hetzner can't shrink a Volume. The one
+  exception is the free move off a retired plan, which keeps your larger Volume.
 
 What happens next depends on the server's state:
 
 | State | What happens |
 | --- | --- |
 | Hibernated or suspended | Applies immediately. If the Volume grows, it's resized while hibernated. The next wake starts on the new server type |
-| Running | Players get `say Server is restarting to change plan`, then the server hibernates and wakes again on the new plan, which takes about 2–4 minutes. The Volume is resized while detached, and the filesystem is grown on boot |
+| Running | Players get `say Server is restarting to change plan`, then the server hibernates and wakes again on the new plan, which takes a few minutes. The Volume is resized while detached, and the filesystem is grown on boot |
 
 While the change is in progress the panel shows **Changing plan…**. If a step
 fails, the server shows _Error_ with the job log; retry with **Wake** or
@@ -150,11 +179,23 @@ fails, the server shows _Error_ with the job log; retry with **Wake** or
 If Polar rejects the change (for example because of a payment problem), nothing
 changes and the panel shows the error.
 
+## Retired plans (Inferno and Titan)
+
+The dedicated-vCPU plans are no longer sold, because Hetzner's dedicated-CPU prices
+rose above what they were sold for. Servers already on them keep running at their
+current price. Owners can move for free to the successor plan, which keeps the
+server's larger Volume:
+
+<PlanTable show="retired" />
+
+Existing subscribers get at least 30 days' notice before any price change.
+
 ## Managing your subscriptions
 
 Open **Account → Manage billing** (web or mobile) to go to the Polar customer portal,
 where you can update your payment method, download invoices and cancel or resume
-subscriptions.
+subscriptions. Refunds follow the platform's refund policy (`/legal/refunds` on the
+web app); see [Legal](/docs/legal).
 
 ## For operators
 
@@ -163,11 +204,18 @@ subscriptions.
 | `BILLING_MODE` | `subscription`, `usage` or `disabled` |
 | `POLAR_ACCESS_TOKEN` | Polar organization access token |
 | `POLAR_SERVER` | `sandbox` or `production` |
-| `POLAR_PRODUCTS` | JSON map from plan slug to Polar product id, e.g. `{"spark":"prod_…","ember":"prod_…"}` |
+| `POLAR_PRODUCTS` | JSON map from slug to Polar product id, e.g. `{"spark":"prod_…","static-ip":"prod_…"}` |
 | `POLAR_WEBHOOK_SECRET` | Enables the webhook endpoint at `/api/auth/polar/webhooks` |
 | `POLAR_SUCCESS_URL` | Where Polar sends customers after checkout; `?serverId=…` is appended |
 
-Create one **recurring product per plan** in Polar, using the slugs `spark`,
-`ember`, `blaze`, `inferno` and `titan`. Then point a Polar webhook at
-`https://<api-host>/api/auth/polar/webhooks` with at least the `order.paid` and
-`subscription.*` events.
+Create one **recurring product per sellable plan** in Polar, using the slugs
+`spark`, `ember`, `blaze` and `colossus`, plus one for the add-on with the slug
+`static-ip`. Keep the `inferno` and `titan` products for existing subscribers.
+Then point a Polar webhook at `https://<api-host>/api/auth/polar/webhooks` with at
+least the `order.paid` and `subscription.*` events.
+
+<Callout type="warn" title="Check prices against Hetzner first">
+  Run `bun scripts/check-unit-economics.ts` before you create or change Polar
+  prices. It fails when any price on sale has less than a <Fact name="minSellableMargin" /> margin
+  over Hetzner's current cost. See [Unit economics](/docs/self-hosting/unit-economics).
+</Callout>

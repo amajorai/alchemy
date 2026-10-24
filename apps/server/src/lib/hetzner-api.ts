@@ -1,3 +1,4 @@
+import type { HetznerBudget } from "./hetzner-budget";
 import { createLogger } from "./logger";
 
 const log = createLogger("hetzner-api");
@@ -49,6 +50,8 @@ function withQuery(path: string, query: Record<string, string>): string {
  */
 export function createHetznerReader(options: {
 	baseUrl?: string;
+	/** v5 M3: every response's `RateLimit-*` headers are reported here. */
+	budget?: Pick<HetznerBudget, "observe">;
 	fetch?: typeof fetch;
 	token: string;
 }): HetznerReader {
@@ -59,6 +62,7 @@ export function createHetznerReader(options: {
 			headers: { Authorization: `Bearer ${options.token}` },
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
+		options.budget?.observe(response.headers);
 		if (!response.ok) {
 			const text = (await response.text().catch(() => "")).slice(0, 300);
 			log.warn("hetzner request failed", { path, status: response.status });

@@ -6,6 +6,7 @@ import { conflict, paymentRequired } from "../lib/errors";
 import type { TunnelHub } from "../tunnel/hub";
 import type { AppDeps } from "../types";
 import { logActivity } from "./activity";
+import { assertEulaAccepted } from "./server-rules";
 import { assertTrialCanRun } from "./trial";
 
 export interface PowerResult {
@@ -140,6 +141,11 @@ export async function performPower(
 	userId: string | null
 ): Promise<PowerResult> {
 	assertNotDeleting(server);
+	// v5 B7: a user (re)start needs the game's EULA accepted; automatic
+	// starts (schedules: no user) keep a pre-v5 server's behaviour.
+	if (userId !== null && (action === "start" || action === "restart")) {
+		assertEulaAccepted(server);
+	}
 	const serverId = server._id.toString();
 	if (
 		action === "start" &&

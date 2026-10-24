@@ -10,6 +10,7 @@ import {
 	CapacityResourceSchema,
 	capacityBlockingResource,
 	capacityGaugeEntry,
+	capacityNeededForServer,
 } from "@alchemy/shared/availability";
 import type { ServerStatus } from "@alchemy/shared/api";
 import { PLANS, type PlanId } from "@alchemy/shared/plans";
@@ -101,22 +102,26 @@ export class CapacityGauge {
 	 * The resource a new server would push to the refuse ratio, or null.
 	 * A failing count never blocks creates (logged).
 	 */
-	async blockingResource(input: {
+	blockingResource(input: {
 		staticIp: boolean;
 		volumeGb: number;
 	}): Promise<CapacityResource | null> {
+		return this.blockingNeeded(capacityNeededForServer(input));
+	}
+
+	/**
+	 * The resource adding `needed` would push to the refuse ratio, or null
+	 * (also when no limits are configured, or the count fails: logged).
+	 */
+	async blockingNeeded(
+		needed: Partial<Record<CapacityResource, number>>
+	): Promise<CapacityResource | null> {
 		if (Object.keys(this.config.hetznerLimits).length === 0) {
 			return null;
 		}
 		try {
 			const gauge = await this.gauge();
-			return capacityBlockingResource(gauge, {
-				floating_ips: input.staticIp ? 1 : 0,
-				primary_ips: 1,
-				servers: 1,
-				volume_gb: input.volumeGb,
-				volumes: 1,
-			});
+			return capacityBlockingResource(gauge, needed);
 		} catch (error) {
 			log.error("capacity gauge unavailable; not refusing creates", {
 				error: errorMessage(error),

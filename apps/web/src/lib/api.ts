@@ -1,20 +1,28 @@
 import type {
-	AccountDto,
-	ApiError,
-	CatalogFeatures,
-	ChangePlanResponse,
-	CheckoutResponse,
-	CreateNotificationChannelResponse,
-	CreateServerInput,
-	CreateServerResponse,
-	GameServerDto,
-	JobDetailDto,
-	NotificationChannelDto,
-	NotificationChannelsResponse,
-	NotificationTestResponse,
-	PlayerListsResponse,
-	PowerAction,
-	UpdateServerInput,
+	AccountDeletionStatusDto,
+	RequestAccountDeletionInput,
+} from "@alchemy/shared/account-deletion";
+import {
+	type AccountDto,
+	type AccountExportDto,
+	type ApiError,
+	type CatalogFeatures,
+	type ChangePlanResponse,
+	type CheckoutResponse,
+	CLIENT_CAPABILITIES_HEADER,
+	CLIENT_CAPABILITIES_QUERY,
+	type CreateNotificationChannelResponse,
+	type CreateServerInput,
+	type CreateServerResponse,
+	formatClientCapabilities,
+	type GameServerDto,
+	type JobDetailDto,
+	type NotificationChannelDto,
+	type NotificationChannelsResponse,
+	type NotificationTestResponse,
+	type PlayerListsResponse,
+	type PowerAction,
+	type UpdateServerInput,
 } from "@alchemy/shared/api";
 import type {
 	ApiKeyDto,
@@ -23,6 +31,11 @@ import type {
 	CreateApiKeyResponse,
 	UpdateApiKeyInput,
 } from "@alchemy/shared/api-keys";
+import type {
+	JoinWaitlistInput,
+	JoinWaitlistResponse,
+	PlanAvailabilityResponse,
+} from "@alchemy/shared/availability";
 import type {
 	BackupRecordDto,
 	BackupsResponse,
@@ -40,6 +53,7 @@ import type {
 	FleetRolloutDto,
 } from "@alchemy/shared/fleet";
 import type { GameDefinition } from "@alchemy/shared/games";
+import type { AcceptTermsInput } from "@alchemy/shared/legal";
 import type {
 	MetricSeries,
 	MetricsRange,
@@ -125,6 +139,9 @@ export const SERVER_URL =
 
 const HTTP_PREFIX = /^http/;
 
+/** v5: tells the API this client parses every v5 value (`colossus`, …). */
+const CLIENT_CAPABILITIES = formatClientCapabilities();
+
 export class ApiRequestError extends Error {
 	readonly status: number;
 	readonly code: string;
@@ -154,9 +171,13 @@ async function request<T>(
 	const res = await fetch(`${SERVER_URL}/api${path}`, {
 		body: body ? JSON.stringify(body) : undefined,
 		credentials: "include",
-		headers: body ? { "Content-Type": "application/json" } : undefined,
 		method,
 		...init,
+		headers: {
+			[CLIENT_CAPABILITIES_HEADER]: CLIENT_CAPABILITIES,
+			...(body ? { "Content-Type": "application/json" } : {}),
+			...(init?.headers as Record<string, string> | undefined),
+		},
 	});
 	if (!res.ok) {
 		let payload: ApiError | undefined;
@@ -233,9 +254,29 @@ function queryString(
 }
 
 export const api = {
+	/** v5 B7: accept the game's EULA for an existing server [power]. */
+	acceptEula: (id: string) =>
+		request<GameServerDto>("POST", `/servers/${id}/eula`, { accept: true }),
 	/** The signed-in user's account (v4): admin flag, trial status, verified email. */
 	account: {
+		/** v5 B6: accept the current legal version (re-consent). */
+		acceptTerms: (input: AcceptTermsInput) =>
+			request<AccountDto>("POST", "/account/consent", input as Json),
+		/** v5 H7: cancel a scheduled deletion during the grace period. */
+		cancelDeletion: () =>
+			request<AccountDeletionStatusDto>("DELETE", "/account/deletion"),
+		deletion: () =>
+			request<AccountDeletionStatusDto>("GET", "/account/deletion"),
+		/** v5 H7: everything stored about the caller (JSON download). */
+		export: () => request<AccountExportDto>("GET", "/account/export"),
 		get: () => request<AccountDto>("GET", "/account"),
+		/** v5 H7: schedule deletion (typed email confirmation). */
+		requestDeletion: (input: RequestAccountDeletionInput) =>
+			request<AccountDeletionStatusDto>(
+				"POST",
+				"/account/deletion",
+				input as Json
+			),
 	},
 
 	/** Operator fleet view (F4); 404 for non-operators. */
@@ -611,6 +652,9 @@ export const api = {
 				input as Json
 			),
 	},
+	/** v5 B3: where each plan is in stock (public; 404 on older APIs). */
+	planAvailability: () =>
+		request<PlanAvailabilityResponse>("GET", "/plans/availability"),
 
 	/** Online players and player list files (F3). */
 	players: {
@@ -687,7 +731,7 @@ export const api = {
 
 	/** WebSocket URL for the live panel channel. */
 	socketUrl: (id: string) =>
-		`${SERVER_URL.replace(HTTP_PREFIX, "ws")}/api/servers/${id}/ws`,
+		`${SERVER_URL.replace(HTTP_PREFIX, "ws")}/api/servers/${id}/ws?${CLIENT_CAPABILITIES_QUERY}=${enc(CLIENT_CAPABILITIES)}`,
 	stats: (id: string) =>
 		request<{ state: PowerState | null; stats: Stats | null }>(
 			"GET",
@@ -714,6 +758,11 @@ export const api = {
 		get: (id: string) =>
 			request<ServerVersionDto>("GET", `/servers/${id}/version`),
 	},
+	/** v5 B3/M5: join the waitlist of a sold-out plan or coming-soon region (public). */
+	waitlist: (input: JoinWaitlistInput) =>
+		request<JoinWaitlistResponse>("POST", "/waitlist", input as Json, {
+			credentials: "omit",
+		}),
 	wake: (id: string) => request<GameServerDto>("POST", `/servers/${id}/wake`),
 
 	/** World management (F8). */

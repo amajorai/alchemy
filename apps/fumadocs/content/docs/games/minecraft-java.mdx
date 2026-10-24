@@ -4,39 +4,38 @@ description: Vanilla, Paper, Purpur, Fabric, Forge, NeoForge or Quilt on any ver
 icon: Pickaxe
 ---
 
-| | |
-| --- | --- |
-| Image | `itzg/minecraft-server:latest` ([docs](https://docker-minecraft-server.readthedocs.io)), [pinned by digest](/docs/self-hosting/operations#image-digests) |
-| Recommended plan | **Ember** |
-| Data path in container | `/data` |
-| Minimum RAM | 2 GB (any plan) |
-| Stop command | `stop` |
-| Player count | Server List Ping (used by auto-hibernate) |
+<GameFacts game="minecraft-java" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
+Image docs: [docker-minecraft-server.readthedocs.io](https://docker-minecraft-server.readthedocs.io).
+
+## Minecraft EULA
+
+Before a Java server can start, its owner must accept the
+[Minecraft End User License Agreement](https://aka.ms/MinecraftEULA). The deploy
+wizard has a checkbox for it, and the platform passes `EULA=TRUE` to the server
+only after that. Servers created before the checkbox existed keep running, and ask
+once before their next restart, redeploy, reinstall or version change. See
+[Minecraft EULA](/docs/legal/minecraft-eula).
 
 ## Ports
 
-| Name | Port | Protocol | Public |
-| --- | --- | --- | --- |
-| game | 25565 | TCP | yes |
-| rcon | 25575 | TCP | no (bound to `127.0.0.1` on the VM) |
+<GamePorts game="minecraft-java" />
 
 Players connect to your connect address. On the default port, Minecraft lets them
 leave out `:25565`.
 
 ## Startup variables
 
-| Variable | Label | Default | Notes |
-| --- | --- | --- | --- |
-| `TYPE` | Server type | `PAPER` | `VANILLA`, `PAPER`, `PURPUR`, `FABRIC`, `FORGE`, `NEOFORGE`, `QUILT` |
-| `VERSION` | Minecraft version | `LATEST` | `LATEST`, `SNAPSHOT` or an exact version such as `1.21.4` |
-| `MOTD` | Message of the day | `An Alchemy server` | |
-| `DIFFICULTY` | Difficulty | `normal` | `peaceful`, `easy`, `normal`, `hard` |
-| `MAX_PLAYERS` | Max players | `20` | |
-| `ONLINE_MODE` | Online mode | `true` | Set `false` only behind a proxy like Velocity or BungeeCord |
+<GameVariables game="minecraft-java" />
 
-The platform always sets `EULA=TRUE`, `ENABLE_RCON=true`, `CREATE_CONSOLE_IN_PIPE=true`
-and `TZ=UTC`. It also sets `MEMORY` to the plan's RAM minus the system reserve
-(about 768 MB), so the JVM heap matches your plan automatically.
+Set `ONLINE_MODE=false` only behind a proxy like Velocity or BungeeCord. The
+modpack variables are managed from the **Mods** tab; see [Mods](/docs/panel/mods).
+
+The platform always sets `ENABLE_RCON=true`, `CREATE_CONSOLE_IN_PIPE=true` and
+`TZ=UTC`, plus `EULA=TRUE` once the EULA has been accepted. It also sets `MEMORY` to
+the plan's RAM minus the system reserve (about 768 MB), so the JVM heap matches
+your plan automatically.
 
 ## Config files
 
@@ -68,3 +67,10 @@ and `TZ=UTC`. It also sets `MEMORY` to the plan's RAM minus the system reserve
   consistent while the server keeps running.
 - **Version changes:** take a backup before you change `VERSION`. Worlds can't be
   downgraded.
+
+Something wrong? See [Troubleshooting Minecraft Java](/docs/troubleshooting/minecraft-java).
+
+<Callout type="info">
+  NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR
+  MICROSOFT.
+</Callout>

@@ -1,43 +1,36 @@
 ---
 title: Counter-Strike 2
-description: Competitive, casual, deathmatch, wingman or workshop maps with full cfg access, using the joedwards32/cs2 image.
+description: Competitive, casual, deathmatch, wingman or workshop maps with full cfg access, using the joedwards32/cs2 image. Needs a Steam GSLT for internet play.
 icon: Target
 ---
 
-| | |
-| --- | --- |
-| Image | `joedwards32/cs2:latest`, [pinned by digest](/docs/self-hosting/operations#image-digests) |
-| Recommended plan | **Blaze** |
-| Data path in container | `/home/steam/cs2-dedicated` |
-| Minimum RAM | 4 GB of game memory |
-| Install size | about 60 GB, so **Blaze**, **Inferno** or **Titan** |
-| Stop command | `quit` |
-| Player count | Steam A2S query (used by auto-hibernate) |
+<Callout type="error" title="CS2 needs a Steam Game Server Login Token (GSLT)">
+  **Without a GSLT, a CS2 server is LAN-only: nobody can join it over the
+  internet**, not even with `connect <address>`. Valve requires every internet-facing
+  CS2 server to log in with a token. Create one before you invite players (it takes
+  two minutes, see [below](#steam-game-server-login-token-gslt)). The deploy wizard,
+  the Startup variables tab and the connect card warn you while `SRCDS_TOKEN` is
+  empty.
+</Callout>
+
+<GameFacts game="cs2" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
 
 ## Ports
 
-| Name | Port | Protocol | Public |
-| --- | --- | --- | --- |
-| game | 27015 | UDP | yes |
-| rcon | 27015 | TCP | yes |
-| sourcetv | 27020 | UDP | yes |
+<GamePorts game="cs2" />
 
 Players join from the console (enable it under Settings → Game) with
 `connect <address>`. Add `; password <pw>` if you set a join password.
 
 ## Startup variables
 
-| Variable | Label | Default | Notes |
-| --- | --- | --- | --- |
-| `CS2_SERVERNAME` | Server name | `Alchemy CS2` | |
-| `CS2_STARTMAP` | Start map | `de_dust2` | |
-| `CS2_GAMEALIAS` | Game mode | `competitive` | `competitive`, `casual`, `deathmatch`, `wingman`, `custom` |
-| `CS2_MAXPLAYERS` | Max players | `10` | |
-| `CS2_RCONPW` | RCON password | _generated_ | Secret. A random password is generated when the server is created, because the RCON port is public. `changeme` and empty values are refused. See [RCON passwords](/docs/security#rcon-passwords) |
-| `CS2_PW` | Join password | _(empty)_ | Secret |
-| `SRCDS_TOKEN` | Steam GSLT | _(empty)_ | Secret. Required for public listing, see below |
+<GameVariables game="cs2" />
 
-The platform always sets `CS2_PORT=27015` and `TV_PORT=27020`.
+The platform always sets `CS2_PORT=27015` and `TV_PORT=27020`. RCON passwords are
+generated because the RCON port is public; `changeme` and empty values are refused.
+See [RCON passwords](/docs/security#rcon-passwords).
 
 ## Config files
 
@@ -48,33 +41,68 @@ The platform always sets `CS2_PORT=27015` and `TV_PORT=27020`.
 
 ## Steam Game Server Login Token (GSLT)
 
+A GSLT ties your server to a Steam account. Valve uses it to let the server talk to
+Steam's game coordinator and to list it publicly. **CS2 refuses internet players
+without one.**
+
 <Steps>
 <Step>
-Open [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers).
+Sign in at [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers)
+with a Steam account in good standing. Valve does not issue tokens to limited,
+locked or community-banned accounts, and may require a phone number on the
+account.
 </Step>
 <Step>
-Create a token for **App ID 730**. Each token can only be used by one server at a
-time.
+Create a token for **App ID 730** (Counter-Strike 2). Give it a memo such as the
+server's name. Each token can be used by **one server at a time**; make one per
+server.
 </Step>
 <Step>
-Set it as the `SRCDS_TOKEN` startup variable and restart the server.
+In the panel, open **Startup variables**, paste the token into `SRCDS_TOKEN`
+(**Steam GSLT**) and restart the server.
+</Step>
+<Step>
+Check the console after the restart. A line like `Logged into Steam as …` /
+`GC Connection established` means the token works. `Invalid token` or
+`Login Failure` means it was mistyped, revoked or belongs to another app id.
 </Step>
 </Steps>
 
+- The token is stored as a secret: members without the Settings permission never
+  see it.
+- If Valve bans the token (for example for breaking Valve's server operator
+  guidelines) or you regenerate it on the Steam page, paste the new one and
+  restart.
+- A token used by two servers at once logs one of them out. Use a separate token
+  per server.
+- See [Troubleshooting → GSLT](/docs/troubleshooting/cs2#gslt-problems) for the
+  common errors.
+
 <Callout type="warn" title="First boot takes a while">
-  The first install downloads about 60 GB through SteamCMD. Expect 15–30 minutes;
-  the panel shows install progress. After that the files live on your Volume, so
-  restarts and wakes from hibernation only download updates.
+  The first install downloads about 60 GB through SteamCMD. Expect up to about 30
+  minutes; the panel shows install progress. After that the files live on your
+  Volume, so restarts and wakes from hibernation only download updates.
 </Callout>
+
+## Connect address and hibernation
+
+- With the [Static IP add-on](/docs/static-ip), Steam sees the server under the
+  same IP across hibernation, and the server advertises that address
+  (`+net_public_adr`). Favourites keep working.
+- Without it, the IP may change on every wake. Share the `<name>.<zone>` hostname
+  instead of the raw IP.
+- Wake-on-connect needs the add-on. While hibernated, the server browser shows
+  **[Sleeping] &lt;name&gt;**; `connect` times out while it wakes, so retry after a
+  minute.
 
 ## Tips
 
 - **Practice config:** put your commands in `game/csgo/cfg/practice.cfg` and run
   `exec practice` from the console.
-- **Workshop maps:** set `CS2_GAMEALIAS=custom` and use `host_workshop_map <id>` in
-  the console.
+- **Workshop maps:** set `CS2_HOST_WORKSHOP_MAP` (one map) or
+  `CS2_HOST_WORKSHOP_COLLECTION` in the Mods tab. Workshop maps also need the GSLT.
 - **Plugins (CounterStrikeSharp):** extract Metamod:Source and CounterStrikeSharp
   into `game/csgo/`, and add the Metamod line to `game/csgo/gameinfo.gi` with the
   editor. Valve updates can reset `gameinfo.gi`, so check it after updates.
-- **Tickrate:** CS2 uses sub-tick. Prefer the **Inferno** or **Titan** dedicated-vCPU
-  plans for competitive play with steady frame times.
+- **Tickrate:** CS2 uses sub-tick. Plans use shared vCPUs; for 10-player competitive
+  matches with steady frame times, use **Blaze** or **Colossus**.

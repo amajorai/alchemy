@@ -5,7 +5,9 @@ import type { EvlogVariables } from "evlog/hono";
 import type { BillingService } from "./billing/service";
 import type { AppConfig } from "./config";
 import type { EmailTransport } from "./lib/email";
+import type { HetznerReader } from "./lib/hetzner-api";
 import type { HetznerAvailability } from "./lib/hetzner-availability";
+import type { HetznerBudget } from "./lib/hetzner-budget";
 import type { TokenBucketLimiter } from "./lib/rate-limit";
 import type { UploadSlots } from "./lib/upload-slots";
 import type { Notifier } from "./notifications/notifier";
@@ -57,6 +59,11 @@ export interface AppDeps {
 	bus: ServerBus;
 	/** v5 B5: Hetzner account limits gauge. */
 	capacity: CapacityGauge;
+	/**
+	 * v5 M3: the customer project's API reader and request budget; null
+	 * without a Hetzner token (local driver).
+	 */
+	hetzner: { budget: HetznerBudget; reader: HetznerReader } | null;
 	config: AppConfig;
 	/** v4 F5: custom domains. */
 	domains: DomainService;

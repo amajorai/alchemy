@@ -1,3 +1,4 @@
+import { serverStaticIp } from "@alchemy/db/dto";
 import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
 import type { GameServerStackEnv } from "@alchemy/shared/api";
 import { volumeFloorGb } from "@alchemy/shared/plans";
@@ -53,6 +54,11 @@ export interface AlchemyDriverOptions {
 	 */
 	resolveWakerServerId?: (location: string) => Promise<string | null>;
 	sshKeys: string | null;
+	/**
+	 * v5 B4: the shared Firewall of a game (`GS_FIREWALL_ID`), or null while
+	 * CustomerBase has none for it (the stage keeps its own Firewall).
+	 */
+	resolveGameFirewallId?: (gameId: string) => Promise<string | null>;
 	/** Platform-wide `GS_STABLE_IP` (false: no Floating IP, so no waker). */
 	stableIp?: boolean;
 	timeoutMs?: number;
@@ -73,6 +79,20 @@ export function keepsVmDown(
 
 /** A real Hetzner server id: positive, no leading zero (rejects "0"). */
 const NUMERIC_ID = /^[1-9]\d{0,11}$/;
+/** A Hetzner server type name (`cpx31`), as `GS_SERVER_TYPE` accepts it. */
+const SERVER_TYPE = /^[a-z]{2,4}\d{1,3}$/;
+
+/**
+ * v5 B2: whether the server's stack gets a Floating IP: the platform
+ * allows them (`GS_STABLE_IP` not "false") and the server has the Static
+ * IP add-on (pre-v5 servers have it; trials never do).
+ */
+export function stackHasStableIp(
+	server: Pick<DriverContext["server"], "staticIp" | "trial">,
+	platformStableIp: boolean | undefined
+): boolean {
+	return platformStableIp !== false && serverStaticIp(server);
+}
 
 /** Parse the stack outputs Alchemy prints at the end of a deploy (best effort). */
 export function parseStackOutputs(
@@ -144,7 +164,7 @@ export class AlchemyDriver implements ProvisionDriver {
 		const { resolveWakerServerId, stableIp } = this.options;
 		if (
 			!keepsVmDown(ctx) ||
-			stableIp === false ||
+			!stackHasStableIp(ctx.server, stableIp) ||
 			!ctx.server.autoWake?.enabled ||
 			!resolveWakerServerId
 		) {
@@ -154,11 +174,30 @@ export class AlchemyDriver implements ProvisionDriver {
 		return id && NUMERIC_ID.test(id) ? id : null;
 	}
 
+	/** v5 B4: the game's shared Firewall id; null on lookup failure. */
+	async firewallFor(ctx: DriverContext): Promise<string | null> {
+		const { resolveGameFirewallId } = this.options;
+		if (!resolveGameFirewallId) {
+			return null;
+		}
+		try {
+			const id = await resolveGameFirewallId(ctx.server.gameId);
+			return id && NUMERIC_ID.test(id) ? id : null;
+		} catch (error) {
+			ctx.log(
+				`Shared game Firewall lookup failed (${error instanceof Error ? error.message : String(error)}); keeping the server's own Firewall`
+			);
+			return null;
+		}
+	}
+
 	stackEnv(
 		ctx: DriverContext,
-		wakerServerId: string | null = null
+		wakerServerId: string | null = null,
+		firewallId: string | null = null
 	): GameServerStackEnv {
 		const { server } = ctx;
+		const override = server.serverTypeOverride ?? null;
 		const down = keepsVmDown(ctx);
 		const extraPorts = formatExtraPortsEnv(server.extraPorts ?? []);
 		const label =
@@ -169,6 +208,8 @@ export class AlchemyDriver implements ProvisionDriver {
 			GS_DNS_ZONE: this.options.dnsZone ?? undefined,
 			// v4 F13: extra public ports on the Firewall.
 			GS_EXTRA_PORTS: extraPorts === "" ? undefined : extraPorts,
+			// v5 B4: the game's shared Firewall (CustomerBase).
+			GS_FIREWALL_ID: firewallId ?? undefined,
 			GS_GAME_ID: server.gameId,
 			// v4 F5: vanity label records next to the slug's.
 			GS_HOSTNAME_LABEL: label,
@@ -176,12 +217,19 @@ export class AlchemyDriver implements ProvisionDriver {
 			GS_PLAN_ID: server.planId,
 			GS_RUNNING: down ? "false" : "true",
 			GS_SERVER_ID: server._id.toString(),
+			// v5 B3: a capacity fallback wake runs on a CPX type with the same RAM.
+			GS_SERVER_TYPE:
+				override && SERVER_TYPE.test(override) && !down ? override : undefined,
 			// v4 F9: 2022/tcp only once the agent runs the SFTP server.
 			GS_SFTP_ENABLED: sftpActive(server, server.agent?.features)
 				? "1"
 				: undefined,
 			GS_SLUG: server.slug,
 			GS_SSH_KEYS: this.options.sshKeys ?? undefined,
+			// v5 B2: per server (wins over the platform passthrough).
+			GS_STABLE_IP: stackHasStableIp(server, this.options.stableIp)
+				? "true"
+				: "false",
 			GS_WAKER_SERVER_ID: down && wakerServerId ? wakerServerId : undefined,
 		};
 	}
@@ -191,8 +239,10 @@ export class AlchemyDriver implements ProvisionDriver {
 		const stage = stageForSlug(ctx.server.slug);
 		const wakerServerId =
 			cliAction === "deploy" ? await this.wakerFor(ctx) : null;
+		const firewallId =
+			cliAction === "deploy" ? await this.firewallFor(ctx) : null;
 		const command = buildGameServerCommand(cliAction, {
-			env: this.stackEnv(ctx, wakerServerId),
+			env: this.stackEnv(ctx, wakerServerId, firewallId),
 			hcloudToken: this.options.hcloudToken,
 			repoRoot: this.options.repoRoot,
 			stage,

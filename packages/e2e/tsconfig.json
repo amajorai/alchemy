@@ -1,0 +1,9 @@
+{
+  "extends": "@alchemy/config/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["bun", "node"]
+  },
+  "include": ["src", "tests", "playwright.config.ts"]
+}

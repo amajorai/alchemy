@@ -90,7 +90,9 @@ import {
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/panel/format";
 import { queryKeys } from "@/lib/query-keys";
-import { DOCS_URL } from "@/lib/routes";
+import { docsHref } from "@/lib/site";
+
+const API_DOCS_URL = docsHref("/docs/api");
 
 function expiryValue(days: ExpiryChoice): string {
 	return days === null ? "never" : String(days);
@@ -610,14 +612,16 @@ export function ApiKeysView() {
 				<CardDescription>
 					Use them as{" "}
 					<code className="font-mono">Authorization: Bearer agc_…</code>.{" "}
-					<a
-						className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-foreground"
-						href={`${DOCS_URL}/docs/api`}
-						rel="noopener noreferrer"
-						target="_blank"
-					>
-						<BookOpen className="size-3" /> API reference
-					</a>
+					{API_DOCS_URL ? (
+						<a
+							className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-foreground"
+							href={API_DOCS_URL}
+							rel="noopener noreferrer"
+							target="_blank"
+						>
+							<BookOpen className="size-3" /> API reference
+						</a>
+					) : null}
 				</CardDescription>
 				<CardAction>
 					<Button disabled={full} onClick={openCreate}>

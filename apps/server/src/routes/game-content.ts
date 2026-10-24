@@ -50,6 +50,7 @@ import {
 } from "../services/game-ops";
 import { modpackPreflight } from "../services/modpacks";
 import { effectiveVariables } from "../services/mods";
+import { assertEulaAccepted } from "../services/server-rules";
 import { requireUser } from "../services/session";
 import { RpcError, rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
@@ -151,6 +152,8 @@ export function createGameContentRoutes(deps: AppDeps) {
 		const { access, server, serverId } = await serverFor(c, "settings");
 		assertPermission(access, "power");
 		requireJava(server, "versions_unsupported", "Version changes");
+		// v5 B7: a version change restarts the game.
+		assertEulaAccepted(server);
 		const input = await readJson(c, ChangeVersionInputSchema);
 		const { target, version } = await resolveTargetVersion(versions, input);
 		const from = server.lastRunVersion ?? null;
