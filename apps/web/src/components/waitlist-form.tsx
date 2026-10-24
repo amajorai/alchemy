@@ -59,8 +59,10 @@ export function WaitlistForm({
 		setEmail(event.target.value);
 		setError(null);
 	}, []);
+	// Not a <form>: this renders inside the deploy wizard's <form>, and HTML
+	// drops nested forms, so a submit here would submit the wizard instead.
 	const onSubmit = useCallback(
-		(event: React.FormEvent<HTMLFormElement>) => {
+		(event: React.SyntheticEvent) => {
 			event.preventDefault();
 			event.stopPropagation();
 			const parsed = JoinWaitlistInputSchema.safeParse({
@@ -84,6 +86,14 @@ export function WaitlistForm({
 		},
 		[email, gameId, join, location, planId, reason, siteKey, token]
 	);
+	const onEmailKeyDown = useCallback(
+		(event: React.KeyboardEvent<HTMLInputElement>) => {
+			if (event.key === "Enter") {
+				onSubmit(event);
+			}
+		},
+		[onSubmit]
+	);
 	const { city } = LOCATIONS[location];
 	if (join.isSuccess) {
 		return (
@@ -98,7 +108,10 @@ export function WaitlistForm({
 	}
 	const errorId = `${id}-error`;
 	return (
-		<form className="grid gap-3" noValidate onSubmit={onSubmit}>
+		<fieldset
+			aria-label={title ?? `Waitlist for ${city}`}
+			className="m-0 grid min-w-0 gap-3 border-0 p-0"
+		>
 			<p className="flex items-center gap-1.5 font-medium text-sm">
 				<BellRing aria-hidden className="size-3.5 text-muted-foreground" />
 				{title ?? `Get notified when ${city} opens`}
@@ -117,11 +130,17 @@ export function WaitlistForm({
 						inputMode="email"
 						maxLength={254}
 						onChange={onEmail}
+						onKeyDown={onEmailKeyDown}
 						placeholder="you@example.com"
 						type="email"
 						value={email}
 					/>
-					<Button disabled={join.isPending} type="submit" variant="outline">
+					<Button
+						disabled={join.isPending}
+						onClick={onSubmit}
+						type="button"
+						variant="outline"
+					>
 						{join.isPending ? <Loader2 className="animate-spin" /> : null}
 						Join waitlist
 					</Button>
@@ -143,6 +162,6 @@ export function WaitlistForm({
 			<p className="text-[11px] text-muted-foreground">
 				We only use this address to tell you about availability.
 			</p>
-		</form>
+		</fieldset>
 	);
 }

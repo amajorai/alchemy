@@ -54,7 +54,8 @@ export function productionDocsUrlProblem(env: SiteEnv): string | null {
 		env.NODE_ENV !== "production" ||
 		!configured ||
 		!isLocalUrl(configured) ||
-		env.ALLOW_LOCAL_DOCS_URL === "1"
+		env.ALLOW_LOCAL_DOCS_URL === "1" ||
+		env.ALLOW_LOCAL_DOCS_URL === "true"
 	) {
 		return null;
 	}
