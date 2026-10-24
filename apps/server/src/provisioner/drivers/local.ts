@@ -50,6 +50,11 @@ export interface LocalDriverOptions {
 	 */
 	agentBuildId?: () => string | null;
 	controlPlaneUrl: string;
+	/**
+	 * v5 e2e seam (E2E_TEST_ROUTES, never in production): agents write the
+	 * game's pid to `<state>/game.pid` (`AGENT_E2E_PID_FILE`).
+	 */
+	e2ePidFile?: boolean;
 	repoRoot: string;
 	/**
 	 * Waker serving a location (same lookup as the alchemy driver). When it
@@ -343,6 +348,9 @@ export class LocalDriver implements ProvisionDriver {
 			AGENT_TOKEN: token,
 			FAKE_GAME_PORT: String(port),
 		});
+		if (this.options.e2ePidFile && process.env.NODE_ENV !== "production") {
+			env.AGENT_E2E_PID_FILE = join(dirs.state, "game.pid");
+		}
 		const buildId = this.options.agentBuildId?.();
 		if (buildId) {
 			env.AGENT_BUILD_ID = buildId;

@@ -1,8 +1,8 @@
 import type { GameDefinition } from "@alchemy/shared/games";
 import {
 	formatCents,
-	PLAN_LIST,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
 } from "@alchemy/shared/plans";
 import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
@@ -11,9 +11,9 @@ import { GameIcon } from "@/components/game-icon";
 import { routes } from "@/lib/routes";
 
 export function startingPrice(game: GameDefinition): number | null {
-	const prices = PLAN_LIST.filter((plan) => planSupportsGame(plan, game)).map(
-		(plan) => plan.priceMonthlyCents
-	);
+	const prices = SELLABLE_PLAN_LIST.filter((plan) =>
+		planSupportsGame(plan, game)
+	).map((plan) => plan.priceMonthlyCents);
 	return prices.length ? Math.min(...prices) : null;
 }
 

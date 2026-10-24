@@ -1,0 +1,107 @@
+---
+title: Hetzner limits and capacity
+description: Raising Hetzner account limits before launch, the capacity gauge that refuses creates near a limit, and checking server type availability.
+icon: Gauge
+---
+
+A new Hetzner Cloud account starts with small limits: a handful of servers,
+Floating IPs and Volumes, and 50 Firewalls per project. Every customer server uses a
+server (while running), a primary IPv4, a Volume and, with the Static IP add-on, a
+Floating IP. Plan the limits before you sell anything.
+
+## Raise the limits (at least 14 days before launch)
+
+Limit increases are reviewed by hand at Hetzner and can take days. Request them for
+**both** projects (platform and customers) at least 14 days before launch:
+
+<Steps>
+<Step>
+**Pay the first invoice early.** Hetzner is more willing to raise limits on accounts
+with a payment history. Some new accounts are also refused new servers at random
+until they have one.
+</Step>
+<Step>
+Open the [Hetzner Console](https://console.hetzner.com), choose the project, then
+**Limits** (in the project's settings), and use **Request limit increase**. If
+there is no form for a resource, open a support ticket of type **Limit increase**.
+</Step>
+<Step>
+Ask for these values in the **customer** project (the platform project needs far
+less: the control VM, its Volume and Firewall, and one waker per network zone):
+
+| Resource | Request |
+| --- | --- |
+| Servers | 100 |
+| Primary IPs | 200 |
+| Floating IPs | 150 |
+| Volumes | 150 |
+| Volume storage | 10 TB |
+| Firewalls | 20 |
+
+Explain the use case briefly: "game server hosting; one VM, one Volume and one
+optional Floating IP per customer server; VMs are created and deleted when servers
+hibernate and wake".
+</Step>
+<Step>
+When Hetzner confirms, set the new values on the API server (below) and note the
+date in your runbook.
+</Step>
+</Steps>
+
+Twenty Firewalls are enough because game servers share one Firewall per game (see
+[Shared firewalls](/docs/self-hosting/shared-firewalls)): 4 game Firewalls, plus
+small per-server ones only for servers with extra ports or SFTP.
+
+## The capacity gauge
+
+The API counts the customer project's resources by label and compares them with the
+limits you tell it:
+
+| Variable | Resource |
+| --- | --- |
+| `HETZNER_LIMIT_SERVERS` | Servers |
+| `HETZNER_LIMIT_PRIMARY_IPS` | Primary IPs |
+| `HETZNER_LIMIT_FLOATING_IPS` | Floating IPs |
+| `HETZNER_LIMIT_VOLUMES` | Volumes |
+| `HETZNER_LIMIT_VOLUME_GB` | Volume storage in GB |
+| `HETZNER_LIMIT_FIREWALLS` | Firewalls |
+
+- At **<Fact name="capacityAlert" />** of any limit, operators are alerted.
+- At **<Fact name="capacityRefuse" />**, new servers that would need that resource are refused
+  with `capacity_unavailable` (reason `account_limit`) before any checkout. Wakes of
+  existing servers are never refused by the gauge.
+- An unset limit is treated as unknown and never refuses anything. Set all six in
+  production.
+
+Operators read the gauge at `GET /api/admin/capacity` (an `ADMIN_EMAILS` session).
+
+## Server type availability
+
+Hetzner can run out of a server type in a location. The platform reads
+`GET /v1/server_types` (the datacenter endpoints return `410` since October 2026),
+caches it for 10 minutes, and:
+
+- marks plans **sold out** per location in the wizard and pricing page
+  (`GET /api/plans/availability`);
+- refuses checkout and create for a sold-out pair with `capacity_unavailable`;
+- retries wakes after 5, 15 and 60 minutes, then allows a CPX type with the same
+  memory in the same location for **existing** servers only. New servers never fall
+  back to CPX: it costs more than the plan earns.
+
+Check stock across all sellable plans and launch locations with:
+
+```bash
+HCLOUD_TOKEN=… bun scripts/hetzner-preflight.ts [--json] [--strict]
+```
+
+It reports every sold-out plan × location, the CPX fallbacks in stock there, an
+in-stock waker type per launch zone, and drift between the platform's memory table
+and Hetzner's. It exits `1` when a sellable plan is in stock in **no** launch
+location, a waker zone has no candidate, or the memory table drifted (`--strict`:
+also on any sold-out pair). Run it daily in CI and before launch.
+
+## Rate limits
+
+The Hetzner API allows 3,600 requests per hour per project. Use separate tokens for
+the platform and customer projects, and keep `PROVISIONER_GLOBAL_CONCURRENCY` modest
+(the default of 4 is fine for a few hundred servers).

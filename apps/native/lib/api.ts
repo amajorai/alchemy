@@ -1,9 +1,12 @@
-import type {
-	ApiError,
-	CheckoutResponse,
-	GameServerDto,
-	PowerAction,
-	ServerStatus,
+import type { AccountDeletionStatusDto } from "@alchemy/shared/account-deletion";
+import {
+	type AccountDto,
+	type ApiError,
+	type CheckoutResponse,
+	type GameServerDto,
+	hasStaticIp,
+	type PowerAction,
+	type ServerStatus,
 } from "@alchemy/shared/api";
 import {
 	hasPermission,
@@ -19,6 +22,11 @@ import type { PowerState, Stats } from "@alchemy/shared/protocol";
 import { Platform } from "react-native";
 
 import { authClient } from "@/lib/auth-client";
+import {
+	capabilityHeaders,
+	wakerServes,
+	withCapabilitiesQuery,
+} from "@/lib/v5";
 
 import { ENV } from "../src/env";
 
@@ -71,12 +79,18 @@ function isApiError(value: unknown): value is ApiError {
 	);
 }
 
-export async function apiFetch<T>(
+/**
+ * Raw authenticated request (v5: with the `plans-v5` capability header);
+ * throws `ApiRequestError` for network errors and non-2xx responses.
+ * Returns the response body as text.
+ */
+async function apiRequest(
 	path: string,
 	init: { method?: string; body?: unknown; signal?: AbortSignal } = {}
-): Promise<T> {
+): Promise<string> {
 	const headers: Record<string, string> = {
 		Accept: "application/json",
+		...capabilityHeaders(),
 		...(await getAuthHeaders()),
 	};
 	let body: string | undefined;
@@ -103,15 +117,13 @@ export async function apiFetch<T>(
 		);
 	}
 	const text = await response.text();
-	let json: unknown = null;
-	if (text) {
+	if (!response.ok) {
+		let json: unknown = null;
 		try {
-			json = JSON.parse(text);
+			json = text ? JSON.parse(text) : null;
 		} catch {
 			json = null;
 		}
-	}
-	if (!response.ok) {
 		if (isApiError(json)) {
 			throw new ApiRequestError(json.error.message, {
 				code: json.error.code,
@@ -129,7 +141,22 @@ export async function apiFetch<T>(
 			}
 		);
 	}
-	return json as T;
+	return text;
+}
+
+export async function apiFetch<T>(
+	path: string,
+	init: { method?: string; body?: unknown; signal?: AbortSignal } = {}
+): Promise<T> {
+	const text = await apiRequest(path, init);
+	if (!text) {
+		return null as T;
+	}
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		return null as T;
+	}
 }
 
 export function errorMessage(error: unknown): string {
@@ -140,12 +167,32 @@ export function errorMessage(error: unknown): string {
 }
 
 export const api = {
+	/** v5 B6: accept the current terms version (`POST /api/account/consent`). */
+	acceptTerms: (version: string) =>
+		apiFetch<AccountDto>("/api/account/consent", {
+			body: { version },
+			method: "POST",
+		}),
+	/** v5 H7: cancel a scheduled deletion during the grace period. */
+	cancelAccountDeletion: () =>
+		apiFetch<unknown>("/api/account/deletion", { method: "DELETE" }),
 	/** Reopen (or refresh) the Polar checkout of a server awaiting payment (owner only). */
 	checkout: (id: string) =>
 		apiFetch<CheckoutResponse>(
 			`/api/servers/${encodeURIComponent(id)}/checkout`,
 			{ method: "POST" }
 		),
+	/**
+	 * v5 H7: the account as JSON (`GET /api/account/export`), returned as
+	 * text so it can be shared as-is.
+	 */
+	exportAccount: () => apiRequest("/api/account/export"),
+	/** `GET /api/account` (v4); v5 adds optional `consent` and `deletion`. */
+	getAccount: (signal?: AbortSignal) =>
+		apiFetch<unknown>("/api/account", { signal }),
+	/** v5 H7: `AccountDeletionStatusDto`, or 404 on pre-v5 APIs. */
+	getAccountDeletion: (signal?: AbortSignal) =>
+		apiFetch<unknown>("/api/account/deletion", { signal }),
 	/** Public catalog; the app reads `wakerLocations` (F1) and `billingMode` (v3 U1). */
 	getCatalog: (signal?: AbortSignal) =>
 		apiFetch<{
@@ -192,6 +239,12 @@ export const api = {
 			body: { action },
 			method: "POST",
 		}),
+	/** v5 H7: schedule deletion; `confirmEmail` must equal the account email. */
+	requestAccountDeletion: (confirmEmail: string) =>
+		apiFetch<AccountDeletionStatusDto>("/api/account/deletion", {
+			body: { confirmEmail },
+			method: "POST",
+		}),
 	sendCommand: (id: string, command: string) =>
 		apiFetch<{ ok: true }>(`/api/servers/${encodeURIComponent(id)}/command`, {
 			body: { command },
@@ -203,9 +256,14 @@ export const api = {
 		}),
 };
 
-/** `ws(s)://…/api/servers/:id/ws` for the configured API origin. */
+/**
+ * `ws(s)://…/api/servers/:id/ws?caps=plans-v5` for the configured API
+ * origin (v5: the capability lets the server send new plan ids).
+ */
 export function serverSocketUrl(id: string): string {
-	return `${getServerUrl().replace(HTTP_SCHEME, "ws")}/api/servers/${encodeURIComponent(id)}/ws`;
+	return withCapabilitiesQuery(
+		`${getServerUrl().replace(HTTP_SCHEME, "ws")}/api/servers/${encodeURIComponent(id)}/ws`
+	);
 }
 
 /** Statuses in which the VM is up and the agent can take power actions. */
@@ -236,10 +294,12 @@ export function isShared(server: GameServerDto): boolean {
 }
 
 /**
- * Whether auto-wake can work for `server`: it is enabled and the platform runs
- * a waker VM in the server's location (`wakerLocations` from `GET
- * /api/catalog`). An unknown list (catalog not loaded or unreachable) counts
- * as no waker, so the app never promises a wake that cannot happen.
+ * Whether auto-wake can work for `server`: it is enabled, the server has a
+ * static IP (v5 B2: wake-on-connect moves the Floating IP to the waker) and
+ * the platform runs a waker for the server's location or network zone
+ * (`wakerLocations` from `GET /api/catalog`). An unknown list (catalog not
+ * loaded or unreachable) counts as no waker, so the app never promises a
+ * wake that cannot happen.
  */
 export function autoWakeAvailable(
 	server: GameServerDto,
@@ -247,7 +307,8 @@ export function autoWakeAvailable(
 ): boolean {
 	return (
 		server.autoWake?.enabled === true &&
-		(wakerLocations?.includes(server.location) ?? false)
+		hasStaticIp(server) &&
+		wakerServes(server.location, wakerLocations)
 	);
 }
 

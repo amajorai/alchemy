@@ -15,7 +15,7 @@ import {
 	rmSync,
 	symlinkSync,
 } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,7 @@ import { type RunningMongo, startMongo } from "./mongo";
 import { isListening, waitForHttp } from "./net";
 import { type ManagedProcess, startProcess } from "./processes";
 
+const DATA_ROOT_MODE = 0o755;
 const API_READY_TIMEOUT_MS = 120_000;
 const WEB_READY_TIMEOUT_MS = 300_000;
 /** Pages compiled before the stack reports ready (next dev compiles on first hit). */
@@ -194,13 +195,18 @@ async function main(): Promise<void> {
 	await assertPortsFree();
 
 	dataRoot = await mkdtemp(join(tmpdir(), "alchemy-e2e-"));
+	// mkdtemp is 0700; agents running as root drop to the game's file owner
+	// (e.g. uid 1000) for file operations, which must traverse this path.
+	await chmod(dataRoot, DATA_ROOT_MODE);
 	const repoRoot = fakeRepoRoot(dataRoot);
 	mongo = await startMongo(
 		dataRoot,
 		createWriteStream(join(logDir, "mongod.log"), { flags: "a" })
 	);
 	say(`mongod ready (${mongo.uri})`);
-	sink = await startMailSink(mailSinkPort, () => ready);
+	sink = await startMailSink(mailSinkPort, () => ready, {
+		databaseUrl: mongo.uri,
+	});
 	say(`mail sink on ${MAIL_SINK_URL}`);
 
 	await startApi(mongo.uri, repoRoot);

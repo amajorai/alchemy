@@ -875,15 +875,14 @@ describe("v5 client gating and wire compatibility", () => {
 		}
 	});
 
-	test("v5 routes are new, versioned and render into the OpenAPI document", () => {
-		const existing = new Set(API_ROUTES.map((r) => `${r.method} ${r.path}`));
+	test("v5 routes are versioned, listed once in API_ROUTES and render into the OpenAPI document", () => {
+		const all = API_ROUTES.map((r) => `${r.method} ${r.path}`);
+		expect(new Set(all).size).toBe(all.length);
 		for (const route of V5_ROUTES) {
 			expect(route.since).toBe("v5");
-			expect(existing.has(`${route.method} ${route.path}`)).toBe(false);
+			expect(all).toContain(`${route.method} ${route.path}`);
 		}
-		const keys = V5_ROUTES.map((r) => `${r.method} ${r.path}`);
-		expect(new Set(keys).size).toBe(keys.length);
-		const doc = buildOpenApiDocument([...API_ROUTES, ...V5_ROUTES], {
+		const doc = buildOpenApiDocument(API_ROUTES, {
 			serverUrl: "https://api.example.com",
 			version: "5.0.0",
 		}) as { paths: Record<string, Record<string, unknown>> };

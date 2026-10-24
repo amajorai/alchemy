@@ -1,4 +1,5 @@
 import { closeDb } from "@alchemy/db";
+import { getPlan } from "@alchemy/shared/plans";
 import { initLogger } from "evlog";
 import { websocket } from "hono/bun";
 
@@ -18,6 +19,7 @@ import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
 import { createServices } from "./services";
 import { GameFirewallResolver } from "./services/game-firewalls";
+import { MaintenanceLoop } from "./services/maintenance";
 import { releaseDeletedServerNames } from "./services/server-delete";
 import { resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
@@ -69,6 +71,7 @@ const driver: ProvisionDriver =
 				// Local agents run from source: report the build the API compares against.
 				agentBuildId: () => config.agentBuildId,
 				controlPlaneUrl: config.publicApiUrl,
+				e2ePidFile: config.e2e.testRoutes,
 				repoRoot: config.repoRoot,
 				resolveWakerServerId: (location) =>
 					resolveWakerServerId(config, location),
@@ -93,11 +96,42 @@ const platformSecrets = [
 	config.adminToken,
 ];
 
+const hetzner = deps.hetzner;
 const worker = new ProvisionerWorker({
+	// v5 M3: only wakes start while the Hetzner API budget is low.
+	budget: hetzner
+		? {
+				admittedActions: () => hetzner.budget.admittedActions(),
+				isStale: () => hetzner.budget.isStale(),
+				refresh: async () => {
+					await hetzner.reader.get("/locations");
+				},
+			}
+		: null,
 	bus: deps.bus,
+	// v5 B3: capacity waits and the CPX fallback of wakes.
+	capacity:
+		config.provisionerDriver === "alchemy"
+			? {
+					fallbackServerType: async (server) => {
+						const plan = getPlan(server.planId);
+						return plan
+							? await deps.availability.fallbackServerType(plan, server.location)
+							: null;
+					},
+					onFallback: async (info) => {
+						log.error("capacity fallback wake (margin loss)", info);
+						await deps.capacity.emailOperators(
+							"Capacity fallback wake",
+							`Server ${info.serverId} (${info.planId}, ${info.location}) woke on ${info.fallbackType} because its plan's server type is sold out. This costs margin; check Hetzner stock and the plan's location list.`
+						);
+					},
+				}
+			: null,
 	driver,
 	globalConcurrency: config.provisionerGlobalConcurrency,
 	hub: deps.hub,
+	maxConcurrentJobs: config.provisionerMaxConcurrentJobs,
 	queue: deps.queue,
 	secrets: platformSecrets,
 	store: deps.store,
@@ -107,7 +141,9 @@ const usage =
 		? new UsageMeter(deps.billing.polar)
 		: null;
 
+const maintenance = new MaintenanceLoop(deps);
 runtimeState.loops = {
+	maintenance,
 	provisioner: worker,
 	scheduler: deps.scheduler,
 	...(usage ? { usage } : {}),
@@ -132,6 +168,8 @@ if (config.dnsZone) {
 }
 deps.fleet.start();
 deps.offsite.start();
+// v5: capacity alerts, account purges, retired-plan notices, waitlist retention.
+maintenance.start();
 // v3 H1: before the HTTP server listens (no agent can say hello with a
 // weak RCON password); connected agents get the config on their next ready.
 await migrateRconPasswords({
@@ -196,6 +234,7 @@ async function warnAboutStateBackups(): Promise<void> {
 const runtime: Runtime = {
 	async stop() {
 		usage?.stop();
+		maintenance.stop();
 		deps.trial.stop();
 		deps.domains.stop();
 		deps.fleet.stop();

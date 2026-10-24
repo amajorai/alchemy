@@ -1,18 +1,34 @@
 "use client";
 
-import type { GameDefinition } from "@alchemy/shared/games";
+import type { GameDefinition, GameEula } from "@alchemy/shared/games";
 import {
 	formatCents,
-	type LOCATION_LIST,
+	type LocationInfo,
 	type Plan,
+	STATIC_IP_ADDON,
 } from "@alchemy/shared/plans";
 import { Button } from "@alchemy/ui/components/button";
 import { ArrowRight, Loader2 } from "lucide-react";
 
+import { EulaCheckbox } from "@/components/eula-checkbox";
 import { GameIcon } from "@/components/game-icon";
 import { PriceTag } from "@/components/price-tag";
+import { BILLED_PER_STARTED_HOUR } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
-import type { BillingMode } from "@/lib/plans-view";
+import { type BillingMode, shortPlanName } from "@/lib/plans-view";
+import {
+	hibernatedHourlyCents,
+	monthlyTotalCents,
+	runningHourlyCents,
+} from "@/lib/static-ip";
+
+/** v5 B7: the EULA checkbox shown on the last step for games with an EULA. */
+export interface EulaChoice {
+	checked: boolean;
+	error: string | null;
+	eula: GameEula;
+	onChange: (checked: boolean) => void;
+}
 
 export function DeploySummary({
 	game,
@@ -24,16 +40,22 @@ export function DeploySummary({
 	pending,
 	submitLabel,
 	onSubmit,
+	staticIp,
+	eula,
 }: {
 	game: GameDefinition | undefined;
 	plan: Plan | undefined;
-	location: (typeof LOCATION_LIST)[number] | undefined;
+	location: LocationInfo | undefined;
 	name: string;
 	billingMode: BillingMode;
 	isLastStep: boolean;
 	pending: boolean;
 	submitLabel: string;
 	onSubmit: () => void;
+	/** v5 B2: the add-on choice; null when it isn't offered (trials). */
+	staticIp: boolean | null;
+	/** v5 B7: shown on the last step for games with an EULA. */
+	eula: EulaChoice | null;
 }) {
 	return (
 		<aside
@@ -55,7 +77,7 @@ export function DeploySummary({
 					</SummaryRow>
 					<SummaryRow label="Plan">
 						{plan
-							? `${plan.name.split(" ")[0]} · ${plan.vcpu} vCPU / ${formatMemory(plan.memoryMb)}`
+							? `${shortPlanName(plan)} · ${plan.vcpu} vCPU / ${formatMemory(plan.memoryMb)}`
 							: null}
 					</SummaryRow>
 					<SummaryRow label="Region">
@@ -69,9 +91,28 @@ export function DeploySummary({
 						) : null}
 					</SummaryRow>
 					<SummaryRow label="Name">{name.trim() || null}</SummaryRow>
+					{staticIp === null ? null : (
+						<SummaryRow label="Static IP">
+							{staticIp ? "Included" : "No · IP may change on wake"}
+						</SummaryRow>
+					)}
 				</dl>
 				<div className="border-t p-5">
-					<PriceBlock billingMode={billingMode} plan={plan} />
+					<PriceBlock
+						billingMode={billingMode}
+						plan={plan}
+						staticIp={staticIp === true}
+					/>
+					{isLastStep && eula ? (
+						<div className="mt-5 border-t pt-4">
+							<EulaCheckbox
+								checked={eula.checked}
+								error={eula.error}
+								eula={eula.eula}
+								onCheckedChange={eula.onChange}
+							/>
+						</div>
+					) : null}
 					{isLastStep ? (
 						<Button
 							className="mt-5 hidden w-full lg:inline-flex"
@@ -93,9 +134,11 @@ export function DeploySummary({
 function PriceBlock({
 	plan,
 	billingMode,
+	staticIp,
 }: {
 	plan: Plan | undefined;
 	billingMode: BillingMode;
+	staticIp: boolean;
 }) {
 	if (!plan) {
 		return (
@@ -110,7 +153,7 @@ function PriceBlock({
 				<span className="text-muted-foreground text-sm">Total</span>
 				<PriceTag className="text-right" free showNote>
 					<span className="font-mono text-sm">
-						{formatCents(plan.priceMonthlyCents)}/mo
+						{formatCents(monthlyTotalCents(plan, staticIp))}/mo
 					</span>
 				</PriceTag>
 			</div>
@@ -122,15 +165,21 @@ function PriceBlock({
 				<p className="flex items-baseline justify-between">
 					<span className="text-muted-foreground text-sm">Running</span>
 					<span className="font-semibold text-2xl tracking-[-0.04em]">
-						{formatRate(plan.priceHourlyCents)}/h
+						{formatRate(runningHourlyCents(plan, staticIp))}/h
 					</span>
 				</p>
 				<p className="mt-1 flex items-baseline justify-between text-muted-foreground text-xs">
 					<span>Hibernated</span>
-					<span>{formatRate(plan.priceHibernatedHourlyCents)}/h</span>
+					<span>{formatRate(hibernatedHourlyCents(plan, staticIp))}/h</span>
 				</p>
+				{staticIp ? (
+					<p className="mt-1 text-muted-foreground text-xs">
+						Includes the static IP at{" "}
+						{formatRate(STATIC_IP_ADDON.priceHourlyCents)}/h.
+					</p>
+				) : null}
 				<p className="mt-2 text-muted-foreground text-xs">
-					Metered hourly via Polar.
+					Metered via Polar. {BILLED_PER_STARTED_HOUR}
 				</p>
 			</>
 		);
@@ -141,11 +190,17 @@ function PriceBlock({
 				<span className="text-muted-foreground text-sm">Total</span>
 				<span>
 					<span className="font-semibold text-2xl tracking-[-0.04em]">
-						{formatCents(plan.priceMonthlyCents)}
+						{formatCents(monthlyTotalCents(plan, staticIp))}
 					</span>
 					<span className="text-muted-foreground text-xs">/mo</span>
 				</span>
 			</p>
+			{staticIp ? (
+				<p className="mt-1 text-muted-foreground text-xs">
+					{shortPlanName(plan)} {formatCents(plan.priceMonthlyCents)} + static
+					IP {formatCents(STATIC_IP_ADDON.priceMonthlyCents)}
+				</p>
+			) : null}
 			<p className="mt-1 text-muted-foreground text-xs">
 				Billed monthly via Polar. Cancel any time.
 			</p>
@@ -171,14 +226,18 @@ function SummaryRow({
 }
 
 /** Short price for the mobile bar ("$14.99/mo", "$0.022/h", "Free during beta"). */
-function shortPrice(plan: Plan, billingMode: BillingMode): string {
+function shortPrice(
+	plan: Plan,
+	billingMode: BillingMode,
+	staticIp: boolean
+): string {
 	if (billingMode === "free") {
 		return "Free during beta";
 	}
 	if (billingMode === "usage") {
-		return `${formatRate(plan.priceHourlyCents)}/h`;
+		return `${formatRate(runningHourlyCents(plan, staticIp))}/h`;
 	}
-	return `${formatCents(plan.priceMonthlyCents)}/mo`;
+	return `${formatCents(monthlyTotalCents(plan, staticIp))}/mo`;
 }
 
 /**
@@ -194,10 +253,12 @@ export function MobileDeployBar({
 	isLastStep,
 	pending,
 	submitLabel,
+	staticIp,
 }: {
 	game: GameDefinition | undefined;
 	plan: Plan | undefined;
 	billingMode: BillingMode;
+	staticIp: boolean;
 	canContinue: boolean;
 	formId: string;
 	isLastStep: boolean;
@@ -212,12 +273,14 @@ export function MobileDeployBar({
 			<div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
 				<div className="min-w-0 text-[13px]">
 					<p className="truncate font-medium">
-						{[game?.shortName, plan?.name.split(" ")[0]]
+						{[game?.shortName, plan ? shortPlanName(plan) : undefined]
 							.filter(Boolean)
 							.join(" · ") || "Choose a game"}
 					</p>
 					<p className="truncate font-mono text-muted-foreground text-xs">
-						{plan ? shortPrice(plan, billingMode) : "Pricing after a plan"}
+						{plan
+							? shortPrice(plan, billingMode, staticIp)
+							: "Pricing after a plan"}
 					</p>
 				</div>
 				<Button

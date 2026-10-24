@@ -1,5 +1,11 @@
 import { GAME_LIST } from "@alchemy/shared/games";
-import { formatCents, LOCATION_LIST, PLAN_LIST } from "@alchemy/shared/plans";
+import {
+	formatCents,
+	LOCATION_LIST,
+	SELLABLE_PLAN_LIST,
+	STATIC_IP_ADDON,
+	TRIAL,
+} from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
 import {
@@ -16,25 +22,36 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+import { JsonLd } from "@/components/json-ld";
 import { Faq, type FaqItem } from "@/components/marketing/faq";
 import { GameCard } from "@/components/marketing/game-card";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { TerminalDemo } from "@/components/marketing/terminal-demo";
 import { SiteFooter } from "@/components/site-footer";
-import { gameNamesSentence, READY_IN } from "@/lib/copy";
-import { POPULAR_PLAN_ID } from "@/lib/plans-view";
+import { comingSoonSummary } from "@/lib/availability";
+import {
+	gameNamesSentence,
+	MAX_FIRST_BOOT_MINUTES,
+	READY_IN,
+} from "@/lib/copy";
+import { formatRate } from "@/lib/format";
+import { cpuLabel, POPULAR_PLAN_ID } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
+import { faqJsonLd } from "@/lib/structured-data";
+
+/** Regions open for new servers (v5: EU first; US and Asia coming soon). */
+const OPEN_LOCATIONS = LOCATION_LIST.filter((location) => !location.comingSoon);
 
 const FEATURES = [
 	{
 		description:
-			"Every server is its own virtual machine with its own RAM and a persistent disk for game data. No noisy neighbours sharing a container host.",
+			"Every server is its own virtual machine with its own RAM and a persistent disk for game data, not a container on a crowded host. Shared-vCPU plans share host CPU time.",
 		icon: Cpu,
 		title: "A VM per server",
 	},
 	{
 		description:
-			"Idle servers hibernate automatically: the machine shuts down, your world stays on its disk, your address is kept, and it wakes on demand.",
+			"Idle servers hibernate automatically: the machine shuts down, your world stays on its disk, and it wakes on demand. Add a static IP to keep the address and wake when players join.",
 		icon: MoonStar,
 		title: "Scale-to-zero hibernation",
 	},
@@ -103,12 +120,12 @@ const STEPS = [
 
 const FAQ: FaqItem[] = [
 	{
-		answer: `When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and shut the machine down. Your disk (world, configs, mods) and your address are kept, so you only pay the small hibernated rate. Waking it starts the machine again with the same disk in ${READY_IN}.`,
+		answer: `When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and shut the machine down. Your disk (world, configs, mods) is kept, so you only pay the small hibernated rate. Waking it starts a new machine with the same disk in ${READY_IN}. Without the Static IP add-on the IP address may change on each wake.`,
 		question: "What exactly happens when a server hibernates?",
 	},
 	{
 		answer:
-			"No. Each server is a dedicated virtual machine with its own memory and disk. Plans with dedicated vCPU (Inferno and Titan) also reserve physical cores for you.",
+			"Each server is its own virtual machine with its own memory and disk; nobody else runs anything on it. Our plans use shared vCPUs, which means the machine shares host CPU time with other virtual machines, so CPU performance can vary slightly at busy times.",
 		question: "Is my server shared with other customers?",
 	},
 	{
@@ -117,13 +134,7 @@ const FAQ: FaqItem[] = [
 		question: "Can I install mods, plugins and custom maps?",
 	},
 	{
-		answer: `We currently run in ${LOCATION_LIST.length} locations: ${LOCATION_LIST.map((l) => l.city).join(", ")}. Shared-vCPU plans (${PLAN_LIST.filter(
-			(p) => !p.dedicatedCpu
-		)
-			.map((p) => p.name)
-			.join(
-				", "
-			)}) are available in the EU locations only; dedicated-vCPU plans run everywhere.`,
+		answer: `New servers run in Europe: ${OPEN_LOCATIONS.map((l) => l.city).join(", ")}. ${comingSoonSummary()} are coming soon; join the waitlist in the deploy wizard and we'll email you when they open. If a plan is sold out in a region, you can pick another region or join its waitlist.`,
 		question: "Which regions are available?",
 	},
 	{
@@ -133,15 +144,27 @@ const FAQ: FaqItem[] = [
 	},
 	{
 		answer:
-			"For Counter-Strike 2 and Team Fortress 2, Valve requires a Game Server Login Token for public listing. You can paste one during setup or later in startup variables; private/LAN-style play works without it.",
+			"For Counter-Strike 2, yes: without a Game Server Login Token the server is LAN-only and nobody can join over the internet. For Team Fortress 2 players can join without one, but the server isn't listed reliably in the server browser. Create a token at steamcommunity.com/dev/managegameservers and paste it during setup or later in startup variables.",
 		question: "Do I need a Steam GSLT?",
+	},
+	{
+		answer: `It's an optional add-on (${formatCents(STATIC_IP_ADDON.priceMonthlyCents)}/mo, or ${formatRate(STATIC_IP_ADDON.priceHourlyCents)}/h on usage billing) that gives the server a fixed IP address. It keeps the same address across hibernation and lets players wake a sleeping server just by joining. Without it the address may change each time the server wakes. Free trial servers don't include it.`,
+		question: "What does the Static IP add-on do?",
+	},
+	{
+		answer: `Usage billing charges each started hour the machine runs, because our provider bills whole hours: a 10-minute session counts as one hour. Hibernated hours are charged at the much lower hibernated rate. The free trial includes ${TRIAL.freeHours} running hours.`,
+		question: "How is usage billing rounded?",
 	},
 ];
 
 export default function Home() {
-	const cheapest = Math.min(...PLAN_LIST.map((p) => p.priceMonthlyCents));
-	const cheapestHourly = Math.min(...PLAN_LIST.map((p) => p.priceHourlyCents));
-	const teaserPlans = PLAN_LIST.slice(0, 3);
+	const cheapest = Math.min(
+		...SELLABLE_PLAN_LIST.map((p) => p.priceMonthlyCents)
+	);
+	const cheapestHourly = Math.min(
+		...SELLABLE_PLAN_LIST.map((p) => p.priceHourlyCents)
+	);
+	const teaserPlans = SELLABLE_PLAN_LIST.slice(0, 3);
 
 	return (
 		<>
@@ -157,15 +180,16 @@ export default function Home() {
 						href={routes.pricing}
 					>
 						<span className="size-1.5 rounded-full bg-emerald-500" />
-						Usage pricing from {formatCents(cheapestHourly)}/hour
+						Usage pricing from {formatRate(cheapestHourly)}/hour
 						<ArrowRight className="size-3" />
 					</Link>
 					<h1 className="mx-auto mt-8 max-w-4xl text-balance font-semibold text-[44px] leading-[1.02] tracking-[-0.045em] sm:text-7xl">
 						Game servers that deploy like Vercel.
 					</h1>
 					<p className="mx-auto mt-6 max-w-xl text-balance text-base text-muted-foreground leading-relaxed sm:text-lg">
-						{gameNamesSentence()} on isolated machines, ready in {READY_IN}.
-						Full panel, live console, scale-to-zero.
+						{gameNamesSentence()} on isolated machines, online within{" "}
+						{MAX_FIRST_BOOT_MINUTES} minutes. Full panel, live console,
+						scale-to-zero.
 					</p>
 					<div className="mt-10 flex flex-wrap justify-center gap-3">
 						<Link
@@ -198,8 +222,8 @@ export default function Home() {
 						<div className="px-5">
 							<dt className="sr-only">Regions</dt>
 							<dd>
-								<span className="text-foreground">{LOCATION_LIST.length}</span>
-								<span className="text-muted-foreground"> regions</span>
+								<span className="text-foreground">{OPEN_LOCATIONS.length}</span>
+								<span className="text-muted-foreground"> EU regions</span>
 							</dd>
 						</div>
 						<div className="px-5">
@@ -258,12 +282,15 @@ export default function Home() {
 						<ul className="flex flex-wrap gap-2">
 							{LOCATION_LIST.map((loc) => (
 								<li
-									className="flex items-center gap-2 rounded-full border px-3 py-1 text-[13px]"
+									className={cn(
+										"flex items-center gap-2 rounded-full border px-3 py-1 text-[13px]",
+										loc.comingSoon && "border-dashed text-muted-foreground"
+									)}
 									key={loc.id}
 								>
 									{loc.city}
 									<span className="font-mono text-muted-foreground text-xs">
-										{loc.id}
+										{loc.comingSoon ? "soon" : loc.id}
 									</span>
 								</li>
 							))}
@@ -324,13 +351,11 @@ export default function Home() {
 									<span className="text-muted-foreground text-sm">/mo</span>
 								</p>
 								<p className="mt-2 font-mono text-muted-foreground text-xs">
-									{formatCents(plan.priceHourlyCents)}/h running ·{" "}
-									{formatCents(plan.priceHibernatedHourlyCents)}/h hibernated
+									{formatRate(plan.priceHourlyCents)}/h running ·{" "}
+									{formatRate(plan.priceHibernatedHourlyCents)}/h hibernated
 								</p>
 								<ul className="mt-6 space-y-2 border-t pt-6 text-muted-foreground text-sm">
-									<li>
-										{plan.vcpu} vCPU{plan.dedicatedCpu ? " (dedicated)" : ""}
-									</li>
+									<li>{cpuLabel(plan)}</li>
 									<li>{plan.memoryMb / 1024} GB RAM</li>
 									<li>{plan.volumeGb} GB persistent volume</li>
 								</ul>
@@ -345,7 +370,7 @@ export default function Home() {
 							)}
 							href={routes.pricing}
 						>
-							Compare all {PLAN_LIST.length} plans <ArrowRight />
+							Compare all {SELLABLE_PLAN_LIST.length} plans <ArrowRight />
 						</Link>
 					</div>
 				</Section>
@@ -363,6 +388,7 @@ export default function Home() {
 						title="Questions, answered"
 					/>
 					<Faq items={FAQ} />
+					<JsonLd data={faqJsonLd(FAQ)} />
 				</Section>
 			</div>
 

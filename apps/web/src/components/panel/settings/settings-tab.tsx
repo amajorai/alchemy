@@ -58,6 +58,7 @@ import { groupVariables } from "@/lib/panel/mods";
 import { panelKeys } from "@/lib/panel/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
+import { autoWakeBlockedReason } from "@/lib/static-ip";
 import { useWakerAvailable } from "@/lib/use-billing";
 
 import { agentAvailable, usePanel } from "../panel-context";
@@ -69,6 +70,7 @@ import { PlanCard } from "./plan-card";
 import { PortsCard } from "./ports-card";
 import { PublicStatusCard } from "./public-status-card";
 import { SftpCard } from "./sftp-card";
+import { StaticIpCard } from "./static-ip-card";
 import { useServerUpdate } from "./use-server-update";
 import { VariablesCard } from "./variables-card";
 import { VersionCard } from "./version-card";
@@ -162,7 +164,7 @@ function GeneralCard() {
 }
 
 function AutoHibernateCard() {
-	const { server, plan } = usePanel();
+	const { server, plan, can } = usePanel();
 	const switchId = useId();
 	const wakeId = useId();
 	const minutesId = useId();
@@ -184,7 +186,10 @@ function AutoHibernateCard() {
 	const hibernateDirty =
 		enabled !== server.autoHibernate.enabled ||
 		parsed !== server.autoHibernate.idleMinutes;
-	const wakeDirty = wakerAvailable && autoWake !== savedWake;
+	// v5 B2: auto-wake needs the Static IP add-on; trials never wake on connect.
+	const wakeBlocked = autoWakeBlockedReason(server);
+	const showWake = wakerAvailable && !server.trial;
+	const wakeDirty = showWake && wakeBlocked === null && autoWake !== savedWake;
 	const dirty = hibernateDirty || wakeDirty;
 	const onMinutes = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
@@ -229,8 +234,8 @@ function AutoHibernateCard() {
 						Hibernate automatically when nobody is online. The server shuts down
 						and only its files are kept (
 						{formatRate(plan.priceHibernatedHourlyCents)}
-						/h instead of {formatRate(plan.priceHourlyCents)}/h). Wake it from
-						here, the dashboard or the app.
+						/h instead of {formatRate(plan.priceHourlyCents)}/h on usage
+						billing). Wake it from here, the dashboard or the app.
 					</CardDescription>
 				</CardHeader>
 				<CardContent className="grid gap-4 py-4">
@@ -268,20 +273,37 @@ function AutoHibernateCard() {
 							</p>
 						)}
 					</div>
-					{wakerAvailable ? (
+					{showWake ? (
 						<div className="flex items-start gap-3 border-t pt-4">
 							<Switch
-								checked={autoWake}
+								aria-describedby={`${wakeId}-hint`}
+								checked={autoWake && wakeBlocked === null}
+								disabled={wakeBlocked !== null}
 								id={wakeId}
 								onCheckedChange={onWakeSwitch}
 							/>
-							<Label className="grid gap-0.5" htmlFor={wakeId}>
-								<span>Auto-wake on connect</span>
-								<span className="font-normal text-muted-foreground text-xs">
-									While hibernated, players see "Sleeping — join to wake".
-									Joining starts the server in {READY_IN}.
+							<div className="grid gap-0.5">
+								<Label htmlFor={wakeId}>Auto-wake on connect</Label>
+								<span
+									className="text-muted-foreground text-xs"
+									id={`${wakeId}-hint`}
+								>
+									{wakeBlocked ?? (
+										<>
+											While hibernated, players see "Sleeping — join to wake".
+											Joining starts the server in {READY_IN}.
+										</>
+									)}
 								</span>
-							</Label>
+								{wakeBlocked && can("billing") ? (
+									<a
+										className="text-xs underline underline-offset-2 hover:text-foreground"
+										href="#static-ip"
+									>
+										Add a static IP
+									</a>
+								) : null}
+							</div>
 						</div>
 					) : null}
 				</CardContent>
@@ -651,6 +673,7 @@ export function SettingsTab() {
 			{can("billing") ? (
 				<>
 					<PlanCard />
+					<StaticIpCard />
 					<BillingCard />
 				</>
 			) : null}

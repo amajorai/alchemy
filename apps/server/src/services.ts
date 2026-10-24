@@ -175,6 +175,11 @@ export function createLimits(): AppDeps["limits"] {
 			capacity: SUBDOMAIN_CHECKS_PER_MINUTE,
 			refillPerSecond: SUBDOMAIN_CHECKS_PER_MINUTE / 60,
 		}),
+		// v5 B3/M5: waitlist sign-ups, per client IP.
+		waitlist: new TokenBucketLimiter({
+			capacity: 10,
+			refillPerSecond: 10 / HOUR_SECONDS,
+		}),
 		wake: new TokenBucketLimiter({
 			capacity: WAKE_REQUESTS_PER_MINUTE,
 			refillPerSecond: WAKE_REQUESTS_PER_MINUTE / 60,

@@ -2,8 +2,8 @@ import { GAME_LIST, type GameVariable, getGame } from "@alchemy/shared/games";
 import {
 	formatCents,
 	gameMemoryMb,
-	PLAN_LIST,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
 } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
@@ -24,9 +24,9 @@ import { notFound } from "next/navigation";
 import { GameIcon } from "@/components/game-icon";
 import { Section } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
-import { READY_IN } from "@/lib/copy";
+import { firstBootText } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
-import { isRecommendedPlan } from "@/lib/plans-view";
+import { cpuLabel, isRecommendedPlan } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
 
 export const dynamicParams = false;
@@ -45,7 +45,8 @@ export async function generateMetadata({
 		return {};
 	}
 	return {
-		description: `${game.name} server hosting on dedicated machines. ${game.description}`,
+		alternates: { canonical: routes.game(game.id) },
+		description: `${game.name} server hosting, each server on its own virtual machine. ${game.description}`,
 		title: `${game.name} server hosting`,
 	};
 }
@@ -77,7 +78,9 @@ export default async function GamePage({
 	if (!game) {
 		notFound();
 	}
-	const plans = PLAN_LIST.filter((plan) => planSupportsGame(plan, game));
+	const plans = SELLABLE_PLAN_LIST.filter((plan) =>
+		planSupportsGame(plan, game)
+	);
 	// The recommended plan first, then the other compatible plans by price.
 	const featured = [
 		...plans.filter((plan) => isRecommendedPlan(plan, game)),
@@ -100,7 +103,7 @@ export default async function GamePage({
 						<span className="label-caps">{game.shortName} hosting</span>
 					</div>
 					<h1 className="mt-8 max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
-						{game.name} servers, deployed in {READY_IN}
+						{game.name} servers, online in {firstBootText(game)}
 					</h1>
 					<p className="mt-5 max-w-2xl text-base text-muted-foreground leading-relaxed sm:text-lg">
 						{game.description}
@@ -268,7 +271,7 @@ export default async function GamePage({
 												) : null}
 											</span>
 											<span className="block text-muted-foreground text-xs">
-												{plan.vcpu} vCPU · {formatMemory(gameMemoryMb(plan))}{" "}
+												{cpuLabel(plan)} · {formatMemory(gameMemoryMb(plan))}{" "}
 												for the game
 											</span>
 										</span>

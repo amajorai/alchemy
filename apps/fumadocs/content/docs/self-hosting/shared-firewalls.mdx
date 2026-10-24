@@ -1,0 +1,74 @@
+---
+title: Shared firewalls
+description: The CustomerBase stack with one Hetzner Firewall per game, how game servers use it, and migrating from per-server Firewalls.
+icon: Shield
+---
+
+Hetzner allows **50 Firewalls per project**. With one Firewall per game server the
+platform would stop at about 45 customers. Instead, the **CustomerBase** stack
+creates **one Firewall per catalog game**, and every game server of that game uses
+it.
+
+| | Before | With CustomerBase |
+| --- | --- | --- |
+| Firewalls | 1 per game server | 4 (one per game) + 1 control + 1 per waker + small extras Firewalls |
+| A game's port list changes | Every server redeployed | One CustomerBase deploy |
+
+## What CustomerBase creates
+
+`packages/infra/src/customer-base.ts`, deployed with the **customer** project token:
+
+- One `Hetzner.Firewall` per catalog game, labelled
+  `alchemy-game-cloud/role=game-firewall` and `alchemy-game-cloud/game=<game id>`,
+  with the game's public ports (tcp and udp), ICMP, and SSH.
+- SSH (tcp/22) is allowed from, in order: `GS_SSH_ALLOWED_CIDRS` when set; else the
+  control VM's IPv4 `/32`, looked up by its `alchemy-game-cloud/role=control-plane`
+  label with `PLATFORM_HCLOUD_TOKEN`; else anywhere, with a warning at plan time.
+  Alchemy deploys the agent over SSH, so the control plane must always be allowed.
+
+```bash
+HCLOUD_TOKEN=$PROVISIONER_HCLOUD_TOKEN PLATFORM_HCLOUD_TOKEN=… \
+  bun packages/infra/node_modules/alchemy/bin/cli.js deploy \
+  --config packages/infra/src/customer-base.ts --stage prod --yes --no-input
+```
+
+Deploy it after the Platform stack, and again whenever:
+
+- the control VM is replaced (its IPv4 changes);
+- a game's ports change in `packages/shared/src/games.ts`;
+- a game is added to the catalog.
+
+## How game servers use it
+
+The provisioner finds each game's Firewall id by label with the customer token, or
+from `GS_GAME_FIREWALL_IDS` (for example `minecraft-java=123,cs2=456`) when you want
+to pin them. It passes `GS_FIREWALL_ID` to the game server stack, which then:
+
+- attaches the shared Firewall to the VM instead of declaring its own;
+- declares a small per-server "extras" Firewall only when the server has
+  [extra ports](/docs/panel/extra-ports) or SFTP enabled;
+- on the first deploy after the switch, deletes the server's old per-server Firewall
+  once the VM uses the shared one.
+
+Without a game Firewall (CustomerBase not deployed yet), servers keep their own
+per-server Firewall as before, so the switch can happen at any time.
+
+## Migrating existing servers
+
+1. Deploy CustomerBase.
+2. Check the four Firewalls exist:
+   `hcloud firewall list -l alchemy-game-cloud/role=game-firewall`.
+3. Existing servers move over on their next deploy: wake, plan change, redeploy or
+   network change. To move the running ones now, start a fleet rollout in `/admin`
+   with the selector widened from "outdated only" to all servers (see
+   [Redeploying the fleet](/docs/self-hosting/operations#redeploying-the-fleet)).
+4. Watch the Firewall count fall in the [capacity gauge](/docs/self-hosting/hetzner-limits#the-capacity-gauge).
+
+Hibernated servers keep their old per-server Firewall (it still counts against the
+limit) until their next deploy, usually the next wake, deletes it.
+
+## Verifying
+
+From outside, only the game's public ports answer. From any host other than the
+control plane, `nc -vz <server ip> 22` must time out. On Hetzner, the Firewall's
+"applied to" list shows the game's running VMs.

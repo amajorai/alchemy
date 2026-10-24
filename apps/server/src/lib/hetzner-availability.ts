@@ -8,22 +8,12 @@ import {
 } from "@alchemy/shared/availability";
 import { type LocationId, PLAN_LIST, type Plan } from "@alchemy/shared/plans";
 
+import { capacityFallbackServerTypes } from "@alchemy/infra/server-types";
+
 import type { HetznerReader } from "./hetzner-api";
 import { createLogger, errorMessage } from "./logger";
 
 const log = createLogger("hetzner-availability");
-
-const MB_PER_GB = 1024;
-/** CPX types a capacity fallback may use, most preferred (cheapest) first. */
-const CPX_TYPE = /^cpx\d{1,3}$/;
-
-/** Fields of a server type the CPX fallback reads (the schema is loose). */
-interface ServerTypeFacts {
-	architecture?: string;
-	cpu_type?: string;
-	memory?: number;
-	name: string;
-}
 
 interface Snapshot {
 	at: number;
@@ -128,32 +118,21 @@ export class HetznerAvailability {
 			return null;
 		}
 		const now = new Date(this.now());
-		const candidates = snapshot.response.server_types
-			.filter((type) => {
-				const facts = type as unknown as ServerTypeFacts;
-				return (
-					CPX_TYPE.test(type.name) &&
-					type.name !== plan.hetznerServerType &&
-					(facts.architecture ?? "x86") === "x86" &&
-					typeof facts.memory === "number" &&
-					Math.round(facts.memory * MB_PER_GB) === plan.memoryMb
-				);
-			})
-			.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
-		for (const type of candidates) {
+		// Infra's preference order; each must exist and be in stock here.
+		for (const name of capacityFallbackServerTypes(plan)) {
+			const type = snapshot.response.server_types.find(
+				(candidate) => candidate.name === name
+			);
+			if (!type) {
+				continue;
+			}
 			const stock = planAvailabilityFromServerTypes(
 				{ server_types: [type] },
 				now,
-				[
-					{
-						...plan,
-						hetznerServerType: type.name,
-						locations: [location],
-					},
-				]
+				[{ ...plan, hetznerServerType: name, locations: [location] }]
 			);
 			if ((stock[plan.id] ?? []).includes(location)) {
-				return type.name;
+				return name;
 			}
 		}
 		return null;

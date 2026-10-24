@@ -1,7 +1,7 @@
 import type { GameServerDto } from "@alchemy/shared/api";
 import { Ionicons } from "@expo/vector-icons";
 import { openBrowserAsync } from "expo-web-browser";
-import { cn, useThemeColor, useToast } from "heroui-native";
+import { Button, cn, useThemeColor, useToast } from "heroui-native";
 import { useCallback } from "react";
 import { Pressable, Text, View } from "react-native";
 
@@ -13,6 +13,7 @@ import {
 	type TrialInfo,
 	trialBanner,
 } from "@/lib/server-extras";
+import { addressNotice, eulaNotice, serverPanelUrl } from "@/lib/v5";
 
 import { ENV } from "../src/env";
 
@@ -134,5 +135,91 @@ export function PublicStatusLink({
 				<Ionicons color={accent} name="open-outline" size={14} />
 			</View>
 		</Pressable>
+	);
+}
+
+/** "The address may change when the server wakes" without a static IP (v5 B2). */
+export function AddressNotice({
+	server,
+}: {
+	server: Pick<GameServerDto, "staticIp" | "trial">;
+}) {
+	const muted = useThemeColor("muted");
+	const notice = addressNotice(server);
+	if (!notice) {
+		return null;
+	}
+	return (
+		<View className="flex-row items-start gap-2">
+			<Ionicons color={muted} name="information-circle-outline" size={14} />
+			<Text className="flex-1 text-muted text-xs">{notice}</Text>
+		</View>
+	);
+}
+
+/**
+ * Minecraft EULA prompt (v5 B7): the server cannot start until its owner
+ * accepts the EULA, which happens in the web panel.
+ */
+export function EulaNotice({
+	server,
+}: {
+	server: Pick<GameServerDto, "eula" | "id">;
+}) {
+	const { toast } = useToast();
+	const warning = useThemeColor("warning");
+	const view = eulaNotice(server);
+	const panelUrl = serverPanelUrl(server, ENV.EXPO_PUBLIC_WEB_URL);
+	const open = useCallback(
+		async (url: string, failure: string) => {
+			try {
+				await openBrowserAsync(url);
+			} catch (error) {
+				toast.show({
+					description: errorMessage(error),
+					label: failure,
+					variant: "danger",
+				});
+			}
+		},
+		[toast]
+	);
+	const openPanel = useCallback(() => {
+		if (panelUrl) {
+			open(panelUrl, "Couldn't open the web panel");
+		}
+	}, [open, panelUrl]);
+	const eulaUrl = view?.eulaUrl;
+	const openEula = useCallback(() => {
+		if (eulaUrl) {
+			open(eulaUrl, "Couldn't open the EULA");
+		}
+	}, [eulaUrl, open]);
+	if (!view) {
+		return null;
+	}
+	return (
+		<View
+			accessibilityRole="alert"
+			className="gap-2 rounded-md border border-warning/40 p-3"
+		>
+			<View className="flex-row gap-3">
+				<Ionicons color={warning} name="document-text-outline" size={18} />
+				<View className="flex-1 gap-0.5">
+					<Text className="font-medium text-sm text-warning">{view.title}</Text>
+					<Text className="text-muted text-xs">{view.message}</Text>
+				</View>
+			</View>
+			<View className="flex-row flex-wrap gap-2">
+				{panelUrl ? (
+					<Button onPress={openPanel} size="sm" variant="primary">
+						<Button.Label>Accept in web panel</Button.Label>
+					</Button>
+				) : null}
+				<Button onPress={openEula} size="sm" variant="secondary">
+					<Button.Label>Read the EULA</Button.Label>
+				</Button>
+			</View>
+		</View>
 	);
 }

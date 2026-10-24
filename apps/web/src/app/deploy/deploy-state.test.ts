@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { GAMES } from "@alchemy/shared/games";
-import { PLANS } from "@alchemy/shared/plans";
+import { TRIAL } from "@alchemy/shared/plans";
 
 import {
 	buildCreateInput,
@@ -13,7 +13,7 @@ import {
 	isLocationAllowed,
 	isPlanAllowed,
 	maxReachableStep,
-	partitionLocations,
+	withTrial,
 } from "./deploy-state";
 
 const suggest = () => "Suggested";
@@ -68,7 +68,10 @@ describe("deploy-state", () => {
 	test("checks the plan/region pair", () => {
 		expect(isLocationAllowed("spark", "fsn1")).toBe(true);
 		expect(isLocationAllowed("spark", "ash")).toBe(false);
-		expect(isLocationAllowed("titan", "ash")).toBe(true);
+		// v5: retired plans and coming-soon regions are never offered.
+		expect(isLocationAllowed("titan", "ash")).toBe(false);
+		expect(isLocationAllowed("titan", "fsn1")).toBe(false);
+		expect(isLocationAllowed("colossus", "nbg1")).toBe(true);
 		expect(isLocationAllowed(null, "ash")).toBe(false);
 		const result = buildCreateInput({
 			gameId: "tf2",
@@ -166,16 +169,69 @@ describe("deploy-state", () => {
 		expect(junk.step).toBe(0);
 	});
 
-	test("regions are split into available and unavailable (U7)", () => {
-		const { available, unavailable } = partitionLocations(PLANS.spark);
-		expect(
-			available.every((loc) => PLANS.spark.locations.includes(loc.id))
-		).toBe(true);
-		expect(unavailable.map((loc) => loc.id).sort()).toEqual([
-			"ash",
-			"hil",
-			"sin",
-		]);
-		expect(partitionLocations(undefined).unavailable).toEqual([]);
+	test("v5: retired plans are not offered for new servers", () => {
+		expect(isPlanAllowed("inferno", "minecraft-java")).toBe(false);
+		expect(isPlanAllowed("colossus", "cs2")).toBe(true);
+		const state = initialDeployState(
+			new URLSearchParams("game=cs2&plan=titan&location=ash"),
+			suggest
+		);
+		// Titan is retired and Ashburn is coming soon: both dropped.
+		expect(state.draft.planId).toBe("blaze");
+		expect(state.draft.location).toBeNull();
+	});
+
+	test("v5 B7: Minecraft needs the EULA accepted", () => {
+		const draft = {
+			gameId: "minecraft-java" as const,
+			location: "nbg1" as const,
+			name: "Survival",
+			planId: "ember" as const,
+			variables: defaultVariables(GAMES["minecraft-java"]),
+		};
+		const refused = buildCreateInput(draft);
+		expect(refused.ok).toBe(false);
+		if (!refused.ok) {
+			expect(Object.keys(refused.errors)).toEqual(["acceptEula"]);
+		}
+		const accepted = buildCreateInput({ ...draft, acceptEula: true });
+		expect(accepted.ok).toBe(true);
+		if (accepted.ok) {
+			expect(accepted.input.acceptEula).toBe(true);
+			expect("staticIp" in accepted.input).toBe(false);
+		}
+		// Games without an EULA never send the flag.
+		const tf2 = buildCreateInput({
+			acceptEula: true,
+			gameId: "tf2",
+			location: "fsn1",
+			name: "Pubs",
+			planId: "spark",
+			variables: defaultVariables(GAMES.tf2),
+		});
+		expect(tf2.ok).toBe(true);
+		expect(tf2.ok && "acceptEula" in tf2.input).toBe(false);
+	});
+
+	test("v5 B2: the static IP add-on is sent, but never for trials", () => {
+		const draft = {
+			acceptEula: true,
+			gameId: "minecraft-java" as const,
+			location: "nbg1" as const,
+			name: "Survival",
+			planId: "ember" as const,
+			staticIp: true,
+			variables: defaultVariables(GAMES["minecraft-java"]),
+		};
+		const paid = buildCreateInput(draft);
+		expect(paid.ok && paid.input.staticIp).toBe(true);
+		const trial = withTrial(draft, true);
+		expect(trial.staticIp).toBe(false);
+		expect(trial.planId).toBe(TRIAL.planId);
+		const built = buildCreateInput(trial);
+		expect(built.ok && "staticIp" in built.input).toBe(false);
+		const params = deploySearchParams(draft, 3);
+		expect(params.get("staticIp")).toBe("1");
+		expect(initialDeployState(params, suggest).draft.staticIp).toBe(true);
 	});
 });

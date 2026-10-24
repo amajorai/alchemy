@@ -19,6 +19,37 @@ import {
 const log = createLogger("provisioner.alchemy");
 
 export const ALCHEMY_TIMEOUT_MS = 30 * 60_000;
+/** v5 H13: wait before rerunning a deploy whose SSH was not up yet. */
+export const SSH_RETRY_DELAY_MS = 30_000;
+const SSH_NOT_READY = /ssh exited (?:with code )?255|Connection refused|banner/i;
+
+/** v5 H13: whether a failed deploy's output says SSH was not up yet. */
+export function isSshNotReady(output: string): boolean {
+	return SSH_NOT_READY.test(stripAnsi(output));
+}
+
+/** A failed CLI run, with its output (for the SSH retry). */
+export class CliFailure extends Error {
+	readonly output: string;
+
+	constructor(message: string, output: string) {
+		super(message);
+		this.name = "CliFailure";
+		this.output = output;
+	}
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(done, ms);
+		function done() {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", done);
+			resolve();
+		}
+		signal.addEventListener("abort", done, { once: true });
+	});
+}
 const KILL_GRACE_MS = 15_000;
 /** How long a fresh VM may take to boot, run cloud-init (Bun + docker) and say hello. */
 export const AGENT_CONNECT_TIMEOUT_MS = 10 * 60_000;
@@ -54,6 +85,8 @@ export interface AlchemyDriverOptions {
 	 */
 	resolveWakerServerId?: (location: string) => Promise<string | null>;
 	sshKeys: string | null;
+	/** v5 H13: delay before the SSH retry (tests); default 30 s. */
+	sshRetryDelayMs?: number;
 	/**
 	 * v5 B4: the shared Firewall of a game (`GS_FIREWALL_ID`), or null while
 	 * CustomerBase has none for it (the stage keeps its own Firewall).
@@ -260,6 +293,62 @@ export class AlchemyDriver implements ProvisionDriver {
 		ctx.log(
 			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`
 		);
+		let output: string;
+		try {
+			output = await this.runCli(ctx, command, cliAction);
+		} catch (error) {
+			// v5 H13: a fresh VM whose SSH is not up yet fails the first
+			// apply; resources are adopted by id or name, so rerun once.
+			if (
+				!(error instanceof CliFailure) ||
+				cliAction !== "deploy" ||
+				ctx.signal.aborted ||
+				!isSshNotReady(error.output)
+			) {
+				throw error;
+			}
+			ctx.log(
+				`SSH was not ready on the new VM; retrying the deploy once in ${Math.round((this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS) / 1000)}s`
+			);
+			await abortableDelay(this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS, ctx.signal);
+			if (ctx.signal.aborted) {
+				throw new Error(`alchemy ${cliAction} was aborted`);
+			}
+			output = await this.runCli(ctx, command, cliAction);
+		}
+		if (cliAction === "destroy") {
+			return {
+				hetzner: {
+					firewallId: null,
+					floatingIpId: null,
+					serverId: null,
+					volumeGb: null,
+					volumeId: null,
+				},
+				ipv4: null,
+				ipv6: null,
+				wakerServerId: null,
+			};
+		}
+		const outputs = parseStackOutputs(output);
+		log.info("alchemy deploy finished", {
+			outputs,
+			serverId: ctx.server._id.toString(),
+			stage,
+		});
+		const result = deployResult(ctx, outputs, wakerServerId);
+		if (startsVm(ctx.action) && !keepsVmDown(ctx)) {
+			await this.awaitAgent(ctx, result);
+		}
+		return result;
+	}
+
+	/** Run the alchemy CLI once; resolves with its output, throws `CliFailure`. */
+	private async runCli(
+		ctx: DriverContext,
+		command: { cmd: string[]; cwd: string; env: Record<string, string> },
+		cliAction: "deploy" | "destroy"
+	): Promise<string> {
 		const proc = Bun.spawn(command.cmd, {
 			cwd: command.cwd,
 			env: command.env,
@@ -315,39 +404,16 @@ export class AlchemyDriver implements ProvisionDriver {
 					.filter((l) => l.trim() !== "")
 					.slice(-12)
 					.join("\n");
-				throw new Error(
-					`alchemy ${cliAction} exited with code ${exitCode}\n${lastLines}`
+				throw new CliFailure(
+					`alchemy ${cliAction} exited with code ${exitCode}\n${lastLines}`,
+					output
 				);
 			}
 		} finally {
 			clearTimeout(timer);
 			ctx.signal.removeEventListener("abort", onAbort);
 		}
-		if (cliAction === "destroy") {
-			return {
-				hetzner: {
-					firewallId: null,
-					floatingIpId: null,
-					serverId: null,
-					volumeGb: null,
-					volumeId: null,
-				},
-				ipv4: null,
-				ipv6: null,
-				wakerServerId: null,
-			};
-		}
-		const outputs = parseStackOutputs(output);
-		log.info("alchemy deploy finished", {
-			outputs,
-			serverId: ctx.server._id.toString(),
-			stage,
-		});
-		const result = deployResult(ctx, outputs, wakerServerId);
-		if (startsVm(ctx.action) && !keepsVmDown(ctx)) {
-			await this.awaitAgent(ctx, result);
-		}
-		return result;
+		return output;
 	}
 
 	/**

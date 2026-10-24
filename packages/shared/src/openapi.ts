@@ -204,7 +204,7 @@ function route(spec: ApiRoute): ApiRoute {
 	return spec;
 }
 
-export const API_ROUTES: readonly ApiRoute[] = [
+const PRE_V5_ROUTES: readonly ApiRoute[] = [
 	// ---- catalog / account ------------------------------------------------
 	route({
 		auth: "public",
@@ -1308,11 +1308,8 @@ export const API_ROUTES: readonly ApiRoute[] = [
 ];
 
 /**
- * v5 routes (B3, B5, B6, B7, H7). Kept out of {@link API_ROUTES} until the
- * server mounts them: the server's contract test requires every
- * `API_ROUTES` entry to be mounted. The server lane appends
- * `...V5_ROUTES` to `API_ROUTES` in the PR that mounts them (and
- * regenerates the docs reference with `scripts/generate-api-reference.ts`).
+ * v5 routes (B3, B5, B6, B7, H7), mounted by the server and part of
+ * {@link API_ROUTES}.
  */
 export const V5_ROUTES: readonly ApiRoute[] = [
 	route({
@@ -1421,6 +1418,9 @@ export const V5_ROUTES: readonly ApiRoute[] = [
 		tag: "Operator",
 	}),
 ];
+
+/** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES}). */
+export const API_ROUTES: readonly ApiRoute[] = [...PRE_V5_ROUTES, ...V5_ROUTES];
 
 const TEMPLATE_PARAM = /\{(\w+)\}/g;
 const NON_WORD_RUN = /[^A-Za-z0-9]+(\w)?/g;

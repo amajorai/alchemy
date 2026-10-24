@@ -10,7 +10,9 @@ import { z } from "zod";
 import { clientIp } from "../lib/client-ip";
 import { notFound, tooManyRequests } from "../lib/errors";
 import { readJson, readQuery } from "../lib/validate";
+import { liftQuarantine, quarantineServer } from "../services/quarantine";
 import { requireUser } from "../services/session";
+import { waitlistOverview } from "../services/waitlist";
 import type { AppDeps, AppEnv } from "../types";
 import { isOperator } from "./account";
 
@@ -79,7 +81,47 @@ export function createAdminRoutes(deps: AppDeps) {
 		await next();
 	});
 	mountFleet(app, deps, (c) => c.var.user.email || c.var.user.id);
+	mountPlatform(app, deps, (c) => c.var.user.email || c.var.user.id);
 	return app;
+}
+
+const QuarantineInputSchema = z.object({
+	reason: z.string().trim().max(500).optional(),
+});
+const SERVER_ID = /^[a-f\d]{24}$/i;
+
+/** v5 operator routes: waitlist (B3/M5), capacity gauge (B5), quarantine (M4). */
+function mountPlatform<E extends AppEnv | { Variables: { operator: string } }>(
+	app: Hono<E>,
+	deps: AppDeps,
+	actor: (c: Context<E>) => string
+) {
+	app.get("/waitlist", async (c) => c.json(await waitlistOverview()));
+	app.get("/capacity", async (c) =>
+		c.json(await deps.capacity.gauge({ fresh: c.req.query("fresh") === "1" }))
+	);
+	app.post("/servers/:serverId/quarantine", async (c) => {
+		const serverId = c.req.param("serverId");
+		if (!SERVER_ID.test(serverId)) {
+			throw notFound("Server not found");
+		}
+		const { reason } = await readJson(c, QuarantineInputSchema);
+		const server = await quarantineServer(
+			deps,
+			serverId,
+			actor(c),
+			reason ?? null
+		);
+		return c.json(deps.store.toDto(server));
+	});
+	app.delete("/servers/:serverId/quarantine", async (c) => {
+		const serverId = c.req.param("serverId");
+		if (!SERVER_ID.test(serverId)) {
+			throw notFound("Server not found");
+		}
+		const server = await liftQuarantine(deps, serverId, actor(c));
+		return c.json(deps.store.toDto(server));
+	});
 }
 
 /**
@@ -118,6 +160,7 @@ export function createInternalAdminRoutes(deps: AppDeps) {
 	const internal = new Hono<{ Variables: { operator: string } }>();
 	internal.use("*", auth);
 	mountFleet(internal, deps, (c) => c.get("operator"));
+	mountPlatform(internal, deps, (c) => c.get("operator"));
 	app.route("/internal/admin/v1", internal);
 	return app;
 }

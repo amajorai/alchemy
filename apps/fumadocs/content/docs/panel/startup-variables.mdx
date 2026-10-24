@@ -27,6 +27,12 @@ as the CS2 and TF2 RCON passwords, get a new random value instead (see
 ends up empty, such as an unset GSLT, are not passed to the container at all. Values
 are limited to one line of 1024 characters.
 
+<Callout type="warn" title="CS2: the GSLT is required for internet play">
+  While the CS2 **Steam GSLT** (`SRCDS_TOKEN`) is empty, the tab shows a warning:
+  without a token the server is LAN-only and nobody can join it over the internet.
+  See [CS2 → GSLT](/docs/games/cs2#steam-game-server-login-token-gslt).
+</Callout>
+
 <Callout type="info">
   Some images rewrite config files from environment variables on every start. The
   Minecraft image does this for `motd`, `difficulty` and `max-players`. If an edit
@@ -43,10 +49,11 @@ count, so auto-hibernate never triggers for Bedrock servers.
 
 ## Auto-wake on connect
 
-When the operator runs a waker in your server's location, the Auto-hibernate card
-also has an **Auto-wake on connect** switch (on by default for new servers). While
-hibernated, players see "Sleeping — join to wake", and joining starts the server
-in about a minute. See [Wake-on-connect](/docs/hibernation#wake-on-connect).
+When the server has the [Static IP add-on](/docs/static-ip) and the operator runs a
+waker for its region, the Auto-hibernate card also has an **Auto-wake on connect**
+switch. Without the add-on the switch is disabled, and free trial servers never
+auto-wake. While hibernated, players see "Sleeping — join to wake", and joining
+starts the server within a minute or two. See [Wake-on-connect](/docs/hibernation#wake-on-connect).
 
 ## Other settings cards
 

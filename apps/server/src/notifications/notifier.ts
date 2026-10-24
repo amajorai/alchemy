@@ -184,6 +184,13 @@ const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 		message: entry.message,
 	}),
 	"server.disk_low": diskNotification,
+	// v5 B3: the wake waits for Hetzner capacity (once per wake).
+	"server.wake_failed_capacity": (entry, metadata) => ({
+		data: { attempts: metadata.attempts ?? null },
+		event: "server.wake_failed_capacity",
+		message: entry.message,
+		severity: "critical",
+	}),
 	"trial.hours_low": (entry, metadata) => ({
 		data: { freeHoursRemaining: metadata.freeHoursRemaining ?? null },
 		event: "trial.hours_low",

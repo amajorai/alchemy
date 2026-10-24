@@ -168,7 +168,12 @@ Variables you send are merged into the existing overrides:
   characters are rejected with `400 bad_request` (see `error.details`).
 - Changes are applied the next time the game starts.
 - Toggling `autoWake` on a hibernated server re-applies its hibernated
-  infrastructure, which moves the Floating IP to or from the waker.
+  infrastructure, which moves the Floating IP to or from the waker. Enabling it
+  without the Static IP add-on answers `409 static_ip_required`; on a trial server,
+  `409 static_ip_unavailable`.
+- v5: `staticIp` turns the [Static IP add-on](/docs/static-ip) on or off (needs
+  `settings` and `billing`). It queues a network redeploy, so the address changes
+  once; turning it off also turns `autoWake` off.
 - Members need `settings`. A member with only `mods` may change the variables in
   the `workshop` and `modpack` groups and nothing else.
 

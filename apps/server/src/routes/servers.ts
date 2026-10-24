@@ -943,6 +943,13 @@ function planServerUpdate(
 		if (input.autoWake.enabled && !staticIp) {
 			throw staticIpRequired();
 		}
+		// v5 M4: an operator quarantined the wake address.
+		if (input.autoWake.enabled && server.quarantine) {
+			throw conflict(
+				"Wake-on-connect is paused for this server by the platform operator; contact support",
+				"quarantined"
+			);
+		}
 		set["autoWake.enabled"] = input.autoWake.enabled;
 		changes.push("auto-wake");
 	}

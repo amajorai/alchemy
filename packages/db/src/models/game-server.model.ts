@@ -108,6 +108,14 @@ export interface GameServerEula {
 	acceptedBy: string | null;
 }
 
+/** v5 M4: an operator quarantine of the server's wake address. */
+export interface GameServerQuarantine {
+	at: Date;
+	/** Operator email (or "admin-token"). */
+	by: string;
+	reason: string | null;
+}
+
 /**
  * v5 B3: a wake waiting for Hetzner capacity (retries after 5, 15 and 60
  * minutes, then a CPX fallback). No running minutes are billed meanwhile.
@@ -235,6 +243,11 @@ export interface GameServerFields {
 	powerState: PowerState | null;
 	/** v4 F12: public status page settings (off by default). */
 	publicStatus: PublicStatusSettings;
+	/**
+	 * v5 M4: an operator moved the Floating IP off the waker (abuse / DDoS
+	 * on the wake address); auto-wake stays off until it is lifted.
+	 */
+	quarantine?: GameServerQuarantine | null;
 	/**
 	 * v5 B1: when the owner of a non-sellable plan (Inferno, Titan) was told
 	 * about the free move to its successor; null until then.
@@ -378,6 +391,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 			publicWake: { default: false, type: Boolean },
 			showPlayerNames: { default: false, type: Boolean },
 		},
+		quarantine: { default: null, type: Schema.Types.Mixed },
 		retiredPlanNoticeAt: { default: null, type: Date },
 		serverTypeOverride: { default: null, type: String },
 		sftpEnabled: { default: false, type: Boolean },

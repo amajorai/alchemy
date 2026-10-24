@@ -4,6 +4,7 @@ import { Button, Card, Spinner, useToast } from "heroui-native";
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 
+import { AccountData } from "@/components/account-data";
 import { Container } from "@/components/container";
 import { SignIn } from "@/components/sign-in";
 import { SignUp } from "@/components/sign-up";
@@ -51,30 +52,37 @@ export default function AccountScreen() {
 
 	return (
 		<Container className="p-6">
-			<Card className="gap-4 p-4" variant="secondary">
-				<View>
-					<Text className="font-semibold text-foreground text-lg">
-						{session.user.name}
+			<View className="gap-4">
+				<Card className="gap-4 p-4" variant="secondary">
+					<View>
+						<Text className="font-semibold text-foreground text-lg">
+							{session.user.name}
+						</Text>
+						<Text className="text-muted text-sm">{session.user.email}</Text>
+					</View>
+					<Text className="text-muted text-sm">
+						Subscriptions, invoices and payment methods are managed in the Polar
+						customer portal.
 					</Text>
-					<Text className="text-muted text-sm">{session.user.email}</Text>
-				</View>
-				<Text className="text-muted text-sm">
-					Subscriptions, invoices and payment methods are managed in the Polar
-					customer portal.
-				</Text>
-				<View className="gap-3">
-					<Button isDisabled={opening} onPress={openPortal} variant="secondary">
-						{opening ? (
-							<Spinner color="default" size="sm" />
-						) : (
-							<Button.Label>Manage billing</Button.Label>
-						)}
-					</Button>
-					<Button onPress={signOut} variant="danger-soft">
-						<Button.Label>Sign out</Button.Label>
-					</Button>
-				</View>
-			</Card>
+					<View className="gap-3">
+						<Button
+							isDisabled={opening}
+							onPress={openPortal}
+							variant="secondary"
+						>
+							{opening ? (
+								<Spinner color="default" size="sm" />
+							) : (
+								<Button.Label>Manage billing</Button.Label>
+							)}
+						</Button>
+						<Button onPress={signOut} variant="danger-soft">
+							<Button.Label>Sign out</Button.Label>
+						</Button>
+					</View>
+				</Card>
+				<AccountData email={session.user.email} userId={session.user.id} />
+			</View>
 		</Container>
 	);
 }

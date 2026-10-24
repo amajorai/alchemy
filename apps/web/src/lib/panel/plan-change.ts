@@ -56,8 +56,13 @@ function direction(from: number, to: number): DiffDirection {
 export function planDiff(
 	current: Plan,
 	target: Plan,
-	billingMode: GameServerDto["billing"]["mode"]
+	billingMode: GameServerDto["billing"]["mode"],
+	/** v5 B1: a move from a retired plan to its successor keeps the larger Volume. */
+	keepsLargerVolume = false
 ): PlanDiffRow[] {
+	const targetVolumeGb = keepsLargerVolume
+		? Math.max(current.volumeGb, target.volumeGb)
+		: target.volumeGb;
 	const rows: PlanDiffRow[] = [
 		{
 			direction: direction(current.vcpu, target.vcpu),
@@ -78,10 +83,12 @@ export function planDiff(
 			to: `${target.diskGb} GB`,
 		},
 		{
-			direction: direction(current.volumeGb, target.volumeGb),
+			direction: direction(current.volumeGb, targetVolumeGb),
 			from: `${current.volumeGb} GB`,
 			label: "Data volume",
-			to: `${target.volumeGb} GB`,
+			to: keepsLargerVolume
+				? `${targetVolumeGb} GB (kept)`
+				: `${targetVolumeGb} GB`,
 		},
 	];
 	if (billingMode === "usage") {
@@ -100,6 +107,26 @@ export function planDiff(
 		});
 	}
 	return rows;
+}
+
+/**
+ * Plans offered in the plan picker (v5 B1): every plan on sale, plus the
+ * current one when it is retired (shown as current, never as a target).
+ */
+export function planChoices(current: Plan, sellable: readonly Plan[]): Plan[] {
+	return current.sellable ? [...sellable] : [current, ...sellable];
+}
+
+/** The free move off a retired plan, or null when the plan is on sale. */
+export function retiredPlanSuccessor(
+	current: Plan,
+	lookup: (id: string) => Plan | undefined
+): Plan | null {
+	if (current.sellable || !current.successorPlanId) {
+		return null;
+	}
+	const successor = lookup(current.successorPlanId);
+	return successor?.sellable ? successor : null;
 }
 
 /** Statuses in which the API accepts a plan change. */

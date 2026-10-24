@@ -19,6 +19,7 @@ import { createAdminRoutes, createInternalAdminRoutes } from "./routes/admin";
 import { createAiRoutes } from "./routes/ai";
 import { createBackupRoutes } from "./routes/backups";
 import { createCatalogRoutes } from "./routes/catalog";
+import { createE2eRoutes } from "./routes/e2e";
 import { createFileRoutes } from "./routes/files";
 import { createGameContentRoutes } from "./routes/game-content";
 import { createHealthRoutes } from "./routes/health";
@@ -27,6 +28,7 @@ import { createMemberRoutes } from "./routes/members";
 import { createModRoutes } from "./routes/mods";
 import { createNotificationRoutes } from "./routes/notifications";
 import { createOpenApiRoutes } from "./routes/openapi";
+import { createPlatformRoutes } from "./routes/platform";
 import { createPlayerRoutes } from "./routes/players";
 import { createPublicRoutes } from "./routes/public";
 import { createScheduleRoutes } from "./routes/schedules";
@@ -148,6 +150,9 @@ export function createApp(deps: AppDeps) {
 				"/health/**",
 				"/api/catalog",
 				"/api/catalog/**",
+				"/api/plans/**",
+				"/api/waitlist",
+				"/api/legal",
 				"/api/openapi.json",
 				"/api/public/**",
 				"/agent/**",
@@ -238,7 +243,13 @@ export function createApp(deps: AppDeps) {
 
 	app.get("/", (c) => c.text("OK"));
 
-	app.route("/api/catalog", createCatalogRoutes(config, deps.versions));
+	app.route(
+		"/api/catalog",
+		createCatalogRoutes(config, deps.versions)
+	);
+	// v5: plan stock, waitlist, legal index (public); e2e seams (tests only).
+	app.route("/", createPlatformRoutes(deps));
+	app.route("/", createE2eRoutes(deps));
 	app.route("/", createOpenApiRoutes(config));
 	app.route("/", createPublicRoutes(deps));
 	app.route("/", createAccountRoutes(deps));

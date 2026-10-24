@@ -3,7 +3,7 @@ import {
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
 import type { ServerStatus } from "@alchemy/shared/api";
-import { TRIAL } from "@alchemy/shared/plans";
+import { idleHibernateAtMinutes, TRIAL } from "@alchemy/shared/plans";
 import {
 	type AgentEvent,
 	type AgentHealthEvent,
@@ -136,6 +136,28 @@ export interface AgentHooksDeps {
 	unreachableAfterMs?: number;
 }
 
+/** v5 B7: the agent's stop reason for a game held back by its EULA. */
+const EULA_STOP_REASON = /EULA not accepted/i;
+
+/**
+ * v5 H3: whether an idle server may hibernate now: at the first
+ * `vmCreatedAt + k×60 − 5` minutes at or after its idle timeout ran out
+ * (`idleHibernateAtMinutes`). Without `vmCreatedAt` (pre-v5 VMs) at once.
+ */
+export function idleHibernateDue(
+	vmCreatedAt: Date | null | undefined,
+	idleSeconds: number,
+	idleMinutes: number,
+	now = Date.now()
+): boolean {
+	if (!vmCreatedAt) {
+		return true;
+	}
+	const vmMinutes = (now - new Date(vmCreatedAt).getTime()) / 60_000;
+	const expiredAt = vmMinutes - (idleSeconds - idleMinutes * 60) / 60;
+	return vmMinutes >= idleHibernateAtMinutes(Math.max(0, expiredAt));
+}
+
 /** Mongo-backed implementation of the tunnel hooks. */
 export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 	const { bus, queue, store } = deps;
@@ -169,6 +191,11 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 			? TRIAL.idleMinutes
 			: server.autoHibernate.idleMinutes;
 		if (server.status !== "active" || idleSeconds < idleMinutes * 60) {
+			return;
+		}
+		// v5 H3: Hetzner bills the started hour anyway, so a paid server
+		// sleeps just before its VM's hour ends (trials: right away).
+		if (!(trial || idleHibernateDue(server.vmCreatedAt, idleSeconds, idleMinutes))) {
 			return;
 		}
 		if (await queue.hasPendingJob(serverId)) {
@@ -214,6 +241,17 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 			set.statusMessage = null;
 		} else if (server.status === "active" && event.state === "installing") {
 			set.status = "installing";
+		}
+		// v5 B7: the agent reports why a game stayed stopped (e.g. "Minecraft
+		// EULA not accepted"); show it until the next state change.
+		if (event.state === "stopped" && event.reason && server.status === "active") {
+			set.statusMessage = event.reason;
+		} else if (
+			event.state === "running" &&
+			server.status === "active" &&
+			EULA_STOP_REASON.test(server.statusMessage ?? "")
+		) {
+			set.statusMessage = null;
 		}
 		if (event.state === "crashed") {
 			await logActivity({

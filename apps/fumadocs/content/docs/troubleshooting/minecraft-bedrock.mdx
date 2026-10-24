@@ -1,0 +1,48 @@
+---
+title: "Minecraft: Bedrock Edition"
+description: Fix Bedrock servers players can't join, EULA prompts, console players, crash loops and ports.
+icon: Smartphone
+---
+
+## The server won't start: "Minecraft EULA not accepted"
+
+Accept the [Minecraft EULA](/docs/legal/minecraft-eula) in the panel's prompt on the
+server and press **Start**. Mobile app and extension users open the server in the web
+panel to accept.
+
+## Players can't join
+
+- **Port and protocol:** Bedrock uses **UDP 19132**. In **Servers → Add Server**,
+  put only the host in **Server Address** and `19132` in **Port**. Don't paste
+  `host:port` into the address field.
+- **Version:** Bedrock clients only join a server of the same version. Keep
+  `VERSION=LATEST`, or pin the version all your players run.
+- **Allowlist:** with `allow-list=true`, add players with `allowlist add <gamertag>`.
+- **The address changed:** without the [Static IP add-on](/docs/static-ip), each wake
+  gives the server a new IP. Use the hostname.
+- **Console players** (Xbox, PlayStation, Switch) can't add custom servers directly;
+  they need a Friends-list relay or a DNS-redirect service.
+- **Just woke up:** Bedrock clients show "Unable to connect to world" while the
+  server wakes. Retry after a minute.
+
+Then work through the general [cannot connect](/docs/troubleshooting#players-cant-connect)
+checklist.
+
+## It never hibernates
+
+Bedrock doesn't report its player count, so auto-hibernate can't tell when it's
+empty. Hibernate it by hand, or use a [schedule](/docs/panel/schedules) to hibernate
+it every night.
+
+## Crash loops
+
+- **Broken add-on or pack:** remove the newest entry from the world's
+  `world_behavior_packs.json` / `world_resource_packs.json`.
+- **World from a newer version:** set `VERSION` to at least that version.
+- **Corrupt world:** restore a backup.
+
+See [The server keeps crashing](/docs/troubleshooting#the-server-keeps-crashing-crash-loop).
+
+## Ports
+
+<GamePorts game="minecraft-bedrock" />

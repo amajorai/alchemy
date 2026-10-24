@@ -18,13 +18,14 @@ your own Hetzner Cloud account. This section is for operators.
         │ spawns `alchemy deploy|destroy`               │
         ▼                                               │
  packages/infra/src/game-server.ts  (Alchemy Stack, one stage per game server: gs-<slug>)
-   Hetzner.Firewall (game ports only) · Hetzner.Volume (game data)
-   Hetzner.FloatingIp (+ optional DNS record) (stable address)
-   Hetzner.Server (only when GS_RUNNING=true; cloud-init installs Docker)
+   shared game Firewall (GS_FIREWALL_ID) · Hetzner.Volume (game data)
+   Hetzner.FloatingIp (only with the Static IP add-on, GS_STABLE_IP=true) + DNS record
+   Hetzner.Server (only when GS_RUNNING=true; image GS_IMAGE, type GS_SERVER_TYPE)
    Hetzner.Service  ── apps/agent (bundled by Alchemy, systemd unit) ──┘
                          └─ docker container running the game, data bind-mounted from the Volume
 
- packages/infra/src/platform.ts  (Platform stack: control VM, web, API, one waker per location)
+ packages/infra/src/customer-base.ts  (CustomerBase stack: one Firewall per game, golden snapshot)
+ packages/infra/src/platform.ts  (Platform stack: control VM, web, API, docs, one waker per network zone)
    Hetzner.Server "Waker-<loc>" ── apps/waker ── GET /internal/waker/v1/assignments, POST …/wake
      └─ holds the Floating IPs of hibernated servers, answers "sleeping", wakes on join
 ```
@@ -33,10 +34,10 @@ your own Hetzner Cloud account. This section is for operators.
 
 | Path | Purpose |
 | --- | --- |
-| `packages/shared` | **The contract.** `games.ts` (catalog), `plans.ts` (plans → Hetzner server types, locations), `protocol.ts` (agent tunnel frames and RPC methods), `api.ts` (REST/WS DTOs, statuses, provisioner ⇄ stack env). Import through subpaths such as `@alchemy/shared/games`. |
-| `packages/infra` | Alchemy v2 stacks (`alchemy/Hetzner`): `game-server.ts` (one stage per customer server) and `platform.ts` (the control plane). |
+| `packages/shared` | **The contract.** `games.ts` (catalog, EULA, GSLT rules), `plans.ts` (plans → Hetzner server types, locations, Static IP add-on, trial, whole-hour metering), `economics.ts` (cost and margin model), `availability.ts` (Hetzner stock, waitlist, capacity gauge), `legal.ts` (documents, consent), `account-deletion.ts`, `protocol.ts` (agent tunnel frames and RPC methods), `api.ts` (REST/WS DTOs, statuses, client capabilities, provisioner ⇄ stack env). Import through subpaths such as `@alchemy/shared/games`. |
+| `packages/infra` | Alchemy v2 stacks (`alchemy/Hetzner`): `game-server.ts` (one stage per customer server), `customer-base.ts` (shared per-game Firewalls) and `platform.ts` (the control plane). |
 | `apps/agent` | Daemon on every game VM. It dials the control plane, runs the game in Docker, and serves file, console, backup, stats and player RPCs. |
-| `apps/waker` | Daemon on the per-location waker VM: answers status queries for hibernated servers and reports join attempts (wake-on-connect). |
+| `apps/waker` | Daemon on the per-network-zone waker VM: answers status queries for hibernated servers and reports join attempts (wake-on-connect). |
 | `apps/server` | Hono API: auth, REST and browser WebSocket, tunnel hub, provisioner (`alchemy` and `local` drivers), scheduler, waker API, Modrinth proxy, Polar webhooks and usage metering, AI assistant. |
 | `packages/db` | Mongoose models: `GameServer`, `ProvisionJob`, `ActivityLog`, `UsageRecord`, `ServerMember`, `ServerInvite`, `Schedule`, `InstalledModRecord`, `WakerNode`, plus the Better Auth collections. |
 | `packages/auth` | Better Auth with email and password, Expo, bearer and the Polar plugin. |
@@ -63,8 +64,8 @@ your own Hetzner Cloud account. This section is for operators.
    back as agent events and fan out to every connected browser.
 6. To hibernate (by hand, automatically after `idle` events, from a schedule, or
    when a subscription lapses), a `ProvisionJob{action:"hibernate"}` deploys with
-   `GS_RUNNING=false`, plus `GS_WAKER_SERVER_ID` when the server has auto-wake and
-   its location has a waker. A wake (by hand, from a schedule, or when a player
+   `GS_RUNNING=false`, plus `GS_WAKER_SERVER_ID` when the server has the Static IP
+   add-on, auto-wake, and a waker in its network zone. A wake (by hand, from a schedule, or when a player
    joins through the waker) deploys with `GS_RUNNING=true`. A plan change is a
    hibernate followed by a wake with the new `GS_PLAN_ID`.
 7. Deleting runs `alchemy destroy` for the stage, followed by a soft delete.
@@ -74,8 +75,9 @@ your own Hetzner Cloud account. This section is for operators.
 The customer-facing summary is on the [Security](/docs/security) page.
 
 - **Two Hetzner projects.** Customer servers live in their own project
-  (`PROVISIONER_HCLOUD_TOKEN`), so an abuse lock on one customer can't stop the
-  control plane.
+  (`PROVISIONER_HCLOUD_TOKEN`), so a token leak or a project's quota can't take
+  down the control plane. An account-level suspension by Hetzner still hits both
+  projects.
 - **Agents dial out.** Agents never accept inbound management connections. They
   authenticate to the control plane with a per-server random token (the control
   plane stores only its SHA-256) and the server id. `AGENT_IP_BINDING=true` also
@@ -103,8 +105,8 @@ The customer-facing summary is on the [Security](/docs/security) page.
   gates on auto-wake, suspension and billing.
 - Mod installs only download from `https://cdn.modrinth.com`; archive extraction
   is refused when the archive claims more entries or bytes than allowed.
-- The Hetzner Firewall opens only the game's public ports, ICMP, and SSH from
-  `GS_SSH_ALLOWED_CIDRS`. In production that is the control VM's `/32`, because
+- The game's shared Hetzner Firewall (one per game, from the CustomerBase stack)
+  opens only the game's public ports, ICMP, and SSH from `GS_SSH_ALLOWED_CIDRS`. In production that is the control VM's `/32`, because
   Alchemy deploys the agent over SSH. Password authentication is disabled.
 - Pull-from-URL and notification webhooks refuse private, loopback and link-local
   destinations, including the cloud metadata service.
@@ -119,6 +121,10 @@ The customer-facing summary is on the [Security](/docs/security) page.
   <Card title="Game server stack" href="/docs/self-hosting/game-server-stack" />
   <Card title="Platform stack" href="/docs/self-hosting/platform-stack" />
   <Card title="Wakers" href="/docs/self-hosting/wakers" />
+  <Card title="Shared firewalls" href="/docs/self-hosting/shared-firewalls" />
+  <Card title="Hetzner limits and capacity" href="/docs/self-hosting/hetzner-limits" />
+  <Card title="Unit economics" href="/docs/self-hosting/unit-economics" />
+  <Card title="Launch runbook" href="/docs/self-hosting/launch-runbook" />
   <Card title="Operations" href="/docs/self-hosting/operations" />
   <Card title="Disaster recovery" href="/docs/self-hosting/disaster-recovery" />
 </Cards>

@@ -31,6 +31,20 @@ export function useWakerAvailable(location: LocationId): boolean {
 	return catalog.data?.wakerLocations?.includes(location) ?? false;
 }
 
+/**
+ * Live plan stock (v5 B3). Older APIs answer 404 and failures leave `data`
+ * undefined: the wizard then treats every open pair as in stock and the
+ * API's 409 `capacity_unavailable` is the backstop.
+ */
+export function usePlanAvailability() {
+	return useQuery({
+		queryFn: api.planAvailability,
+		queryKey: queryKeys.planAvailability,
+		retry: false,
+		staleTime: 60_000,
+	});
+}
+
 /** Every v4 platform service off: what older APIs (no `features`) imply. */
 export const NO_FEATURES: CatalogFeatures = {
 	curseforge: false,

@@ -1,6 +1,7 @@
 import type { GameDefinition } from "@alchemy/shared/games";
 import {
 	getPlan,
+	LOCATION_LIST,
 	type LocationId,
 	type Plan,
 	type PlanId,
@@ -55,6 +56,14 @@ export function defaultPlanFor(
 		return recommended.id;
 	}
 	return SELLABLE_PLAN_LIST.find(fits)?.id ?? null;
+}
+
+/** Where a plan can be deployed today ("Falkenstein, Helsinki, Nuremberg"). */
+export function planRegionsLabel(plan: Plan): string {
+	const cities = LOCATION_LIST.filter((location) =>
+		planSellableIn(plan, location.id)
+	).map((location) => location.city);
+	return cities.length ? cities.join(", ") : "Not on sale";
 }
 
 /** Short plan name without the "(dedicated vCPU)" suffix ("Inferno"). */

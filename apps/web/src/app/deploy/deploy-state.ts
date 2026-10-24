@@ -7,18 +7,18 @@ import {
 } from "@alchemy/shared/games";
 import {
 	getPlan,
-	LOCATION_LIST,
+	isLocationOpen,
 	LOCATIONS,
 	type LocationId,
 	LocationIdSchema,
-	type Plan,
 	type PlanId,
-	planAvailableIn,
+	planSellableIn,
 	planSupportsGame,
 	TRIAL,
 	trialSupportsGame,
 } from "@alchemy/shared/plans";
 
+import { gameEula } from "@/lib/eula";
 import { defaultPlanFor } from "@/lib/plans-view";
 
 export const DEPLOY_STEPS = ["Game", "Plan", "Region", "Configure"] as const;
@@ -27,10 +27,17 @@ export const STEP_HEADING_ID = "deploy-step-heading";
 export type DeployStep = 0 | 1 | 2 | 3;
 
 export interface DeployDraft {
+	/**
+	 * v5 B7: the user ticked "I accept the <game> EULA" (games with an
+	 * `eula` only; sent as `acceptEula: true`).
+	 */
+	acceptEula?: boolean;
 	gameId: GameId | null;
 	location: LocationId | null;
 	name: string;
 	planId: PlanId | null;
+	/** v5 B2: add the Static IP + wake-on-connect add-on (never for trials). */
+	staticIp?: boolean;
 	/**
 	 * v4 F10: "Start free" was picked (planId is then `TRIAL.planId`). Only
 	 * offered when the platform has trials and the game is eligible.
@@ -107,6 +114,7 @@ export function firstIncompleteStep(draft: DeployDraft): DeployStep {
 	return 3;
 }
 
+/** Whether the plan is on sale (v5 B1) and runs the game. */
 export function isPlanAllowed(
 	planId: PlanId | null,
 	gameId: GameId | null
@@ -116,10 +124,15 @@ export function isPlanAllowed(
 	}
 	const plan = getPlan(planId);
 	const game = getGame(gameId);
-	return Boolean(plan && game && planSupportsGame(plan, game));
+	return Boolean(plan?.sellable && game && planSupportsGame(plan, game));
 }
 
-/** Whether the plan's server type can be created in the location (both chosen). */
+/**
+ * Whether a new server of the plan can be created in the location (both
+ * chosen): the plan is on sale, its server type exists there and the
+ * region is open (v5 M5: coming-soon regions only offer the waitlist).
+ * Live stock is checked separately (`@/lib/availability`).
+ */
 export function isLocationAllowed(
 	planId: PlanId | null,
 	location: LocationId | null
@@ -129,9 +142,12 @@ export function isLocationAllowed(
 	}
 	const plan = getPlan(planId);
 	return Boolean(
-		plan && location in LOCATIONS && planAvailableIn(plan, location)
+		plan && location in LOCATIONS && planSellableIn(plan, location)
 	);
 }
+
+/** Error text when a game's EULA must be accepted (v5 B7). */
+export const EULA_REQUIRED_ERROR = "Accept the license agreement to continue";
 
 export type BuildResult =
 	| { ok: true; input: CreateServerInput }
@@ -153,6 +169,42 @@ function draftSelectionError(
 	return null;
 }
 
+/** The create body before validation (optional v5 keys only when relevant). */
+function createPayload(
+	game: GameDefinition,
+	draft: DeployDraft
+): Record<string, unknown> {
+	const staticIp = Boolean(draft.staticIp) && !draft.trial;
+	return {
+		// Only sent when relevant, so older APIs never see unknown keys.
+		...(gameEula(game) && draft.acceptEula ? { acceptEula: true } : {}),
+		gameId: draft.gameId,
+		location: draft.location,
+		name: draft.name,
+		planId: draft.planId,
+		...(staticIp ? { staticIp: true } : {}),
+		trial: draft.trial ?? false,
+		variables: variableOverrides(game, draft.variables),
+	};
+}
+
+/** Field errors from schema issues ("name", "location", …). */
+function issueErrors(
+	issues: readonly { message: string; path: PropertyKey[] }[],
+	errors: Record<string, string>
+): void {
+	for (const issue of issues) {
+		const key = String(issue.path[0] ?? "form");
+		if (key === "name") {
+			errors.name = "Name must be 2–48 characters";
+		} else if (key === "location") {
+			errors.location = "Choose a region";
+		} else {
+			errors[key] ??= issue.message;
+		}
+	}
+}
+
 export function buildCreateInput(draft: DeployDraft): BuildResult {
 	const game = draft.gameId ? getGame(draft.gameId) : undefined;
 	if (!game) {
@@ -162,29 +214,18 @@ export function buildCreateInput(draft: DeployDraft): BuildResult {
 	if (selectionError) {
 		return { errors: selectionError, ok: false };
 	}
-	const variableErrors = validateVariables(game, draft.variables);
-	const parsed = CreateServerInputSchema.safeParse({
-		gameId: draft.gameId,
-		location: draft.location,
-		name: draft.name,
-		planId: draft.planId,
-		trial: draft.trial ?? false,
-		variables: variableOverrides(game, draft.variables),
-	});
-	const errors: Record<string, string> = { ...variableErrors };
-	if (!parsed.success) {
-		for (const issue of parsed.error.issues) {
-			const key = String(issue.path[0] ?? "form");
-			if (key === "name") {
-				errors.name = "Name must be 2–48 characters";
-			} else if (key === "location") {
-				errors.location = "Choose a region";
-			} else {
-				errors[key] ??= issue.message;
-			}
-		}
+	const errors: Record<string, string> = {
+		...validateVariables(game, draft.variables),
+	};
+	if (gameEula(game) && !draft.acceptEula) {
+		errors.acceptEula = EULA_REQUIRED_ERROR;
 	}
-	if (Object.keys(errors).length || !parsed.success) {
+	const parsed = CreateServerInputSchema.safeParse(createPayload(game, draft));
+	if (!parsed.success) {
+		issueErrors(parsed.error.issues, errors);
+		return { errors, ok: false };
+	}
+	if (Object.keys(errors).length) {
 		return { errors, ok: false };
 	}
 	return { input: parsed.data, ok: true };
@@ -213,6 +254,8 @@ export function withTrial(draft: DeployDraft, trial: boolean): DeployDraft {
 				? draft.location
 				: null,
 		planId: TRIAL.planId,
+		// v5 B2: trial servers never get a static IP.
+		staticIp: false,
 		trial: true,
 	};
 }
@@ -254,6 +297,21 @@ export interface InitialDeployState {
 	step: DeployStep;
 }
 
+/** A region from the URL, unless it is coming soon (v5 M5) or invalid for the plan. */
+function initialLocation(
+	value: string | null,
+	planId: PlanId | null
+): LocationId | null {
+	const parsed = LocationIdSchema.safeParse(value);
+	if (!(parsed.success && isLocationOpen(parsed.data))) {
+		return null;
+	}
+	if (planId && !isLocationAllowed(planId, parsed.data)) {
+		return null;
+	}
+	return parsed.data;
+}
+
 /**
  * Restore the wizard from its search params. Invalid or incompatible values
  * are dropped; a game without a plan gets its recommended plan preselected
@@ -265,21 +323,18 @@ export function initialDeployState(
 ): InitialDeployState {
 	const game = getGame(params.get("game") ?? "");
 	const plan = getPlan(params.get("plan") ?? "");
-	const locationParse = LocationIdSchema.safeParse(params.get("location"));
-	const planOk = Boolean(plan && (!game || planSupportsGame(plan, game)));
+	const planOk = Boolean(
+		plan?.sellable && (!game || planSupportsGame(plan, game))
+	);
 	let planId: PlanId | null = planOk && plan ? plan.id : null;
-	let location: LocationId | null = locationParse.success
-		? locationParse.data
-		: null;
-	if (planId && location && !isLocationAllowed(planId, location)) {
-		location = null;
-	}
+	const location = initialLocation(params.get("location"), planId);
 	const urlName = (params.get("name") ?? "").slice(0, NAME_MAX);
 	const draftBeforeDefaults: DeployDraft = {
 		gameId: game?.id ?? null,
 		location,
 		name: urlName || (game ? suggest(game) : ""),
 		planId,
+		staticIp: params.get("staticIp") === "1",
 		variables: game ? defaultVariables(game) : {},
 	};
 	// Deep links land on the first step that still needs input (never straight on configure).
@@ -324,6 +379,8 @@ export function deploySearchParams(
 	}
 	if (draft.trial) {
 		params.set("trial", "1");
+	} else if (draft.staticIp) {
+		params.set("staticIp", "1");
 	}
 	if (draft.location) {
 		params.set("location", draft.location);
@@ -356,23 +413,4 @@ export function maxReachableStep(draft: DeployDraft): DeployStep {
 		step = (step + 1) as DeployStep;
 	}
 	return step;
-}
-
-type Location = (typeof LOCATION_LIST)[number];
-
-/**
- * Regions for the region step (v3 U7): the ones the plan is sold in first,
- * the rest grouped separately (offered with a "Switch plan" link).
- */
-export function partitionLocations(plan: Plan | undefined): {
-	available: Location[];
-	unavailable: Location[];
-} {
-	if (!plan) {
-		return { available: [...LOCATION_LIST], unavailable: [] };
-	}
-	return {
-		available: LOCATION_LIST.filter((loc) => planAvailableIn(plan, loc.id)),
-		unavailable: LOCATION_LIST.filter((loc) => !planAvailableIn(plan, loc.id)),
-	};
 }

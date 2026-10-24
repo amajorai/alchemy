@@ -1,5 +1,6 @@
 "use client";
 
+import { hasStaticIp } from "@alchemy/shared/api";
 import { Button } from "@alchemy/ui/components/button";
 import {
 	Card,
@@ -8,13 +9,22 @@ import {
 	CardHeader,
 	CardTitle,
 } from "@alchemy/ui/components/card";
-import { ExternalLink, Gamepad2, Loader2, Sunrise, Users } from "lucide-react";
+import {
+	ExternalLink,
+	Gamepad2,
+	Info,
+	Loader2,
+	Sunrise,
+	Users,
+} from "lucide-react";
 import { useCallback } from "react";
 
 import { CopyButton } from "@/components/copy-button";
+import { PublicPlayAlert } from "@/components/public-play-alert";
 import { connectHint, connectView } from "@/lib/panel/connect";
 import { ADDRESS_COPIED_EVENT } from "@/lib/panel/getting-started";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
+import { addressMayChangeNote } from "@/lib/static-ip";
 import { useWakerAvailable } from "@/lib/use-billing";
 
 import { usePanel } from "../panel-context";
@@ -50,7 +60,7 @@ function PlayersRow() {
 	const { stats } = useServerSocket();
 	const wakerAvailable = useWakerAvailable(server.location);
 	if (server.status === "hibernated") {
-		return wakerAvailable && server.autoWake?.enabled ? (
+		return wakerAvailable && server.autoWake?.enabled && hasStaticIp(server) ? (
 			<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
 				<Sunrise className="size-3.5" /> Asleep: wakes when a player joins
 			</p>
@@ -149,6 +159,13 @@ export function ConnectCard() {
 						{connectHint(server.gameId)}
 					</p>
 				)}
+				{hasStaticIp(server) ? null : (
+					<p className="flex items-start gap-1.5 text-muted-foreground text-xs">
+						<Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+						{addressMayChangeNote(server)}
+					</p>
+				)}
+				<PublicPlayAlert game={game} values={server.variables} />
 				<PlayersRow />
 			</CardContent>
 		</Card>

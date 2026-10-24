@@ -112,7 +112,10 @@ export async function queueHibernate(
 	const stuck =
 		STUCK_STARTING.has(server.status) &&
 		!(await deps.queue.hasPendingJob(serverId));
-	if (!(HIBERNATABLE.has(server.status) || stuck)) {
+	// v5 B3: a wake waiting for capacity (no VM) can be called off.
+	const waitingForCapacity =
+		server.status === "waking" && Boolean(server.wakeCapacity);
+	if (!(HIBERNATABLE.has(server.status) || stuck || waitingForCapacity)) {
 		throw conflict(
 			`Cannot hibernate a server that is ${server.status}`,
 			"invalid_state"

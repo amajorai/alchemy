@@ -8,7 +8,7 @@ import {
 	isRecommendedPlan,
 	planPriceLabel,
 	planSpecs,
-	plansForGame,
+	plansForServer,
 } from "@/lib/plans";
 
 function PlanRow({
@@ -23,9 +23,11 @@ function PlanRow({
 	recommended: boolean;
 }) {
 	const price = planPriceLabel(plan, mode);
+	const retired = !plan.sellable;
 	const badges = [
 		current ? "current plan" : null,
 		recommended ? "recommended" : null,
+		retired ? "no longer offered" : null,
 	]
 		.filter(Boolean)
 		.join(", ");
@@ -49,6 +51,11 @@ function PlanRow({
 							<Chip.Label>Recommended</Chip.Label>
 						</Chip>
 					) : null}
+					{retired ? (
+						<Chip color="warning" size="sm" variant="soft">
+							<Chip.Label>Retired</Chip.Label>
+						</Chip>
+					) : null}
 				</View>
 				<Text className="text-muted text-xs">{planSpecs(plan)}</Text>
 			</View>
@@ -66,9 +73,10 @@ function PlanRow({
 }
 
 /**
- * Plans that run a game, cheapest first (v3 U1), with the game's
- * recommended plan and the current plan marked. Read only: plan changes
- * happen in the web panel.
+ * Plans on sale that run a game, cheapest first (v3 U1), with the game's
+ * recommended plan and the current plan marked; a retired current plan
+ * (v5 B1) is listed too, marked "Retired". Read only: plan changes happen
+ * in the web panel.
  */
 export function PlanList({
 	currentPlanId,
@@ -79,7 +87,7 @@ export function PlanList({
 	gameId: GameId;
 	mode: BillingModeView;
 }) {
-	const plans = plansForGame(gameId);
+	const plans = plansForServer(gameId, currentPlanId);
 	return (
 		<Surface className="rounded-lg px-4 py-2" variant="secondary">
 			{plans.map((plan) => (

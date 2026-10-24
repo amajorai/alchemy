@@ -2,10 +2,12 @@ import { GAME_LIST } from "@alchemy/shared/games";
 import {
 	formatCents,
 	gameMemoryMb,
-	LOCATION_LIST,
-	PLAN_LIST,
+	type Plan,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
+	STATIC_IP_ADDON,
 	SYSTEM_RESERVED_MEMORY_MB,
+	USAGE_MINIMUM_MONTHLY_CENTS,
 } from "@alchemy/shared/plans";
 import {
 	Table,
@@ -20,22 +22,37 @@ import { Check, Minus, Star } from "lucide-react";
 import type { Metadata } from "next";
 
 import { GameIcon } from "@/components/game-icon";
+import { JsonLd } from "@/components/json-ld";
 import { Faq } from "@/components/marketing/faq";
 import { PlanCards } from "@/components/marketing/plan-cards";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
-import { shortGameNamesSentence } from "@/lib/copy";
+import { comingSoonSummary } from "@/lib/availability";
+import { BILLED_PER_STARTED_HOUR, shortGameNamesSentence } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
-import { isRecommendedPlan, POPULAR_PLAN_ID } from "@/lib/plans-view";
+import {
+	cpuLabel,
+	isRecommendedPlan,
+	POPULAR_PLAN_ID,
+	planRegionsLabel,
+} from "@/lib/plans-view";
+import { SITE_URL } from "@/lib/site";
+import {
+	STATIC_IP_DESCRIPTION,
+	STATIC_IP_TITLE,
+	WITHOUT_STATIC_IP_NOTE,
+} from "@/lib/static-ip";
+import { plansJsonLd } from "@/lib/structured-data";
 
 export const metadata: Metadata = {
-	description: `Monthly or usage-based pricing for ${shortGameNamesSentence()} servers on dedicated machines.`,
+	alternates: { canonical: "/pricing" },
+	description: `Monthly or usage-based pricing for ${shortGameNamesSentence()} servers, each on its own virtual machine.`,
 	title: "Pricing",
 };
 
 interface Row {
 	label: string;
-	value: (plan: (typeof PLAN_LIST)[number]) => React.ReactNode;
+	value: (plan: Plan) => React.ReactNode;
 }
 
 const ROWS: Row[] = [
@@ -48,19 +65,12 @@ const ROWS: Row[] = [
 		label: "Usage: hibernated",
 		value: (p) => `${formatRate(p.priceHibernatedHourlyCents)}/h`,
 	},
-	{
-		label: "vCPU",
-		value: (p) => `${p.vcpu}${p.dedicatedCpu ? " dedicated" : " shared"}`,
-	},
+	{ label: "vCPU", value: (p) => cpuLabel(p) },
 	{ label: "Memory", value: (p) => formatMemory(p.memoryMb) },
 	{ label: "Memory for the game", value: (p) => formatMemory(gameMemoryMb(p)) },
 	{ label: "Persistent volume", value: (p) => `${p.volumeGb} GB` },
 	{ label: "System disk (NVMe)", value: (p) => `${p.diskGb} GB` },
-	{
-		label: "Regions",
-		value: (p) =>
-			p.locations.length === LOCATION_LIST.length ? "All" : "EU only",
-	},
+	{ label: "Regions", value: (p) => planRegionsLabel(p) },
 	{
 		label: "Server type",
 		value: (p) => <code>{p.hetznerServerType}</code>,
@@ -73,7 +83,7 @@ export default function PricingPage() {
 			<Section className="pb-12">
 				<SectionHeading
 					align="center"
-					description="Every plan is a dedicated virtual machine. Pay a flat monthly price, or go serverless: pay per running hour and a fraction of a cent while hibernated."
+					description="Every server is its own virtual machine with shared vCPUs. Pay a flat monthly price, or go serverless: pay per started running hour and a fraction of a cent while hibernated."
 					eyebrow="Pricing"
 					title="One VM per server. No surprises."
 				/>
@@ -89,7 +99,7 @@ export default function PricingPage() {
 						<TableHeader>
 							<TableRow>
 								<TableHead className="min-w-44">Plan</TableHead>
-								{PLAN_LIST.map((plan) => (
+								{SELLABLE_PLAN_LIST.map((plan) => (
 									<TableHead
 										className={cn(
 											"min-w-28",
@@ -108,7 +118,7 @@ export default function PricingPage() {
 									<TableCell className="text-muted-foreground">
 										{row.label}
 									</TableCell>
-									{PLAN_LIST.map((plan) => (
+									{SELLABLE_PLAN_LIST.map((plan) => (
 										<TableCell className="font-mono text-xs" key={plan.id}>
 											{row.value(plan)}
 										</TableCell>
@@ -123,7 +133,7 @@ export default function PricingPage() {
 											{game.name}
 										</span>
 									</TableCell>
-									{PLAN_LIST.map((plan) => {
+									{SELLABLE_PLAN_LIST.map((plan) => {
 										const supported = planSupportsGame(plan, game);
 										const recommended =
 											supported && isRecommendedPlan(plan, game);
@@ -143,8 +153,37 @@ export default function PricingPage() {
 				</div>
 				<p className="mt-3 text-muted-foreground text-xs">
 					{formatMemory(SYSTEM_RESERVED_MEMORY_MB)} of each VM is reserved for
-					the OS, Docker and the Alchemy agent. Prices in USD, excluding tax.
+					the OS, Docker and the Alchemy agent. Shared vCPUs share host CPU time
+					with other machines. Prices in USD, excluding tax.{" "}
+					{comingSoonSummary()} are coming soon.
 				</p>
+			</Section>
+
+			<Section className="pt-0">
+				<h2 className="mb-6 font-semibold text-2xl tracking-[-0.03em]">
+					Add-ons
+				</h2>
+				<div className="grid gap-6 rounded-xl border p-6 sm:grid-cols-[1fr_auto] sm:items-start">
+					<div>
+						<h3 className="font-medium text-[15px]">{STATIC_IP_TITLE}</h3>
+						<p className="mt-2 max-w-2xl text-muted-foreground text-sm leading-relaxed">
+							{STATIC_IP_DESCRIPTION} {WITHOUT_STATIC_IP_NOTE} Not available on
+							free trials.
+						</p>
+					</div>
+					<div className="font-mono sm:text-right">
+						<p>
+							<span className="font-semibold text-2xl tracking-[-0.04em]">
+								{formatCents(STATIC_IP_ADDON.priceMonthlyCents)}
+							</span>
+							<span className="text-muted-foreground text-sm">/mo</span>
+						</p>
+						<p className="mt-1 text-muted-foreground text-xs">
+							or {formatRate(STATIC_IP_ADDON.priceHourlyCents)}/h for every hour
+							the server exists
+						</p>
+					</div>
+				</div>
 			</Section>
 
 			<Section className="pt-0">
@@ -152,8 +191,7 @@ export default function PricingPage() {
 				<Faq
 					items={[
 						{
-							answer:
-								"Monthly plans are a fixed subscription. Usage billing meters every hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your volume and floating IP are kept).",
+							answer: `Monthly plans are a fixed subscription. Usage billing charges every started hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your data volume is kept), with a ${formatCents(USAGE_MINIMUM_MONTHLY_CENTS)} monthly minimum. ${BILLED_PER_STARTED_HOUR}`,
 							question:
 								"What's the difference between monthly and usage billing?",
 						},
@@ -170,6 +208,7 @@ export default function PricingPage() {
 					]}
 				/>
 			</Section>
+			<JsonLd data={plansJsonLd(SELLABLE_PLAN_LIST, SITE_URL)} />
 			<SiteFooter />
 		</>
 	);

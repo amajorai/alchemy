@@ -2,11 +2,15 @@
 export const queryKeys = {
 	/** `GET /api/account` (v4). */
 	account: ["account"] as const,
+	/** `GET /api/account/deletion` (v5 H7). */
+	accountDeletion: ["account", "deletion"] as const,
 	adminFleet: ["admin", "fleet"] as const,
 	apiKeys: ["account", "api-keys"] as const,
 	catalog: ["catalog"] as const,
 	minecraftVersions: (type: string, snapshots: boolean) =>
 		["catalog", "minecraft-versions", type, snapshots] as const,
+	/** `GET /api/plans/availability` (v5 B3). */
+	planAvailability: ["catalog", "availability"] as const,
 	publicStatus: (label: string) => ["public-status", label] as const,
 	server: (id: string) => ["servers", id] as const,
 	servers: ["servers"] as const,

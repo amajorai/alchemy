@@ -26,7 +26,7 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { TRANSITIONAL_STATUSES } from "@/lib/server-status";
-
+import { EulaBanner } from "./eula-banner";
 import { GuardedLink, PanelNavigationProvider } from "./navigation-guard";
 import { buildPanelValue, PanelContext } from "./panel-context";
 import { PanelHeader } from "./panel-header";
@@ -178,6 +178,7 @@ export function ServerPanelShell({
 					<PanelHeader />
 					<ConnectionBanner />
 					<TrialBanner />
+					<EulaBanner />
 					<DiskBanner />
 					<PanelNav />
 					<div className="min-w-0">{children}</div>

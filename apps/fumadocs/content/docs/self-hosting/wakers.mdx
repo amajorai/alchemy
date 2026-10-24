@@ -1,12 +1,15 @@
 ---
 title: Wakers (wake-on-connect)
-description: Run the per-location waker VMs that answer for hibernated servers and wake them when a player joins.
+description: Run the per-network-zone waker VMs that answer for hibernated servers with the Static IP add-on and wake them when a player joins.
 icon: AlarmClock
 ---
 
 [Wake-on-connect](/docs/hibernation#wake-on-connect) needs one small **waker** VM
-in every location that has customers. While a game server is hibernated, its
-Floating IP is routed to the waker of its location. The waker answers every game
+per Hetzner **network zone** that has customers with the
+[Static IP add-on](/docs/static-ip). At launch that is a single EU waker
+(`eu-central`, serving fsn1, nbg1 and hel1). While such a game server is hibernated,
+its Floating IP is routed to the waker of its zone. Servers without the add-on have
+no Floating IP and never use a waker. The waker answers every game
 port as a "sleeping" server and asks the control plane to wake it when a player
 actually tries to join.
 
@@ -28,15 +31,15 @@ Wakers are part of the [Platform stack](/docs/self-hosting/platform-stack). Add
 these to the platform deploy environment and deploy again:
 
 ```bash
-export PLATFORM_WAKER_LOCATIONS=fsn1,nbg1,ash   # locations that get a waker
+export PLATFORM_WAKER_LOCATIONS=nbg1          # one location (or zone name) per network zone
 export WAKER_TOKEN=$(openssl rand -hex 32)      # ≥ 32 characters
 bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
 ```
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PLATFORM_WAKER_LOCATIONS` | none | Comma-separated locations (`fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin`). Unknown locations fail the deploy |
-| `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | One type for every waker (`cpx22`), or per location (`fsn1=cx23,ash=cpx21`) |
+| `PLATFORM_WAKER_LOCATIONS` | none | Comma-separated locations (`fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin`) or network zone names (`eu-central`, `us-east`, `us-west`, `ap-southeast`). At most one per zone; two locations of one zone, or unknown names, fail the deploy |
+| `PLATFORM_WAKER_SERVER_TYPE` | first in-stock candidate (`cx23` in the EU, `cpx12`/`cpx11` elsewhere) | One type for every waker (`cpx22`), or per location (`nbg1=cx23`). An existing waker keeps the type stored in state; a type is never changed under a running waker |
 | `WAKER_TOKEN` | required with wakers | Master secret. Passed through to the API; each waker only receives its derived per-waker token |
 
 For each location the stack creates:
@@ -52,8 +55,11 @@ The stack outputs `wakers: { <loc>: { serverId, ipv4 } }`.
 <Callout type="warn" title="Network zones">
   Hetzner can only assign a Floating IP to a server in the same network zone as the
   IP's home location. The provisioner therefore only ever passes the waker of the
-  game server's own location. Servers in a location without a waker hibernate with
-  their IP unassigned, as before, and the panel hides the auto-wake switch.
+  game server's own zone. Servers in a zone without a waker hibernate with their IP
+  unassigned, and the panel hides the auto-wake switch. Deploy a US or Singapore
+  waker only once that zone has at least one paid static-IP server. Before launch,
+  check by hand that a Floating IP homed in hel1 or fsn1 can be assigned to the
+  nbg1 waker ([runbook stage 2](/docs/self-hosting/launch-runbook#stage-2-one-waker)).
 </Callout>
 
 <Callout type="warn" title="Projects">
@@ -146,8 +152,8 @@ can't be used for amplification.
 
 ## Costs
 
-One small VM per location, e.g. a `cx23` for about €3–4 a month, plus nothing per
-game server: the Floating IPs are already paid for by each server.
+One small VM per network zone, e.g. a `cx23` for about €3–4 a month, plus nothing
+per game server: each Floating IP is paid for by its server's Static IP add-on.
 
 ## Operating wakers
 

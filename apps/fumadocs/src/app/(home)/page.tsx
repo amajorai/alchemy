@@ -25,6 +25,18 @@ const sections = [
     title: "Serverless hibernation",
   },
   {
+    description:
+      "Plans, prices, the Static IP add-on, regions and the free trial.",
+    href: "/docs/billing",
+    title: "Plans and billing",
+  },
+  {
+    description:
+      "Players can't connect, crash loops, stuck installs and CS2 GSLT errors.",
+    href: "/docs/troubleshooting",
+    title: "Troubleshooting",
+  },
+  {
     description: "REST and WebSocket endpoints for automation and bots.",
     href: "/docs/api",
     title: "API reference",
@@ -49,7 +61,7 @@ export default function HomePage() {
         </h1>
         <p className="max-w-2xl text-fd-muted-foreground text-lg">
           Alchemy Game Cloud gives every server its own Hetzner Cloud VM, a full
-          control panel and serverless hibernation, so you only pay for compute
+          control panel and serverless hibernation, so the server only runs
           while people are online.
         </p>
         <div className="flex flex-wrap justify-center gap-3">

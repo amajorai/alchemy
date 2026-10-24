@@ -11,7 +11,8 @@ import { z } from "zod";
  * In-memory mail sink for the API's `E2E_MAIL_SINK_URL` seam: the API POSTs
  * every email as JSON (`{ to, subject, text, html }`); specs read them back
  * with `GET /messages?to=<address>`. `GET /ready` reports whether the whole
- * stack is up (Playwright's `webServer.url`).
+ * stack is up (Playwright's `webServer.url`); `GET /stack` hands workers the
+ * per-run details they need (the database URL for fixtures that seed state).
  */
 
 export const SinkMessageSchema = z.object({
@@ -55,9 +56,14 @@ export interface MailSink {
 	messages: SinkMessage[];
 }
 
+export interface StackInfo {
+	databaseUrl: string;
+}
+
 export function startMailSink(
 	port: number,
-	isReady: () => boolean
+	isReady: () => boolean,
+	info: StackInfo
 ): Promise<MailSink> {
 	const messages: SinkMessage[] = [];
 
@@ -68,6 +74,10 @@ export function startMailSink(
 		const url = new URL(request.url ?? "/", "http://sink");
 		if (request.method === "GET" && url.pathname === "/ready") {
 			json(response, isReady() ? 200 : 503, { ready: isReady() });
+			return;
+		}
+		if (request.method === "GET" && url.pathname === "/stack") {
+			json(response, 200, info);
 			return;
 		}
 		if (request.method === "GET" && url.pathname === "/messages") {

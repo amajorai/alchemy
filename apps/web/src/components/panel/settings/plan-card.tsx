@@ -1,7 +1,18 @@
 "use client";
 
 import type { GameServerDto } from "@alchemy/shared/api";
-import { formatCents, PLAN_LIST, type Plan } from "@alchemy/shared/plans";
+import {
+	formatCents,
+	getPlan,
+	PLAN_LIST,
+	type Plan,
+	SELLABLE_PLAN_LIST,
+} from "@alchemy/shared/plans";
+import {
+	Alert,
+	AlertDescription,
+	AlertTitle,
+} from "@alchemy/ui/components/alert";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -32,7 +43,14 @@ import {
 } from "@alchemy/ui/components/table";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowRight, ArrowUp, Loader2, Star } from "lucide-react";
+import {
+	Archive,
+	ArrowDown,
+	ArrowRight,
+	ArrowUp,
+	Loader2,
+	Star,
+} from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -45,12 +63,19 @@ import {
 	type PlanDiffRow,
 	type PlanOption,
 	planChangeNotice,
+	planChoices,
 	planDiff,
 	planOptions,
+	retiredPlanSuccessor,
 	trialUpgradeCheckoutUrl,
 } from "@/lib/panel/plan-change";
 import { panelKeys } from "@/lib/panel/queries";
-import { FREE_PRICE_LABEL, isRecommendedPlan } from "@/lib/plans-view";
+import {
+	cpuLabel,
+	FREE_PRICE_LABEL,
+	isRecommendedPlan,
+	shortPlanName,
+} from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 
 import { usePanel } from "../panel-context";
@@ -143,7 +168,11 @@ function PlanChoice({
 		>
 			<span className="flex w-full items-center justify-between gap-2">
 				<span className="font-medium text-sm">{plan.name}</span>
-				{current ? <Badge variant="secondary">Current</Badge> : null}
+				{current ? (
+					<Badge variant="secondary">
+						{plan.sellable ? "Current" : "Current · retired"}
+					</Badge>
+				) : null}
 				{!current && recommended ? (
 					<Badge variant="outline">
 						<Star className="fill-current" /> Recommended
@@ -151,7 +180,7 @@ function PlanChoice({
 				) : null}
 			</span>
 			<span className="font-mono text-[11px] text-muted-foreground">
-				{plan.vcpu} vCPU · {formatMemory(plan.memoryMb)} · {plan.volumeGb} GB
+				{cpuLabel(plan)} · {formatMemory(plan.memoryMb)} · {plan.volumeGb} GB
 			</span>
 			{billingMode === "free" ? (
 				<span className="text-[11px]">
@@ -184,10 +213,20 @@ export function PlanCard() {
 				current: plan,
 				game,
 				location: server.location,
-				plans: PLAN_LIST,
+				plans: planChoices(plan, SELLABLE_PLAN_LIST),
 			}),
 		[game, plan, server.location]
 	);
+	const successor = retiredPlanSuccessor(plan, getPlan);
+	const targetCheck = options.find((o) => o.plan.id === target?.id)?.check;
+	const keepsLargerVolume = Boolean(
+		targetCheck?.ok && targetCheck.keepsLargerVolume
+	);
+	const chooseSuccessor = useCallback(() => {
+		if (successor) {
+			setTarget(successor);
+		}
+	}, [successor]);
 	const mutation = useMutation({
 		mutationFn: (next: Plan) => api.changePlan(server.id, next.id),
 		onError: (error) => {
@@ -250,6 +289,29 @@ export function PlanCard() {
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="grid gap-4 py-4">
+				{successor && !server.trial ? (
+					<Alert role="status">
+						<Archive />
+						<AlertTitle>
+							{shortPlanName(plan)} is no longer offered to new servers
+						</AlertTitle>
+						<AlertDescription className="grid gap-2">
+							<p>
+								Your server keeps running on it. You can move to{" "}
+								{successor.name} at no extra cost for the move; your data volume
+								keeps its current size.
+							</p>
+							<Button
+								className="justify-self-start"
+								onClick={chooseSuccessor}
+								size="xs"
+								variant="outline"
+							>
+								Move to {successor.name}
+							</Button>
+						</AlertDescription>
+					</Alert>
+				) : null}
 				<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 					{options.map((option) => (
 						<PlanChoice
@@ -263,7 +325,9 @@ export function PlanCard() {
 						/>
 					))}
 				</div>
-				{target ? <DiffTable rows={planDiff(plan, target, mode)} /> : null}
+				{target ? (
+					<DiffTable rows={planDiff(plan, target, mode, keepsLargerVolume)} />
+				) : null}
 				{changeable || pendingPlan ? null : (
 					<p className="text-muted-foreground text-xs">
 						The plan can be changed once the server is running or hibernated.

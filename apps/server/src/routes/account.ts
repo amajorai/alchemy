@@ -6,9 +6,19 @@ import {
 } from "@alchemy/shared/api-keys";
 import { Hono } from "hono";
 
+import { RequestAccountDeletionInputSchema } from "@alchemy/shared/account-deletion";
+import { AcceptTermsInputSchema } from "@alchemy/shared/legal";
+
 import { tooManyRequests } from "../lib/errors";
 import { readJson } from "../lib/validate";
 import { loadScopedServerAccess } from "../services/access";
+import {
+	accountDeletionStatus,
+	cancelAccountDeletion,
+	requestAccountDeletion,
+} from "../services/account-deletion";
+import { buildAccountExport } from "../services/account-export";
+import { acceptTerms, userConsent } from "../services/account-state";
 import { subdomainAvailability } from "../services/domains";
 import { requireUser } from "../services/session";
 import { issueWsTicket } from "../services/ws-tickets";
@@ -40,20 +50,60 @@ export function createAccountRoutes(deps: AppDeps) {
 	app.use("/api/ws-ticket", requireUser(deps));
 	app.use("/api/subdomains/*", requireUser(deps));
 
-	app.get("/api/account", async (c) => {
+	const accountDto = async (user: SessionUser): Promise<AccountDto> => ({
+		consent: await userConsent(user.id),
+		deletion: await accountDeletionStatus(user.id),
+		isAdmin: isOperator(config, user),
+		trial: await trial.status(user),
+		user: {
+			email: user.email,
+			emailVerified: Boolean(user.emailVerified),
+			id: user.id,
+			name: user.name,
+		},
+	});
+
+	app.get("/api/account", async (c) => c.json(await accountDto(c.var.user)));
+
+	// ---- v5 B6: legal consent (session only) ----------------------------------
+
+	app.post("/api/account/consent", async (c) => {
+		const { version } = await readJson(c, AcceptTermsInputSchema);
+		await acceptTerms(c.var.user.id, version);
+		return c.json(await accountDto(c.var.user));
+	});
+
+	// ---- v5 H7: data export and account deletion (session only) --------------
+
+	app.get("/api/account/export", async (c) => {
 		const { user } = c.var;
-		const body: AccountDto = {
-			isAdmin: isOperator(config, user),
-			trial: await trial.status(user),
-			user: {
-				email: user.email,
-				emailVerified: Boolean(user.emailVerified),
-				id: user.id,
-				name: user.name,
-			},
-		};
+		const body = await buildAccountExport(deps, user);
+		c.header(
+			"Content-Disposition",
+			`attachment; filename="alchemy-account-${user.id}.json"`
+		);
+		c.header("Cache-Control", "no-store");
 		return c.json(body);
 	});
+
+	app.get("/api/account/deletion", async (c) =>
+		c.json(await accountDeletionStatus(c.var.user.id))
+	);
+
+	app.post("/api/account/deletion", async (c) => {
+		const input = await readJson(c, RequestAccountDeletionInputSchema);
+		const session = await deps.auth.api
+			.getSession({ headers: c.req.raw.headers })
+			.catch(() => null);
+		const status = await requestAccountDeletion(deps, c.var.user, input, {
+			keepSessionId: session?.session?.id ?? null,
+		});
+		return c.json(status);
+	});
+
+	app.delete("/api/account/deletion", async (c) =>
+		c.json(await cancelAccountDeletion(c.var.user.id))
+	);
 
 	app.get("/api/account/trial", async (c) =>
 		c.json(await trial.status(c.var.user))

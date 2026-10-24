@@ -463,7 +463,13 @@ export class TrialService {
 	async endTrial(server: GameServerDoc): Promise<GameServerDoc> {
 		const serverId = server._id.toString();
 		const updated = await this.deps.store.update(serverId, {
-			$set: { trial: null },
+			// v5 B2: the paid server starts without the Static IP add-on (it
+			// had no Floating IP as a trial); the owner may add it later.
+			$set: {
+				"autoWake.enabled": false,
+				staticIp: false,
+				trial: null,
+			},
 		});
 		await TrialAccount.updateOne(
 			{ trialServerId: serverId },
@@ -516,7 +522,13 @@ export class TrialService {
 	/** Charge every running trial server's elapsed minutes to its owner. */
 	async meter(now = new Date()): Promise<number> {
 		const servers = await GameServer.find({ "trial.active": true })
-			.select({ "hetzner.serverId": 1, status: 1, trial: 1, userId: 1 })
+			.select({
+				"hetzner.serverId": 1,
+				status: 1,
+				trial: 1,
+				userId: 1,
+				wakeCapacity: 1,
+			})
 			.exec();
 		let charged = 0;
 		for (const server of servers) {
@@ -586,7 +598,8 @@ export class TrialService {
 		const previous = trial.meteredThrough
 			? new Date(trial.meteredThrough)
 			: null;
-		if (!RUNNING.has(server.status)) {
+		// v5 B3: a wake waiting for capacity has no VM and is not charged.
+		if (!RUNNING.has(server.status) || server.wakeCapacity) {
 			// Hibernated time is free: forget the anchor so it is not charged later.
 			if (previous) {
 				await GameServer.updateOne(

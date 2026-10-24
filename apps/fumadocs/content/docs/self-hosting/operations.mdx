@@ -182,7 +182,10 @@ plane URL isn't reachable from Hetzner. Check `journalctl` on the VM. A
 </Accordion>
 <Accordion title="Deploy fails with a resource limit error">
 Your Hetzner project has hit its server, Volume or Floating IP limit. Ask Hetzner to
-raise it (Project → Limits), then retry from the panel.
+raise it (Project → Limits), then retry from the panel. Set the `HETZNER_LIMIT_*`
+variables so the [capacity gauge](/docs/self-hosting/hetzner-limits#the-capacity-gauge)
+refuses new servers before the limit is hit. The provisioner does not retry
+`resource_limit_exceeded`, because it never clears by itself.
 </Accordion>
 <Accordion title="Deploy fails: resource already exists">
 The provisioner and whoever deployed before used different Alchemy state stores.
@@ -240,12 +243,14 @@ enabled. Polar's dashboard shows delivery attempts.
 
 ## Costs (Hetzner)
 
-Each running server costs the Hetzner price of its server type plus its Volume and
-Floating IPv4. A hibernated server costs only the Volume and the Floating IP. Each
-waker location adds one small VM (about €3–4 a month for a `cx23`), shared by every
-server in that location. Set
-`GS_STABLE_IP=false` to drop the Floating IP if you rely on DNS names. Every server
-VM is billed hourly by Hetzner, which is what makes scale-to-zero worthwhile.
+Each running server costs the Hetzner price of its server type, its primary IPv4 and
+its Volume. A hibernated server costs only the Volume. Servers with the
+[Static IP add-on](/docs/static-ip) also cost a Floating IPv4 all the time, which the
+add-on's price covers. Each waker adds one small VM (about €3–4 a month for a
+`cx23`), shared by every server in its network zone. Hetzner bills every VM per
+started hour, which is why usage billing rounds each VM's running time up to whole
+hours. See [Unit economics](/docs/self-hosting/unit-economics) for the full model and
+the margin check.
 
 ## Finding orphaned resources
 

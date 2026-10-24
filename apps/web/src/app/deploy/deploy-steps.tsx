@@ -1,5 +1,6 @@
 "use client";
 
+import type { PlanAvailabilityResponse } from "@alchemy/shared/availability";
 import {
 	GAME_LIST,
 	type GameDefinition,
@@ -8,14 +9,13 @@ import {
 import {
 	formatCents,
 	gameMemoryMb,
-	type LOCATION_LIST,
 	LOCATIONS,
 	type LocationId,
-	PLAN_LIST,
+	type LocationInfo,
 	PLANS,
 	type Plan,
-	planAvailableIn,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
 	TRIAL,
 } from "@alchemy/shared/plans";
 import { Button } from "@alchemy/ui/components/button";
@@ -30,27 +30,40 @@ import {
 } from "@alchemy/ui/components/select";
 import { Switch } from "@alchemy/ui/components/switch";
 import { cn } from "@alchemy/ui/lib/utils";
-import { Check, Eye, EyeOff, Lock, Star } from "lucide-react";
+import { BellRing, Check, Eye, EyeOff, Lock, Star } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 
 import { ChoiceCard } from "@/components/choice-card";
 import { GameIcon } from "@/components/game-icon";
 import { PriceTag } from "@/components/price-tag";
+import { PublicPlayAlert } from "@/components/public-play-alert";
+import { WaitlistForm } from "@/components/waitlist-form";
+import {
+	comingSoonSummary,
+	planInStockAnywhere,
+	planStock,
+	regionGroups,
+} from "@/lib/availability";
+import { BILLED_PER_STARTED_HOUR, firstBootText } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import {
 	type BillingMode,
+	cpuLabel,
 	isFreeBilling,
 	isRecommendedPlan,
 	POPULAR_PLAN_ID,
+	shortPlanName,
 } from "@/lib/plans-view";
+import {
+	STATIC_IP_DESCRIPTION,
+	STATIC_IP_TITLE,
+	staticIpBillingNote,
+	staticIpPriceLabel,
+	WITHOUT_STATIC_IP_NOTE,
+} from "@/lib/static-ip";
 import { TRIAL_CHOICE } from "@/lib/trial";
 
-import {
-	DEPLOY_STEPS,
-	type DeployStep,
-	partitionLocations,
-	STEP_HEADING_ID,
-} from "./deploy-state";
+import { DEPLOY_STEPS, type DeployStep, STEP_HEADING_ID } from "./deploy-state";
 
 export function Stepper({
 	current,
@@ -171,7 +184,7 @@ export function StepGame({
 								<p className="font-medium">{game.name}</p>
 								<p className="font-mono text-[11px] text-muted-foreground">
 									min {formatMemory(game.minMemoryMb)} · ≈{game.installSizeGb}{" "}
-									GB install
+									GB install · first boot {firstBootText(game)}
 								</p>
 							</div>
 						</div>
@@ -229,9 +242,10 @@ function TrialChoice({
 						</span>
 					</p>
 					<p className="mt-1 text-muted-foreground text-xs">
-						{TRIAL.freeHours} running hours on {plan.name} ({plan.vcpu} vCPU ·{" "}
+						{TRIAL.freeHours} running hours on {plan.name} ({cpuLabel(plan)} ·{" "}
 						{formatMemory(plan.memoryMb)}). Sleeps after {TRIAL.idleMinutes}{" "}
-						idle minutes and wakes when you start it. Upgrade any time.
+						idle minutes and wakes when you start it. No static IP: the address
+						may change after it wakes. Upgrade any time.
 					</p>
 				</div>
 				<p className="shrink-0 font-medium font-mono text-base sm:text-right">
@@ -242,7 +256,31 @@ function TrialChoice({
 	);
 }
 
+function planReason(input: {
+	game: GameDefinition;
+	plan: Plan;
+	region: LocationInfo | undefined;
+	availability: PlanAvailabilityResponse | undefined;
+}): string | null {
+	const { availability, game, plan, region } = input;
+	if (!planSupportsGame(plan, game)) {
+		return unsupportedReason(plan, game);
+	}
+	if (!region) {
+		return null;
+	}
+	const stock = planStock(plan, region.id, availability);
+	if (stock === "sold_out") {
+		return `Sold out in ${region.city} right now. Pick another region to use this plan.`;
+	}
+	if (stock !== "available") {
+		return `Not available in ${region.city}. Pick another region to use this plan.`;
+	}
+	return null;
+}
+
 export function StepPlan({
+	availability,
 	billingMode,
 	game,
 	location,
@@ -250,6 +288,8 @@ export function StepPlan({
 	onSelect,
 	trial,
 }: {
+	/** Live stock (v5 B3); undefined = unknown, everything counts as in stock. */
+	availability: PlanAvailabilityResponse | undefined;
 	billingMode: BillingMode;
 	game: GameDefinition;
 	location: LocationId | null;
@@ -264,7 +304,7 @@ export function StepPlan({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description={`Each plan is a dedicated server with its own CPU and memory. Plans too small for ${game.name} are disabled.`}
+					description={`Each server is its own virtual machine with its own memory and data volume. Shared vCPUs share host CPU time with other machines. Plans too small for ${game.name} are disabled.`}
 					title="Choose a plan"
 				/>
 			</legend>
@@ -276,20 +316,16 @@ export function StepPlan({
 						option={trial}
 					/>
 				) : null}
-				{PLAN_LIST.map((plan) => {
+				{SELLABLE_PLAN_LIST.map((plan) => {
 					const supported = planSupportsGame(plan, game);
-					const inRegion = !region || planAvailableIn(plan, region.id);
-					let reason: string | null = null;
-					if (!supported) {
-						reason = unsupportedReason(plan, game);
-					} else if (region && !inRegion) {
-						reason = `Not available in ${region.city} — pick another region to use this plan`;
-					}
+					const reason = planReason({ availability, game, plan, region });
+					const soldOutEverywhere =
+						supported && !planInStockAnywhere(plan, availability);
 					const recommended = supported && isRecommendedPlan(plan, game);
 					return (
 						<ChoiceCard
 							checked={selected === plan.id}
-							disabled={!(supported && inRegion)}
+							disabled={reason !== null}
 							disabledReason={reason}
 							key={plan.id}
 							name="plan"
@@ -311,10 +347,14 @@ export function StepPlan({
 												Popular
 											</span>
 										) : null}
+										{soldOutEverywhere ? (
+											<span className="rounded-full border border-amber-500/40 px-2 py-0.5 font-normal text-[11px] text-amber-700 dark:text-amber-300">
+												Sold out · waitlist
+											</span>
+										) : null}
 									</p>
 									<p className="mt-1 text-muted-foreground text-xs">
-										{plan.vcpu} {plan.dedicatedCpu ? "dedicated" : "shared"}{" "}
-										vCPU · {formatMemory(plan.memoryMb)} RAM (
+										{cpuLabel(plan)} · {formatMemory(plan.memoryMb)} RAM (
 										{formatMemory(gameMemoryMb(plan))} for the game) ·{" "}
 										{plan.volumeGb} GB volume
 									</p>
@@ -335,45 +375,74 @@ export function StepPlan({
 					);
 				})}
 			</div>
+			{billingMode === "usage" ? (
+				<p className="mt-3 text-muted-foreground text-xs">
+					{BILLED_PER_STARTED_HOUR}
+				</p>
+			) : null}
 		</fieldset>
 	);
 }
 
 export function StepRegion({
+	availability,
+	gameId,
 	plan,
 	selected,
 	onSelect,
 	onSwitchPlan,
 }: {
+	availability: PlanAvailabilityResponse | undefined;
+	gameId: GameDefinition["id"] | undefined;
 	plan: Plan | undefined;
 	selected: string | null;
 	onSelect: (id: string) => void;
 	onSwitchPlan: () => void;
 }) {
-	const { available, unavailable } = partitionLocations(plan);
+	const { comingSoon, open, unavailable } = regionGroups(plan, availability);
+	const available = open.filter((option) => option.stock === "available");
+	const soldOut = open.filter((option) => option.stock === "sold_out");
 	return (
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description="Pick the location closest to most of your players."
+					description="Pick the location closest to most of your players. Servers stay in their region."
 					title="Choose a region"
 				/>
 			</legend>
-			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-				{available.map((loc) => (
-					<RegionCard
-						checked={selected === loc.id}
-						key={loc.id}
-						location={loc}
-						onSelect={onSelect}
-					/>
-				))}
-			</div>
+			{available.length > 0 ? (
+				<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+					{available.map(({ location }) => (
+						<RegionCard
+							checked={selected === location.id}
+							key={location.id}
+							location={location}
+							onSelect={onSelect}
+						/>
+					))}
+				</div>
+			) : (
+				<p className="rounded-xl border border-dashed p-4 text-muted-foreground text-sm">
+					{plan
+						? `${shortPlanName(plan)} is sold out in every open region right now. Join a waitlist below or switch plan.`
+						: "No region is available right now."}
+				</p>
+			)}
+			{plan && soldOut.length > 0 ? (
+				<RegionWaitlistGroup
+					description={`Our provider has no ${shortPlanName(plan)} capacity here right now. We'll email you when it's back.`}
+					gameId={gameId}
+					locations={soldOut.map((option) => option.location)}
+					planId={plan.id}
+					reason="sold_out"
+					title="Sold out right now"
+				/>
+			) : null}
 			{plan && unavailable.length > 0 ? (
 				<div className="mt-8 border-t pt-6">
 					<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
 						<p className="text-muted-foreground text-sm">
-							Not available on {plan.name}
+							Not available on {shortPlanName(plan)}
 						</p>
 						<Button
 							onClick={onSwitchPlan}
@@ -388,7 +457,7 @@ export function StepRegion({
 						{unavailable.map((loc) => (
 							<RegionCard
 								checked={false}
-								disabledReason={`${plan.name} isn't offered in ${loc.city}. Switch to a plan sold in this region to deploy here.`}
+								disabledReason={`${shortPlanName(plan)} isn't offered in ${loc.city}. Switch to a plan sold in this region to deploy here.`}
 								key={loc.id}
 								location={loc}
 								onSelect={onSelect}
@@ -397,7 +466,97 @@ export function StepRegion({
 					</div>
 				</div>
 			) : null}
+			{comingSoon.length > 0 ? (
+				<RegionWaitlistGroup
+					description={`We're launching in Europe first. ${comingSoonSummary()} are coming soon: join the waitlist and we'll email you when a region opens.`}
+					gameId={gameId}
+					locations={comingSoon}
+					reason="region_coming_soon"
+					title="US & Asia: coming soon"
+				/>
+			) : null}
 		</fieldset>
+	);
+}
+
+function RegionWaitlistGroup({
+	title,
+	description,
+	locations,
+	reason,
+	planId,
+	gameId,
+}: {
+	title: string;
+	description: string;
+	locations: LocationInfo[];
+	reason: "sold_out" | "region_coming_soon";
+	planId?: Plan["id"];
+	gameId: GameDefinition["id"] | undefined;
+}) {
+	return (
+		<section aria-label={title} className="mt-8 border-t pt-6">
+			<h3 className="font-medium text-sm">{title}</h3>
+			<p className="mt-1 mb-4 text-muted-foreground text-xs">{description}</p>
+			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				{locations.map((location) => (
+					<WaitlistRegionCard
+						gameId={gameId}
+						key={location.id}
+						location={location}
+						planId={planId}
+						reason={reason}
+					/>
+				))}
+			</div>
+		</section>
+	);
+}
+
+/** A region that can't be picked (sold out / coming soon) with an inline waitlist. */
+function WaitlistRegionCard({
+	location,
+	reason,
+	planId,
+	gameId,
+}: {
+	location: LocationInfo;
+	reason: "sold_out" | "region_coming_soon";
+	planId?: Plan["id"];
+	gameId: GameDefinition["id"] | undefined;
+}) {
+	const [open, setOpen] = useState(false);
+	const show = useCallback(() => setOpen(true), []);
+	return (
+		<div className="flex flex-col rounded-xl border border-dashed p-4 text-muted-foreground">
+			<span className="flex items-center justify-between gap-2 font-mono text-[11px] uppercase">
+				{location.id}
+				<span className="rounded-full border px-2 py-0.5 font-sans text-[10px] normal-case">
+					{reason === "sold_out" ? "Sold out" : "Coming soon"}
+				</span>
+			</span>
+			<span className="mt-3 font-medium text-foreground">{location.city}</span>
+			<span className="text-xs">{location.country}</span>
+			<div className="mt-3">
+				{open ? (
+					<WaitlistForm
+						gameId={gameId}
+						location={location.id}
+						planId={planId}
+						reason={reason}
+						title={
+							reason === "sold_out"
+								? `Notify me when it's back in ${location.city}`
+								: undefined
+						}
+					/>
+				) : (
+					<Button onClick={show} size="sm" type="button" variant="outline">
+						<BellRing /> Notify me
+					</Button>
+				)}
+			</div>
+		</div>
 	);
 }
 
@@ -407,7 +566,7 @@ function RegionCard({
 	disabledReason,
 	onSelect,
 }: {
-	location: (typeof LOCATION_LIST)[number];
+	location: LocationInfo;
 	checked: boolean;
 	disabledReason?: string;
 	onSelect: (id: string) => void;
@@ -430,6 +589,53 @@ function RegionCard({
 	);
 }
 
+const STATIC_IP_ON_NOTE =
+	"You can turn it off later in Settings; the address changes once when you do.";
+
+/** v5 B2: the Static IP add-on toggle on the Configure step. */
+export interface StaticIpChoice {
+	billingMode: BillingMode;
+	checked: boolean;
+	onChange: (checked: boolean) => void;
+}
+
+function StaticIpOption({ choice }: { choice: StaticIpChoice }) {
+	const id = useId();
+	const note = choice.checked ? STATIC_IP_ON_NOTE : WITHOUT_STATIC_IP_NOTE;
+	const noteId = `${id}-note`;
+	return (
+		<div className="mt-10 border-t pt-8">
+			<h3 className="label-caps mb-5">Add-ons</h3>
+			<div className="flex items-start gap-3 rounded-xl border p-4">
+				<Switch
+					aria-describedby={noteId}
+					checked={choice.checked}
+					id={id}
+					onCheckedChange={choice.onChange}
+				/>
+				<div className="grid min-w-0 flex-1 gap-1">
+					<div className="flex flex-wrap items-baseline justify-between gap-2">
+						<label className="font-medium text-sm" htmlFor={id}>
+							{STATIC_IP_TITLE}
+						</label>
+						<PriceTag free={isFreeBilling(choice.billingMode)}>
+							<span className="font-mono text-xs">
+								{staticIpPriceLabel(choice.billingMode)}
+							</span>
+						</PriceTag>
+					</div>
+					<p className="text-muted-foreground text-xs">
+						{STATIC_IP_DESCRIPTION} {staticIpBillingNote(choice.billingMode)}
+					</p>
+					<p className="text-muted-foreground text-xs" id={noteId}>
+						{note}
+					</p>
+				</div>
+			</div>
+		</div>
+	);
+}
+
 export function StepConfigure({
 	game,
 	name,
@@ -437,6 +643,7 @@ export function StepConfigure({
 	errors,
 	onNameChange,
 	onVariableChange,
+	staticIp,
 }: {
 	game: GameDefinition;
 	name: string;
@@ -444,6 +651,8 @@ export function StepConfigure({
 	errors: Partial<Record<string, string>>;
 	onNameChange: (name: string) => void;
 	onVariableChange: (key: string, value: string) => void;
+	/** Shown when the add-on can be bought (not for trials). */
+	staticIp: StaticIpChoice | null;
 }) {
 	const nameId = useId();
 	const onNameInput = useCallback(
@@ -481,6 +690,11 @@ export function StepConfigure({
 			</div>
 
 			<h3 className="label-caps mt-10 mb-5 border-t pt-8">Startup variables</h3>
+			<PublicPlayAlert
+				className="mb-5 grid gap-2"
+				game={game}
+				values={variables}
+			/>
 			<div className="grid gap-5 sm:grid-cols-2">
 				{game.variables
 					.filter((v) => v.userEditable)
@@ -494,6 +708,7 @@ export function StepConfigure({
 						/>
 					))}
 			</div>
+			{staticIp ? <StaticIpOption choice={staticIp} /> : null}
 		</div>
 	);
 }

@@ -4,12 +4,14 @@ import { jobLogTail, toJobSummaryDto } from "@alchemy/db/dto";
 import {
 	GameServer,
 	type GameServerFields,
+	type VmRoundUp,
 } from "@alchemy/db/models/game-server.model";
 import {
 	FAILED_JOB_RETENTION_MS,
 	ProvisionJob,
 	type ProvisionJobDoc,
 } from "@alchemy/db/models/provision-job.model";
+import type { ProvisionAction } from "@alchemy/shared/api";
 import { DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY } from "@alchemy/shared/fleet";
 import type { UpdateQuery } from "mongoose";
 
@@ -36,7 +38,11 @@ import {
 	hibernatedForStack,
 	type ProvisionDriver,
 } from "./drivers/types";
-import { classifyJobError } from "./error-class";
+import {
+	classifyJobError,
+	isAccountLimitError,
+	isNoStockError,
+} from "./error-class";
 import { JobLog, Redactor } from "./job-log";
 import {
 	RUNNING_STATUS,
@@ -62,6 +68,26 @@ const HEARTBEAT_STALE_MS = 10 * 60_000;
 /** How often a live worker sweeps jobs abandoned by dead workers. */
 const SWEEP_INTERVAL_MS = 60_000;
 const MAX_CONCURRENT_JOBS = 4;
+const MINUTE_MS = 60_000;
+/**
+ * v5 B3: a wake that finds no Hetzner stock retries the same type after
+ * these delays, then falls back to a CPX type with the same RAM (and
+ * keeps retrying hourly while nothing is in stock).
+ */
+export const CAPACITY_WAKE_DELAYS_MS = [
+	5 * MINUTE_MS,
+	15 * MINUTE_MS,
+	60 * MINUTE_MS,
+] as const;
+
+/** Delay before capacity retry `attempt` (1-based); hourly after the ladder. */
+export function capacityRetryDelayMs(attempt: number): number {
+	return (
+		CAPACITY_WAKE_DELAYS_MS[attempt - 1] ??
+		CAPACITY_WAKE_DELAYS_MS.at(-1) ??
+		60 * MINUTE_MS
+	);
+}
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -107,8 +133,33 @@ export async function stopGameGracefully(
 	return false;
 }
 
+/** v5 B3: capacity handling of wakes (alchemy driver). */
+export interface CapacityWakeHooks {
+	/** A CPX type with the plan's RAM in stock in the server's location, or null. */
+	fallbackServerType: (server: DriverServer) => Promise<string | null>;
+	/** A fallback wake was started: log it as a loss and alert operators. */
+	onFallback: (info: {
+		fallbackType: string;
+		location: string;
+		planId: string;
+		serverId: string;
+	}) => Promise<void>;
+}
+
+/** v5 M3: the Hetzner API request budget. */
+export interface ProvisionerBudget {
+	admittedActions: () => readonly ProvisionAction[] | null;
+	isStale: () => boolean;
+	/** Re-read the budget (one cheap Hetzner request). */
+	refresh: () => Promise<void>;
+}
+
 export interface ProvisionerDeps {
+	/** v5 M3: admit only wakes while the Hetzner budget is low. */
+	budget?: ProvisionerBudget | null;
 	bus: ServerBus;
+	/** v5 B3: capacity backoff and CPX fallback of wakes. */
+	capacity?: CapacityWakeHooks | null;
 	driver: ProvisionDriver;
 	/**
 	 * v4 F4: jobs running at once across every API instance
@@ -120,6 +171,8 @@ export interface ProvisionerDeps {
 		TunnelHub,
 		"call" | "disconnect" | "isConnected" | "waitForConnection"
 	>;
+	/** v5 M3: jobs this instance runs at once (PROVISIONER_MAX_CONCURRENT_JOBS). */
+	maxConcurrentJobs?: number;
 	queue: JobQueue;
 	/**
 	 * Platform secrets redacted from job logs and errors (v3 H7): HCLOUD
@@ -217,6 +270,54 @@ function destroyedFields(now: Date): Record<string, unknown> {
 		desiredState: "deleted",
 		localPort: null,
 		"publicStatus.enabled": false,
+	};
+}
+
+/**
+ * v5 H3/B3: VM lifetime fields after a successful job. A VM-starting job
+ * records `vmCreatedAt` (the job's start) when no VM was recorded; a job
+ * that removes the VM (hibernate, destroy) clears it, the capacity
+ * fallback type and wait, and queues the whole-hour round-up of the
+ * ended lifetime for the usage meter (usage billing only).
+ */
+export function vmLifetimeFields(
+	job: Pick<ProvisionJobDoc, "action" | "scope" | "startedAt">,
+	server: Pick<
+		GameServerFields,
+		"billing" | "planId" | "userId" | "vmCreatedAt"
+	> & { _id: { toString: () => string } } | null,
+	now = new Date()
+): { roundUp: VmRoundUp | null; set: Record<string, unknown> } {
+	if (!server || job.scope === "network") {
+		return { roundUp: null, set: {} };
+	}
+	if (startsVm(job.action)) {
+		return {
+			roundUp: null,
+			set: {
+				vmCreatedAt: server.vmCreatedAt ?? job.startedAt ?? now,
+				...(job.action === "wake" ? { wakeCapacity: null } : {}),
+			},
+		};
+	}
+	const set = {
+		serverTypeOverride: null,
+		vmCreatedAt: null,
+		wakeCapacity: null,
+	};
+	const createdAt = server.vmCreatedAt ? new Date(server.vmCreatedAt) : null;
+	if (!createdAt || server.billing?.mode !== "usage") {
+		return { roundUp: null, set };
+	}
+	return {
+		roundUp: {
+			createdAt,
+			endedAt: now,
+			id: `${server._id.toString()}:vm:${createdAt.getTime()}`,
+			planId: server.planId,
+			userId: server.userId,
+		},
+		set,
 	};
 }
 
@@ -339,10 +440,9 @@ export class ProvisionerWorker {
 				this.deps.driver.name === "alchemy"
 					? await hetznerBackoffUntil()
 					: null;
-			while (
-				!(this.draining || backoff) &&
-				this.active.size < MAX_CONCURRENT_JOBS
-			) {
+			const actions = await this.admittedActions();
+			const maxJobs = this.deps.maxConcurrentJobs ?? MAX_CONCURRENT_JOBS;
+			while (!(this.draining || backoff) && this.active.size < maxJobs) {
 				const slot = await acquireProvisionerSlot(
 					this.workerId,
 					this.deps.globalConcurrency ?? DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY
@@ -350,7 +450,11 @@ export class ProvisionerWorker {
 				if (slot === null) {
 					break;
 				}
-				const job = await this.deps.queue.claimNext(this.workerId);
+				const job = await this.deps.queue.claimNext(
+					this.workerId,
+					new Date(),
+					actions
+				);
 				if (!job) {
 					await releaseProvisionerSlot(slot, this.workerId);
 					break;
@@ -372,6 +476,22 @@ export class ProvisionerWorker {
 			this.ticking = false;
 		}
 		return started;
+	}
+
+	/** v5 M3: actions the Hetzner API budget admits (null = all). */
+	private async admittedActions(): Promise<readonly ProvisionAction[] | null> {
+		const { budget } = this.deps;
+		if (!budget) {
+			return null;
+		}
+		if (budget.isStale()) {
+			await budget.refresh().catch((error) =>
+				log.warn("hetzner budget refresh failed", {
+					error: errorMessage(error),
+				})
+			);
+		}
+		return budget.admittedActions();
 	}
 
 	/** Heartbeat this worker's running jobs and periodically requeue abandoned ones. */
@@ -671,6 +791,8 @@ export class ProvisionerWorker {
 			Object.assign(set, destroyedFields(new Date()));
 			bus.clear(serverId);
 		}
+		const vm = vmLifetimeFields(job, fresh);
+		Object.assign(set, vm.set);
 		const next = statusAfterSuccess(action, {
 			agentConnected: hub.isConnected(serverId),
 			powerState: fresh?.powerState ?? null,
@@ -684,6 +806,7 @@ export class ProvisionerWorker {
 		const update: UpdateQuery<GameServerFields> = {
 			$set: keepAdvanced ? set : { ...set, ...next },
 			...releasedLabel(action),
+			...(vm.roundUp ? { $push: { "billing.vmRoundUps": vm.roundUp } } : {}),
 		};
 		await store.update(serverId, update);
 		jobLog.line(`[${new Date().toISOString()}] ${action} succeeded`);
@@ -732,7 +855,28 @@ export class ProvisionerWorker {
 			return;
 		}
 		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
-		const willRetry = !aborted && job.attempts < job.maxAttempts;
+		if (
+			!aborted &&
+			action === "wake" &&
+			job.scope !== "network" &&
+			isNoStockError(message) &&
+			(await this.waitForCapacity(job, jobLog, message))
+		) {
+			return;
+		}
+		// v5 B3: a hit account limit does not free itself; never retry it.
+		const accountLimit = isAccountLimitError(message);
+		if (accountLimit) {
+			jobLog.line(
+				"Hetzner account limit reached: not retrying (raise the limit, then retry)"
+			);
+			log.error("hetzner account limit hit by a provision job", {
+				action,
+				serverId,
+			});
+		}
+		const willRetry =
+			!(aborted || accountLimit) && job.attempts < job.maxAttempts;
 		let delayMs = retryDelayMs(job.attempts);
 		if (classifyJobError(message) === "provider_rate_limited") {
 			// v4 F4: back off platform-wide, and retry this job after it.
@@ -801,6 +945,95 @@ export class ProvisionerWorker {
 				type: `provision.${action}.failed`,
 			});
 		}
+	}
+
+	/**
+	 * v5 B3: a wake found no stock of its server type. Requeue it after
+	 * 5, 15 and 60 minutes (attempts not counted, status stays `waking`,
+	 * no running minutes billed: `wakeCapacity` is set), notify the owner
+	 * once (`server.wake_failed_capacity`), then switch to a CPX type with
+	 * the same RAM in the same location (`serverTypeOverride` →
+	 * `GS_SERVER_TYPE`), logged as a loss with an operator alert. Never
+	 * moves location (the Volume lives there). False: not handled here.
+	 */
+	private async waitForCapacity(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		message: string
+	): Promise<boolean> {
+		const { bus, capacity, store } = this.deps;
+		const serverId = job.serverId.toString();
+		const server = await GameServer.findById(serverId).exec();
+		if (!server || server.desiredState !== "running") {
+			return false;
+		}
+		const now = new Date();
+		const previous = server.wakeCapacity ?? null;
+		const attempts = (previous?.attempts ?? 0) + 1;
+		let fallbackType: string | null = null;
+		if (attempts > CAPACITY_WAKE_DELAYS_MS.length && capacity) {
+			fallbackType = await capacity
+				.fallbackServerType(server.toObject() as DriverServer)
+				.catch(() => null);
+		}
+		const delayMs = fallbackType ? 0 : capacityRetryDelayMs(attempts);
+		const minutes = Math.round(delayMs / MINUTE_MS);
+		const statusMessage = fallbackType
+			? `No ${server.planId} capacity in ${server.location}; waking on a ${fallbackType} with the same memory`
+			: `Waiting for data center capacity in ${server.location}; retrying in ${minutes} min (not billed while waiting)`;
+		const notify = !previous?.notifiedAt;
+		await store.update(serverId, {
+			$set: {
+				agentTokenHashNext: null,
+				serverTypeOverride: fallbackType ?? server.serverTypeOverride ?? null,
+				status: "waking",
+				statusMessage,
+				wakeCapacity: {
+					attempts,
+					notifiedAt: notify ? now : (previous?.notifiedAt ?? null),
+					since: previous?.since ?? now,
+				},
+			},
+		});
+		jobLog.line(statusMessage);
+		await jobLog.flush();
+		await ProvisionJob.updateOne(this.ownedBy(job), {
+			// Capacity waits are not failed attempts.
+			$inc: { attempts: -1 },
+			$set: {
+				error: message,
+				errorClass: "provider_capacity",
+				lockedAt: null,
+				lockedBy: null,
+				runAfter: new Date(now.getTime() + delayMs),
+				status: "queued",
+			},
+		}).exec();
+		bus.publish(serverId, {
+			jobId: job._id.toString(),
+			logAppend: "",
+			status: "queued",
+			type: "job",
+		});
+		if (notify) {
+			await logActivity({
+				message: `The data center in ${server.location} has no capacity for this server right now; the wake is retried automatically (5, 15, 60 min) and not billed while waiting`,
+				metadata: { attempts, jobId: job._id.toString() },
+				serverId,
+				type: "server.wake_failed_capacity",
+			});
+		}
+		if (fallbackType && capacity) {
+			await capacity
+				.onFallback({
+					fallbackType,
+					location: server.location,
+					planId: server.planId,
+					serverId,
+				})
+				.catch(() => undefined);
+		}
+		return true;
 	}
 
 	/**

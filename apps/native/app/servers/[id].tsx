@@ -1,4 +1,4 @@
-import type { GameServerDto } from "@alchemy/shared/api";
+import { type GameServerDto, hasStaticIp } from "@alchemy/shared/api";
 import { getPlan } from "@alchemy/shared/plans";
 import type { PowerState } from "@alchemy/shared/protocol";
 import { Ionicons } from "@expo/vector-icons";
@@ -32,7 +32,9 @@ import { JobsList } from "@/components/jobs-list";
 import { PlanList } from "@/components/plan-list";
 import { PlayersView } from "@/components/players-view";
 import {
+	AddressNotice,
 	AgentUpdateHint,
+	EulaNotice,
 	PublicStatusLink,
 	TrialBanner,
 } from "@/components/server-notices";
@@ -69,6 +71,7 @@ import {
 	planName,
 } from "@/lib/format";
 import type { JobRow } from "@/lib/jobs";
+import { hibernatedAddressLine } from "@/lib/v5";
 
 type Tab = "overview" | "console" | "players";
 
@@ -228,8 +231,8 @@ function PowerSection({
 			{server.status === "hibernated" ? (
 				<Text className="text-muted text-xs">
 					{wakes ? "Wakes automatically when a player joins. " : ""}
-					Hibernated servers keep their files and address. Waking recreates the
-					VM in about a minute.
+					{hibernatedAddressLine(server)} Waking recreates the VM, which takes a
+					minute or more.
 				</Text>
 			) : null}
 		</View>
@@ -292,6 +295,7 @@ function Overview({
 					<Text className="text-muted text-sm">{server.statusMessage}</Text>
 				) : null}
 				{server.trial ? <TrialBanner trial={server.trial} /> : null}
+				<EulaNotice server={server} />
 				{can(server, "power") ? <AgentUpdateHint server={server} /> : null}
 				{diskAlert ? <DiskBanner alert={diskAlert} /> : null}
 				{socket.install && powerState === "installing" ? (
@@ -311,6 +315,7 @@ function Overview({
 				<View className="gap-1">
 					<Text className="text-muted text-xs uppercase">Connect address</Text>
 					<CopyAddress address={server.connectAddress} />
+					<AddressNotice server={server} />
 				</View>
 			</Card>
 
@@ -375,6 +380,14 @@ function CompletePayment({
 	);
 }
 
+/** Static IP row (v5 B2): absent `staticIp` = a pre-v5 server with a Floating IP. */
+function staticIpLabel(server: GameServerDto): string {
+	if (hasStaticIp(server)) {
+		return "on";
+	}
+	return server.trial ? "not available on free servers" : "off";
+}
+
 /** Auto-wake row: only promise a wake where the location runs a waker (F1). */
 function autoWakeLabel(
 	server: GameServerDto,
@@ -382,6 +395,9 @@ function autoWakeLabel(
 ): string {
 	if (!server.autoWake?.enabled) {
 		return "off";
+	}
+	if (!hasStaticIp(server)) {
+		return "needs the Static IP add-on";
 	}
 	if (autoWakeAvailable(server, wakerLocations)) {
 		return "when a player joins";
@@ -404,6 +420,7 @@ function ServerDetails({ server }: { server: GameServerDto }) {
 				/>
 			) : null}
 			<DetailRow label="Location" value={locationLabel(server.location)} />
+			<DetailRow label="Static IP" value={staticIpLabel(server)} />
 			<DetailRow
 				label="Auto-hibernate"
 				value={
@@ -445,7 +462,8 @@ function PlansSection({ server }: { server: GameServerDto }) {
 			/>
 			<Text className="text-muted text-xs">
 				Change the plan from Settings in the web panel. The server restarts on
-				the new plan in a few minutes.
+				the new plan in a few minutes. Retired plans keep running for existing
+				servers but can't be chosen again.
 			</Text>
 		</View>
 	);

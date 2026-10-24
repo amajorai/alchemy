@@ -13,7 +13,12 @@ v4 adds offsite backups to an S3-compatible bucket, personal API keys with an
 OpenAPI document, vanity subdomains and custom domains, a free sleeping tier,
 public status pages, extra port allocations and an operator fleet view with
 staged agent rollouts. Every third-party service (S3, CurseForge, Turnstile) is
-optional: unset, its feature is hidden (`CatalogFeatures`).
+optional: unset, its feature is hidden (`CatalogFeatures`). v5 is launch
+readiness: a repriced lineup that covers Hetzner's costs (checked by a script),
+the Floating IP as an opt-in **Static IP + wake-on-connect** add-on, live
+Hetzner availability with sold-out and waitlist states, shared per-game
+Firewalls, a capacity gauge, versioned legal consent, explicit Minecraft EULA
+acceptance, and account deletion and data export.
 
 ```
  browser / native / extension / scripts
@@ -37,20 +42,23 @@ optional: unset, its feature is hidden (`CatalogFeatures`).
         │ spawns `alchemy deploy|destroy`           │    │
         ▼                                           │    │
  packages/infra/src/game-server.ts  (Alchemy Stack, one stage per game server: gs-<slug>)
-   Hetzner.Firewall (game ports + GS_EXTRA_PORTS + 2022/tcp with SFTP)
+   the game's shared Firewall (GS_FIREWALL_ID, CustomerBase stack)
+     + a per-server Hetzner.Firewall only for GS_EXTRA_PORTS / 2022/tcp with SFTP
    Hetzner.Volume (game data, only grows)
-   Hetzner.FloatingIp (stable IPv4) + optional DNS records (<slug>, vanity
-     <label> via GS_HOSTNAME_LABEL, _minecraft._tcp SRV for Java)
+   Hetzner.FloatingIp (Static IP add-on only: GS_STABLE_IP=true) + optional DNS records
+     (<slug>, vanity <label> via GS_HOSTNAME_LABEL, _minecraft._tcp SRV for Java)
    Hetzner.FloatingIpAssignment "IpAssignment" → the VM while running,
-                                               → the location's waker while hibernated (GS_WAKER_SERVER_ID)
-   Hetzner.Server (only when GS_RUNNING=true; cloud-init installs Docker)
+                                               → the zone's waker while hibernated (GS_WAKER_SERVER_ID)
+   Hetzner.Server (only when GS_RUNNING=true; GS_IMAGE golden snapshot or ubuntu-24.04,
+                   GS_SERVER_TYPE capacity fallback or the plan's type)
    Hetzner.Service  ── apps/agent (bundled by Alchemy, systemd unit) ──────────────┘
                          ├─ docker container running the game, data bind-mounted from the Volume
                          └─ SFTP server :2022 (ssh2, sftp subsystem only; logins checked
                             by the control plane over the tunnel via `sftp.auth`)
                                                     │
- packages/infra/src/platform.ts  (Platform stack: control VM, web, API supervisor, wakers)
-   per PLATFORM_WAKER_LOCATIONS entry:              │
+ packages/infra/src/customer-base.ts  (CustomerBase stack, customer project: one Firewall per game)
+ packages/infra/src/platform.ts  (Platform stack: control VM, web, API supervisor, docs, wakers)
+   per PLATFORM_WAKER_LOCATIONS entry (at most one per network zone; launch: eu-central only):
    Hetzner.Firewall "WakerFirewall-<loc>" (every catalog game port)
    Hetzner.Server   "Waker-<loc>" (cx23 / cpx11)    │
    Hetzner.Service  ── apps/waker ──────────────────┘
@@ -62,18 +70,18 @@ optional: unset, its feature is hidden (`CatalogFeatures`).
 
 | Path | Owner / purpose |
 | --- | --- |
-| `packages/shared` | **The contract.** `games.ts` (catalog, variable groups, generated secrets, container limits, digest-pinned images, `recommendedPlan`), `plans.ts` (plans → Hetzner server types sorted by price, locations, `validatePlanChange`), `protocol.ts` (agent tunnel frames + RPC methods, `hello.features` + `hasAgentFeature`, tunnel limits, disk events), `api.ts` (REST/WS DTOs, job summary/detail, health, notification DTOs, statuses, every route with its permission, provisioner⇄stack env contract), `permissions.ts` (sub-user permissions), `schedules.ts`, `players.ts`, `mods.ts` (Modrinth targets), `notifications.ts` (events, channel inputs, webhook signing), `waker.ts` (internal waker API); v4 adds `backups-offsite.ts`, `api-keys.ts`, `domains.ts`, `modpacks.ts`, `versions.ts`, `worlds.ts`, `sftp.ts`, `ports.ts`, `metrics.ts`, `public-status.ts`, `turnstile.ts`, `fleet.ts` and `openapi.ts` (route registry behind `/api/openapi.json`). Import via subpaths: `@alchemy/shared/games`, etc. Do not change shapes without updating every consumer; new fields are optional or defaulted so older agents and clients keep parsing. |
-| `scripts` | Operator and CI scripts: `resolve-image-digests.ts` (weekly digest bumps), `platform-backup.ts` / `platform-restore-drill.ts`, `migrate-state.ts`, and `generate-api-reference.ts` (writes the docs' API reference from `@alchemy/shared/openapi`; `--check` runs in `.github/workflows/docs.yml`). |
-| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including one waker VM per `PLATFORM_WAKER_LOCATIONS` entry. |
+| `packages/shared` | **The contract.** `games.ts` (catalog, variable groups, generated secrets, container limits, digest-pinned images, `recommendedPlan`), `plans.ts` (plans → Hetzner server types sorted by price, locations, `validatePlanChange`), `protocol.ts` (agent tunnel frames + RPC methods, `hello.features` + `hasAgentFeature`, tunnel limits, disk events), `api.ts` (REST/WS DTOs, job summary/detail, health, notification DTOs, statuses, every route with its permission, provisioner⇄stack env contract), `permissions.ts` (sub-user permissions), `schedules.ts`, `players.ts`, `mods.ts` (Modrinth targets), `notifications.ts` (events, channel inputs, webhook signing), `waker.ts` (internal waker API); v4 adds `backups-offsite.ts`, `api-keys.ts`, `domains.ts`, `modpacks.ts`, `versions.ts`, `worlds.ts`, `sftp.ts`, `ports.ts`, `metrics.ts`, `public-status.ts`, `turnstile.ts`, `fleet.ts` and `openapi.ts` (route registry behind `/api/openapi.json`); v5 adds `economics.ts` (cost model, margins, live-pricing conversion), `availability.ts` (Hetzner stock, availability DTO, waitlist, capacity gauge), `legal.ts` (documents, placeholders, banner rule, consent versions) and `account-deletion.ts` (deletion flow and DTOs), and extends `plans.ts` (`sellable`, `SELLABLE_PLAN_LIST`, Colossus, `STATIC_IP_ADDON`, launch and coming-soon locations, network zones, v5 `TRIAL`, whole-hour metering), `games.ts` (`eula`, `requiredForPublicPlay`, `firstBootMinutes`) and `api.ts` (`staticIp`, `eula`, client capabilities and `dtoForClient`, export DTO, new stack env). Import via subpaths: `@alchemy/shared/games`, etc. Do not change shapes without updating every consumer; new fields are optional or defaulted so older agents and clients keep parsing. |
+| `scripts` | Operator and CI scripts: `resolve-image-digests.ts` (weekly digest bumps), `platform-backup.ts` / `platform-restore-drill.ts`, `migrate-state.ts`, `generate-api-reference.ts` (writes the docs' API reference from `@alchemy/shared/openapi`; `--check` runs in `.github/workflows/docs.yml`); v5 adds `check-unit-economics.ts` (live Hetzner prices vs plan prices, fails below the margin gate), `hetzner-preflight.ts` (stock per sellable plan × launch location, waker candidates) and `launch-smoke.ts` + `game-probes.ts` (runbook stage 3 against real servers, never in CI). |
+| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/customer-base.ts` — v5 shared resources of the customer project (one Firewall per catalog game). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including the docs site and one waker VM per network zone listed in `PLATFORM_WAKER_LOCATIONS`. |
 | `apps/agent` | Daemon on every game VM. `src/main.ts` exports `runAgent(config)` and `loadAgentConfigFromEnv()`. `src/service.ts` is the `Hetzner.Service` wrapper that Alchemy bundles and runs under systemd. Runtimes: `docker` (production) and `process` (local dev/tests: runs a command directly, no Docker). Also reports players (RCON/console `list`, A2S_PLAYER), guards archive extraction against zip bombs, sweeps stale upload temp files and grows the filesystem after a Volume resize. |
-| `apps/waker` | Daemon on the per-location waker VM (Bun, launched by `src/service.ts` like the agent). Polls `GET /internal/waker/v1/assignments`, adds the assigned Floating IPs to `eth0` (label `eth0:wk`), answers Minecraft Java Server List Ping / Login, Bedrock RakNet ping and Source A2S as a sleeping server, and calls `POST /internal/waker/v1/wake` on a real join attempt. TCP binds `0.0.0.0` (destination = `localAddress`); UDP binds per Floating IP (`ip_nonlocal_bind`). |
+| `apps/waker` | Daemon on the per-network-zone waker VM (Bun, launched by `src/service.ts` like the agent). Polls `GET /internal/waker/v1/assignments`, adds the assigned Floating IPs to `eth0` (label `eth0:wk`), answers Minecraft Java Server List Ping / Login, Bedrock RakNet ping and Source A2S as a sleeping server, and calls `POST /internal/waker/v1/wake` on a real join attempt. TCP binds `0.0.0.0` (destination = `localAddress`); UDP binds per Floating IP (`ip_nonlocal_bind`). |
 | `apps/server` | Hono API: auth, REST + browser WS, tunnel hub, access control (owner/member permissions on every route, WS frame and AI tool), provisioner (`alchemy` driver for Hetzner, `local` driver that spawns the agent as a child process for development; redacted job logs, graceful drain), scheduler, notifier, health probes, waker API, Modrinth proxy, streaming multipart uploads, Polar webhooks + plan changes + lease-guarded usage metering outbox, AI server-admin assistant. |
 | `packages/db` | Mongoose models: `GameServer` (v4: `agent` info, `subdomain`, `customDomains`, `extraPorts`, `publicStatus`, `sftpEnabled`, trial fields), `ProvisionJob` (TTL: 30 d after success/cancel, 90 d after failure; v4 `priority`, `runAfter`, `scope`), `ActivityLog` (v4 `actorType`, `keyId`), `UsageRecord`, `ServerMember`, `ServerInvite`, `Schedule`, `InstalledModRecord` (v4 `source`), `WakerNode`, `NotificationChannel`, `NotificationOutbox`, `PlatformLock`; v4 `BackupRecord`, `FleetRollout`, `ProvisionerSlot` + `ProvisionerState` (global leases, Hetzner backoff), `ServerMetric` (time series, per-sample TTL), `SftpCredential`, `TrialAccount` (free minutes per user), `TrialClaim` (one trial per canonical email), `WsTicket` (TTL); plus Better Auth collections (TTL on sessions and verifications; v4 `apikey` from `@better-auth/api-key`). |
 | `packages/auth` | Better Auth + Polar plugin (products from `POLAR_PRODUCTS`, webhooks) + API key plugin (`agc_` prefix, scope in metadata, per-key rate limit). |
 | `apps/web` | Next.js: landing, pricing, deploy wizard, dashboard (owned + shared servers), server panel (console via xterm.js, file manager + Monaco editor, players, schedules, mods, settings with plan and members, backups, activity), invite accept page `/invite/[token]`. |
-| `apps/native` | Expo app: server list (owned + shared, "Shared" badge, free-trial hours chip, "Wakes on join"; recommended plan per game when empty), power, live console, players (kick), recent provisioning jobs (`JobSummaryDto`, never the log), low-disk banner (`disk` WS frame, stats fallback for old agents), free-trial banner, outdated-agent hint (`agentOutdated`), public status page link (`EXPO_PUBLIC_WEB_URL` + `/s/<label>`), plans in price order with the recommended plan (owners), complete payment; controls hidden without the matching permission. Unknown WS frames (e.g. `backupRecord`) are dropped. v4 helpers live in `lib/server-extras.ts`. |
-| `apps/extension` | WXT browser extension: popup with server status, "Shared" badge, free-trial hours chip, quick power actions (with `power`), "Wakes on join" footer, latest job summary of changing or failed servers, recommended plan per game with a deploy-wizard link when empty, complete payment. No zod in the popup: catalog, job and trial bodies are validated by hand. |
-| `apps/fumadocs` | User + operator docs (panel guides incl. worlds, versions, SFTP, domains, extra ports, public status, metrics; free trial; security; offsite backup bucket setup; operations incl. fleet rollouts; disaster recovery) and the generated API reference (`content/docs/api/reference/*`, one page per `API_ROUTES` tag; do not edit by hand). |
+| `apps/native` | Expo app: server list (owned + shared, "Shared" badge, free-trial hours chip, "Wakes on join"; recommended plan per game when empty), power, live console, players (kick), recent provisioning jobs (`JobSummaryDto`, never the log), low-disk banner (`disk` WS frame, stats fallback for old agents), free-trial banner, outdated-agent hint (`agentOutdated`), public status page link (`EXPO_PUBLIC_WEB_URL` + `/s/<label>`), plans in price order with the recommended plan (owners), complete payment; controls hidden without the matching permission. Unknown WS frames (e.g. `backupRecord`) are dropped. v4 helpers live in `lib/server-extras.ts`. v5 (`lib/v5.ts`): sends the `plans-v5` capability (REST header, WS `?caps=`), offers only sellable plans (retired ones only as the current plan), "address may change on wake" without a static IP, an EULA notice that opens the web panel, legal links and a consent notice on sign-up, and **Export my data** (share sheet) and **Delete account** (Apple requirement) on the Account screen. |
+| `apps/extension` | WXT browser extension: popup with server status, "Shared" badge, free-trial hours chip, quick power actions (with `power`), "Wakes on join" footer, latest job summary of changing or failed servers, recommended plan per game with a deploy-wizard link when empty, complete payment. No zod in the popup: catalog, job and trial bodies are validated by hand. v5: sends the `plans-v5` capability header, filters `sellable: false` plans out of offers, shows "address may change on wake" without a static IP, and links a pending Minecraft EULA to the web panel. |
+| `apps/fumadocs` | User + operator docs (panel guides incl. worlds, versions, SFTP, domains, extra ports, public status, metrics; plans and billing, Static IP, regions, free trial, account, legal and Minecraft EULA; troubleshooting per game; security; shared firewalls, Hetzner limits, unit economics, launch runbook; offsite backup bucket setup; operations incl. fleet rollouts; disaster recovery). Plan, port, variable, location and backup-slot tables are generated from `@alchemy/shared` at build time (`src/components/catalog.tsx`), plus the generated API reference (`content/docs/api/reference/*`, one page per `API_ROUTES` tag; do not edit by hand). |
 
 ## Lifecycle
 
@@ -209,6 +217,78 @@ web page is `/s/[label]`.
 BlueMap, or custom 1024–32767 outside the reserved list), appended to the runtime
 config's ports (so every agent publishes them) and passed to the stack as
 `GS_EXTRA_PORTS` for the Firewall.
+
+## v5 launch readiness
+
+**Compatibility.** Every v5 field is optional. `colossus` is a new `PlanId` that
+pre-v5 native and extension builds would reject in strictly parsed WS frames, so
+clients announce `plans-v5` (`X-Alchemy-Client-Capabilities` on REST, `?caps=` on
+WS) and the server passes every `GameServerDto` through `dtoForClient`, which
+maps `colossus` → `titan` for clients without it. New error codes reach old
+clients only as `ApiError` bodies they display as text.
+
+**Plans (B1).** `SELLABLE_PLAN_LIST` (Spark, Ember, Blaze, Colossus) is what
+pricing, the wizard, checkout, plan-change targets and the clients offer.
+Inferno and Titan stay in `PLAN_LIST` for existing servers (`sellable: false`,
+`successorPlanId` for a free move that keeps the larger Volume; `volumeFloorGb`
+never shrinks an existing Volume).
+
+**Static IP add-on (B2).** `GameServer.staticIp` (true for pre-v5 servers, false
+for new ones and always for trials) becomes `GS_STABLE_IP`. Without it the stack
+has no Floating IP, DNS follows the VM's IPv4 and the address may change on
+wake; auto-wake requires it. Billing: a second Polar product (`static-ip`) in
+subscription mode, the `static_ip` meter state in usage mode.
+
+**Availability and capacity (B3, B5, M5).** `GET /api/plans/availability` from
+Hetzner's `GET /v1/server_types` (10-minute cache); checkout and create answer
+`409 capacity_unavailable` (sold out, region closed, account limit) before any
+Polar call. Wakes retry 5/15/60 minutes, then may use a same-memory CPX type
+(`GS_SERVER_TYPE`) for existing servers only. Launch locations are fsn1, nbg1
+and hel1; ash, hil and sin are coming soon with a waitlist. The capacity gauge
+counts labelled resources against `HETZNER_LIMIT_*`: alert at 80%, refuse
+creates at 90%.
+
+**Shared firewalls (B4).** The CustomerBase stack declares one Firewall per
+game; stages reference it by `GS_FIREWALL_ID`, keeping the account far below
+Hetzner's 50-Firewall limit.
+
+**Legal and EULA (B6, B7, H7).** Versioned consent (`LEGAL_VERSION`) at sign-up
+and on change; templates with `{{COMPANY_NAME}}`-style placeholders and a
+"review with counsel" banner. Minecraft servers need explicit EULA acceptance
+before `EULA=TRUE` reaches the container (existing servers are asked before
+their next user-initiated restart or redeploy). Account deletion destroys owned
+servers and cancels subscriptions at once and purges after a 14-day grace
+period; `GET /api/account/export` returns the account as JSON.
+
+## Unit economics
+
+Defined in `packages/shared/src/economics.ts`; all amounts in USD cents
+excluding VAT.
+
+- **Cost of a running hour** = the server type's hourly price + its primary
+  IPv4 + the plan's Volume (GB-month ÷ 730). **A hibernated hour** = the Volume
+  only. **The Static IP add-on** costs one Floating IPv4 per month for as long as
+  the server exists. A month at duty cycle _d_ caps the server at its monthly
+  price.
+- **Gross margin** = (price − cost) ÷ price. **Net margin** subtracts Polar's
+  fee (`POLAR_FEE`, 7% + 50¢ per invoice) from the price first.
+- **Gate:** every sellable price (monthly, running/h, hibernated/h, both add-on
+  prices) needs `MIN_SELLABLE_MARGIN` (10%) gross margin. Unit tests also keep a
+  5% net margin running all month and every usage rate ≥ 1.15 × cost.
+- **Hour rounding.** Hetzner bills each VM per started hour and every wake
+  creates a VM, so usage bills each VM's running time in whole hours
+  (`billedRunningMinutes`, ≥ 60) and idle auto-hibernate fires 5 minutes before
+  a paid hour ends (`idleHibernateAtMinutes`).
+- **Current prices only.** Hetzner keeps old prices only for existing servers;
+  wakes, plan changes and some redeploys create new VMs at today's price.
+- **FX.** Live EUR prices are converted at `EUR_TO_USD_BUFFERED` (1.19); a
+  stronger euro erodes margins.
+- **Polar.** Usage meters price per minute (`pricePerMinuteCents`); usage
+  invoices have a $3.00 monthly minimum (`USAGE_MINIMUM_MONTHLY_CENTS`).
+- **Check:** `HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts` reads
+  `GET /v1/pricing`, prints cost vs price per plan and exits 1 when any sellable
+  price is below the gate (`--snapshot` uses `COST_ASSUMPTIONS` offline). Run it
+  before any Polar price change, on Hetzner price announcements, and weekly in CI.
 
 ## Scheduler
 
@@ -408,7 +488,7 @@ local hibernate with auto-wake routes a per-server loopback address
 on that address, port 35565, wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
 assignments without a control plane.
 
-The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`.
+The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`; the v5 launch backlog, staged launch runbook and contract are in `docs/v5-backlog.md`.
 
 After changing a route or schema in `packages/shared/src/openapi.ts` (or the
 schemas it references), run `bun scripts/generate-api-reference.ts` and commit the

@@ -2,9 +2,10 @@ import { GAME_LIST, type GameId, getGame } from "@alchemy/shared/games";
 import {
 	formatCents,
 	getPlan,
-	PLAN_LIST,
 	type Plan,
+	type PlanId,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
 } from "@alchemy/shared/plans";
 
 /** `GameServerDto.billing.mode` / `CatalogResponse.billingMode`. */
@@ -15,18 +16,43 @@ export const FREE_PRICE_LABEL = "Free during beta";
 const TRAILING_ZEROS = /0+$/;
 const MB_PER_GB = 1024;
 
-/** Plans that run `gameId`, cheapest first (`PLAN_LIST` is sorted by price, v3 U1). */
+/**
+ * Plans on sale that run `gameId`, cheapest first (v3 U1; v5 B1: retired
+ * plans such as Inferno and Titan are never offered).
+ */
 export function plansForGame(gameId: GameId | string): Plan[] {
 	const game = getGame(gameId);
 	if (!game) {
 		return [];
 	}
-	return PLAN_LIST.filter((plan) => planSupportsGame(plan, game));
+	return SELLABLE_PLAN_LIST.filter((plan) => planSupportsGame(plan, game));
+}
+
+/**
+ * Plans shown on a server: the plans on sale for its game plus its current
+ * plan when that one is retired (existing customers keep it), cheapest
+ * first.
+ */
+export function plansForServer(
+	gameId: GameId | string,
+	currentPlanId: PlanId | string | null
+): Plan[] {
+	const offered = plansForGame(gameId);
+	const current = currentPlanId ? getPlan(currentPlanId) : undefined;
+	if (!current || offered.some((plan) => plan.id === current.id)) {
+		return offered;
+	}
+	return [...offered, current].sort(
+		(a, b) =>
+			a.priceMonthlyCents - b.priceMonthlyCents ||
+			a.priceHourlyCents - b.priceHourlyCents
+	);
 }
 
 /**
  * The plan recommended for `gameId` (`game.recommendedPlan`), or the
- * cheapest plan that runs the game when the recommendation does not.
+ * cheapest plan on sale that runs the game when the recommendation is
+ * retired or does not run it.
  */
 export function recommendedPlanFor(gameId: GameId | string): Plan | undefined {
 	const game = getGame(gameId);
@@ -34,10 +60,10 @@ export function recommendedPlanFor(gameId: GameId | string): Plan | undefined {
 		return;
 	}
 	const recommended = getPlan(game.recommendedPlan);
-	if (recommended && planSupportsGame(recommended, game)) {
+	if (recommended?.sellable && planSupportsGame(recommended, game)) {
 		return recommended;
 	}
-	return PLAN_LIST.find((plan) => planSupportsGame(plan, game));
+	return SELLABLE_PLAN_LIST.find((plan) => planSupportsGame(plan, game));
 }
 
 export function isRecommendedPlan(

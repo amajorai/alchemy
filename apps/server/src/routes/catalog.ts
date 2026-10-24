@@ -1,4 +1,8 @@
-import type { CatalogFeatures } from "@alchemy/shared/api";
+import {
+	CLIENT_CAPABILITIES_HEADER,
+	type CatalogFeatures,
+} from "@alchemy/shared/api";
+import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import { GAME_LIST, type GameDefinition } from "@alchemy/shared/games";
 import {
 	LOCATION_LIST,
@@ -6,11 +10,16 @@ import {
 	PLAN_LIST,
 	type Plan,
 	planSupportsGame,
+	STATIC_IP_ADDON,
 } from "@alchemy/shared/plans";
 import { MinecraftVersionsQuerySchema } from "@alchemy/shared/versions";
 import { Hono } from "hono";
 
 import type { AppConfig, BillingMode } from "../config";
+import {
+	currentClientCapabilities,
+	plansForClient,
+} from "../lib/client-capabilities";
 import { createLogger, errorMessage } from "../lib/logger";
 import { readQuery } from "../lib/validate";
 import type { VersionCatalog } from "../services/versions";
@@ -57,15 +66,40 @@ type CatalogConfig = Pick<
 	| "billingMode"
 	| "curseforgeApiKey"
 	| "dnsZone"
+	| "polarProducts"
+	| "stableIp"
+	| "support"
 	| "trialEnabled"
 	| "turnstile"
 	| "wakerServerIds"
 	| "wakerToken"
 >;
 
-/** `CatalogResponse.features` (v4). */
+/**
+ * v5 B2: the Static IP add-on can be bought: the platform runs Floating
+ * IPs, and subscription billing has its Polar product.
+ */
+export function staticIpAddonOffered(
+	config: Pick<CatalogConfig, "billingMode" | "polarProducts" | "stableIp">
+): boolean {
+	if (!config.stableIp) {
+		return false;
+	}
+	return (
+		config.billingMode !== "subscription" ||
+		Boolean(config.polarProducts[STATIC_IP_ADDON.polarSlug])
+	);
+}
+
+/** `CatalogResponse.features` (v4, v5 additions). */
 export function catalogFeatures(config: CatalogConfig): CatalogFeatures {
 	return {
+		legalVersion: LEGAL_VERSION,
+		staticIpAddon: staticIpAddonOffered(config),
+		statusPageUrl: config.support.statusPageUrl,
+		supportDiscordUrl: config.support.discordUrl,
+		supportEmail: config.support.email,
+		waitlist: true,
 		curseforge: config.curseforgeApiKey !== null,
 		dnsZone: config.dnsZone,
 		offsiteBackups: config.backupS3 !== null,
@@ -107,7 +141,14 @@ export function createCatalogRoutes(
 	const app = new Hono();
 	app.get("/", async (c) => {
 		c.header("Cache-Control", "public, max-age=60");
-		return c.json({ ...catalog, wakerLocations: await currentWakers() });
+		c.header("Vary", CLIENT_CAPABILITIES_HEADER);
+		// v5: pre-v5 clients parse plan ids strictly (no Colossus for them).
+		const plans = plansForClient(catalog.plans, currentClientCapabilities());
+		return c.json({
+			...catalog,
+			plans,
+			wakerLocations: await currentWakers(),
+		});
 	});
 	if (versions) {
 		app.get("/minecraft/versions", async (c) => {

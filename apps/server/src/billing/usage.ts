@@ -4,6 +4,7 @@ import type { PolarClient } from "@alchemy/auth/lib/payments";
 import {
 	GameServer,
 	type PendingUsageMeter,
+	type VmRoundUp,
 } from "@alchemy/db/models/game-server.model";
 import {
 	acquirePlatformLock,
@@ -13,10 +14,16 @@ import {
 	UsageRecord,
 	type UsageRecordFields,
 } from "@alchemy/db/models/usage-record.model";
+import { serverStaticIp } from "@alchemy/db/dto";
 import type { ServerStatus } from "@alchemy/shared/api";
+import {
+	billedRunningMinutes,
+	type UsageMeterState,
+} from "@alchemy/shared/plans";
 import type { Types } from "mongoose";
 
 import { createLogger, errorMessage } from "../lib/logger";
+import { settleAndReportMinimums } from "./usage-minimum";
 
 const log = createLogger("billing.usage");
 
@@ -33,8 +40,8 @@ export const USAGE_LOCK = "usage";
 const USAGE_LOCK_LEASE_MS = 10 * 60_000;
 /** Parallel compare-and-set claims per batch. */
 const CLAIM_CONCURRENCY = 50;
-/** Up to two events per record, so at most 500 events per ingest call. */
-const RECORDS_PER_BATCH = 250;
+/** Up to three events per record (v5 B2), so at most 480 events per ingest call. */
+const RECORDS_PER_BATCH = 160;
 /** Outbox retry backoff: 5 min · 2^attempts, capped at 6 h. */
 const BACKOFF_BASE_MS = 5 * 60_000;
 const BACKOFF_MAX_MS = 6 * 60 * 60_000;
@@ -217,14 +224,20 @@ export class UsageMeter {
 				_id: 1,
 				"billing.meteredThrough": 1,
 				planId: 1,
+				staticIp: 1,
 				status: 1,
+				trial: 1,
 				userId: 1,
+				wakeCapacity: 1,
 			})
 			.lean()
 			.exec();
 		const claims: MeterClaim[] = [];
 		for (const server of servers) {
-			const state = usageStateFor(server.status);
+			// v5 B3: a wake waiting for capacity has no VM: Volume only.
+			const state = server.wakeCapacity
+				? "hibernated"
+				: usageStateFor(server.status);
 			const stored = server.billing?.meteredThrough ?? null;
 			// First sight: the server became billed after the previous tick (at
 			// least one minute, as before v3).
@@ -242,6 +255,8 @@ export class UsageMeter {
 					id: `${server._id.toString()}:${advance.to.getTime()}`,
 					minutes: advance.minutes,
 					planId: server.planId ?? null,
+					// v5 B2: the Floating IP exists in every billed state.
+					staticIp: serverStaticIp(server),
 					state,
 					userId: server.userId,
 				},
@@ -253,6 +268,8 @@ export class UsageMeter {
 		await applyMeters(
 			won.map((claim) => ({ pending: claim.pending, serverId: claim.serverId }))
 		);
+		// v5 H3: round ended VM lifetimes up to whole billed hours.
+		await applyVmRoundUps();
 	}
 
 	/** `report()` under the platform-wide usage lease; 0 while another instance holds it. */
@@ -268,7 +285,17 @@ export class UsageMeter {
 			return 0;
 		}
 		try {
-			return await this.report(now);
+			const sent = await this.report(now);
+			// v5: monthly minimum of usage-billed accounts.
+			const minimums = await settleAndReportMinimums(this.polar, now).catch(
+				(error) => {
+					log.error("usage minimum settlement failed", {
+						error: errorMessage(error),
+					});
+					return 0;
+				}
+			);
+			return sent + minimums;
 		} finally {
 			await releasePlatformLock(USAGE_LOCK, this.instanceId).catch(
 				() => undefined
@@ -481,6 +508,7 @@ function bucketOps({ pending, serverId }: PendingApply) {
 				$inc: {
 					minutesHibernated: pending.state === "hibernated" ? slice.minutes : 0,
 					minutesRunning: pending.state === "running" ? slice.minutes : 0,
+					minutesStaticIp: pending.staticIp ? slice.minutes : 0,
 				},
 				$push: {
 					appliedMeters: { $each: [pending.id], $slice: -APPLIED_METERS_KEPT },
@@ -491,12 +519,88 @@ function bucketOps({ pending, serverId }: PendingApply) {
 					planScopedIds: true,
 					reportedMinutesHibernated: 0,
 					reportedMinutesRunning: 0,
+					reportedMinutesStaticIp: 0,
 					userId: pending.userId,
 				},
 			},
 			upsert: true,
 		},
 	}));
+}
+
+/**
+ * v5 H3: extra running minutes that round one ended VM lifetime up to
+ * whole billed hours (`billedRunningMinutes`); the lifetime itself was
+ * metered minute by minute.
+ */
+export function vmRoundUpMinutes(roundUp: Pick<VmRoundUp, "createdAt" | "endedAt">): number {
+	const lifetime = Math.floor(
+		(new Date(roundUp.endedAt).getTime() - new Date(roundUp.createdAt).getTime()) /
+			MINUTE_MS
+	);
+	if (lifetime < 0) {
+		return 0;
+	}
+	return Math.max(0, billedRunningMinutes(Math.max(1, lifetime)) - lifetime);
+}
+
+/**
+ * Apply queued VM round-ups (pushed by the provisioner when a VM is
+ * removed): the extra minutes go into the bucket of the hour the VM
+ * ended, idempotently per round-up id, then the entry is pulled.
+ */
+async function applyVmRoundUps(): Promise<void> {
+	const servers = await GameServer.find({
+		"billing.vmRoundUps.0": { $exists: true },
+	})
+		.select({ _id: 1, "billing.vmRoundUps": 1 })
+		.lean()
+		.exec();
+	for (const server of servers) {
+		for (const roundUp of server.billing?.vmRoundUps ?? []) {
+			const minutes = vmRoundUpMinutes(roundUp);
+			if (minutes > 0) {
+				try {
+					await UsageRecord.updateOne(
+						{
+							appliedMeters: { $ne: roundUp.id },
+							periodStart: hourBucket(new Date(roundUp.endedAt)),
+							planId: roundUp.planId,
+							serverId: server._id,
+						},
+						{
+							$inc: { minutesRunning: minutes },
+							$push: {
+								appliedMeters: {
+									$each: [roundUp.id],
+									$slice: -APPLIED_METERS_KEPT,
+								},
+							},
+							$set: { status: "pending" },
+							$setOnInsert: {
+								minutesHibernated: 0,
+								minutesStaticIp: 0,
+								planScopedIds: true,
+								reportedMinutesHibernated: 0,
+								reportedMinutesRunning: 0,
+								reportedMinutesStaticIp: 0,
+								userId: roundUp.userId,
+							},
+						},
+						{ upsert: true }
+					).exec();
+				} catch (error) {
+					if ((error as { code?: number }).code !== DUPLICATE_KEY) {
+						throw error;
+					}
+				}
+			}
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $pull: { "billing.vmRoundUps": { id: roundUp.id } } }
+			).exec();
+		}
+	}
 }
 
 /**
@@ -568,11 +672,18 @@ async function replayPendingMeters(): Promise<void> {
 function sentTotals(record: UsageRecordLean): {
 	hibernated: number;
 	running: number;
+	staticIp: number;
 } {
 	return {
 		hibernated: record.inflightMinutesHibernated ?? record.minutesHibernated,
 		running: record.inflightMinutesRunning ?? record.minutesRunning,
+		staticIp: record.inflightMinutesStaticIp ?? record.minutesStaticIp ?? 0,
 	};
+}
+
+/** Filter value matching a stored static IP total (absent on pre-v5 records = 0). */
+function staticIpTotalFilter(total: number): number | { $in: (number | null)[] } {
+	return total === 0 ? { $in: [0, null] } : total;
 }
 
 /**
@@ -597,6 +708,7 @@ async function freezeInflight(records: UsageRecordLean[]): Promise<void> {
 					$set: {
 						inflightMinutesHibernated: record.minutesHibernated,
 						inflightMinutesRunning: record.minutesRunning,
+						inflightMinutesStaticIp: record.minutesStaticIp ?? 0,
 					},
 				},
 			},
@@ -605,6 +717,7 @@ async function freezeInflight(records: UsageRecordLean[]): Promise<void> {
 	for (const record of fresh) {
 		record.inflightMinutesHibernated ??= record.minutesHibernated;
 		record.inflightMinutesRunning ??= record.minutesRunning;
+		record.inflightMinutesStaticIp ??= record.minutesStaticIp ?? 0;
 	}
 }
 
@@ -629,11 +742,13 @@ async function markSent(records: UsageRecordLean[], now: Date): Promise<void> {
 							$max: {
 								reportedMinutesHibernated: sent.hibernated,
 								reportedMinutesRunning: sent.running,
+								reportedMinutesStaticIp: sent.staticIp,
 							},
 							$set: {
 								attempts: 0,
 								inflightMinutesHibernated: null,
 								inflightMinutesRunning: null,
+								inflightMinutesStaticIp: null,
 								lastError: null,
 								nextAttemptAt: null,
 								reportedAt: now,
@@ -647,6 +762,7 @@ async function markSent(records: UsageRecordLean[], now: Date): Promise<void> {
 							_id: record._id,
 							minutesHibernated: sent.hibernated,
 							minutesRunning: sent.running,
+							minutesStaticIp: staticIpTotalFilter(sent.staticIp),
 						},
 						update: { $set: { status: "sent" } },
 					},
@@ -684,11 +800,13 @@ async function markFailed(
 							$max: {
 								reportedMinutesHibernated: sent.hibernated,
 								reportedMinutesRunning: sent.running,
+								reportedMinutesStaticIp: sent.staticIp,
 							},
 							$set: {
 								attempts: 0,
 								inflightMinutesHibernated: null,
 								inflightMinutesRunning: null,
+								inflightMinutesStaticIp: null,
 								lastError: message,
 								nextAttemptAt: null,
 								status: "sent",
@@ -727,7 +845,7 @@ function usageEvents(record: UsageRecordLean, now: Date) {
 		? `${serverId}:${bucket}:${record.planId ?? ""}`
 		: `${serverId}:${bucket}`;
 	const sent = sentTotals(record);
-	const pending: [UsageState, number, number][] = [
+	const pending: [UsageMeterState, number, number][] = [
 		[
 			"running",
 			sent.running,
@@ -737,6 +855,12 @@ function usageEvents(record: UsageRecordLean, now: Date) {
 			"hibernated",
 			sent.hibernated,
 			sent.hibernated - (record.reportedMinutesHibernated ?? 0),
+		],
+		// v5 B2: the Static IP add-on, metered in parallel.
+		[
+			"static_ip",
+			sent.staticIp,
+			sent.staticIp - (record.reportedMinutesStaticIp ?? 0),
 		],
 	];
 	return pending

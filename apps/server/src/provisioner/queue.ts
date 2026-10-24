@@ -55,11 +55,19 @@ export function claimCandidatesQuery(busy: readonly Types.ObjectId[]) {
 	})
 		.sort({ createdAt: 1 })
 		.limit(500)
-		.select({ _id: 1, createdAt: 1, priority: 1, runAfter: 1, serverId: 1 });
+		.select({
+			_id: 1,
+			action: 1,
+			createdAt: 1,
+			priority: 1,
+			runAfter: 1,
+			serverId: 1,
+		});
 }
 
 interface ClaimCandidate {
 	_id: Types.ObjectId;
+	action?: ProvisionAction;
 	createdAt: Date;
 	priority?: number | null;
 	runAfter: Date;
@@ -73,7 +81,9 @@ interface ClaimCandidate {
  */
 export function orderClaimCandidates(
 	candidates: readonly ClaimCandidate[],
-	now: Date
+	now: Date,
+	/** v5 M3: only heads with these actions (null = all). */
+	actions: readonly ProvisionAction[] | null = null
 ): ClaimCandidate[] {
 	const heads = new Map<string, ClaimCandidate>();
 	for (const candidate of candidates) {
@@ -83,7 +93,13 @@ export function orderClaimCandidates(
 		}
 	}
 	return [...heads.values()]
-		.filter((candidate) => candidate.runAfter <= now)
+		.filter(
+			(candidate) =>
+				candidate.runAfter <= now &&
+				(actions === null ||
+					(candidate.action !== undefined &&
+						actions.includes(candidate.action)))
+		)
 		.sort(
 			(a, b) =>
 				(a.priority ?? 0) - (b.priority ?? 0) ||
@@ -213,7 +229,9 @@ export class JobQueue {
 	 */
 	async claimNext(
 		workerId: string,
-		now = new Date()
+		now = new Date(),
+		/** v5 M3: claim only these actions (low Hetzner API budget). */
+		actions: readonly ProvisionAction[] | null = null
 	): Promise<ProvisionJobDoc | null> {
 		const busy = await ProvisionJob.distinct("serverId", {
 			status: "running",
@@ -221,7 +239,7 @@ export class JobQueue {
 		const candidates = await claimCandidatesQuery(busy)
 			.lean<ClaimCandidate[]>()
 			.exec();
-		for (const candidate of orderClaimCandidates(candidates, now)) {
+		for (const candidate of orderClaimCandidates(candidates, now, actions)) {
 			const claimed = await ProvisionJob.findOneAndUpdate(
 				{ _id: candidate._id, status: "queued" },
 				{

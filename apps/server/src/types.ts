@@ -87,6 +87,8 @@ export interface AppDeps {
 		notificationTests: TokenBucketLimiter;
 		/** v4 F5: subdomain availability checks, per user. */
 		subdomains: TokenBucketLimiter;
+		/** v5: waitlist sign-ups, per client IP. */
+		waitlist: TokenBucketLimiter;
 		/** Waker wake requests, per server. */
 		wake: TokenBucketLimiter;
 	};
@@ -131,6 +133,8 @@ export interface RuntimeState {
 	draining: boolean;
 	/** Loops running in this process; absent ones are not checked. */
 	loops: {
+		/** v5 platform chores. */
+		maintenance?: LoopSource;
 		provisioner?: LoopSource;
 		scheduler?: LoopSource;
 		usage?: LoopSource;

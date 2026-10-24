@@ -3,9 +3,8 @@
 import { GAME_LIST } from "@alchemy/shared/games";
 import {
 	formatCents,
-	LOCATION_LIST,
-	PLAN_LIST,
 	planSupportsGame,
+	SELLABLE_PLAN_LIST,
 } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
@@ -14,8 +13,15 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 
 import { PriceTag } from "@/components/price-tag";
+import { BILLED_PER_STARTED_HOUR } from "@/lib/copy";
 import { formatMemory, formatRate, HOURS_PER_MONTH } from "@/lib/format";
-import { isFreeBilling, POPULAR_PLAN_ID } from "@/lib/plans-view";
+import {
+	cpuLabel,
+	isFreeBilling,
+	POPULAR_PLAN_ID,
+	planRegionsLabel,
+	shortPlanName,
+} from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
 import { useCatalog } from "@/lib/use-billing";
 
@@ -65,8 +71,8 @@ export function PlanCards() {
 				</fieldset>
 			</div>
 
-			<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-5">
-				{PLAN_LIST.map((plan) => {
+			<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-4">
+				{SELLABLE_PLAN_LIST.map((plan) => {
 					const supported = GAME_LIST.filter((g) => planSupportsGame(plan, g));
 					const popular = plan.id === POPULAR_PLAN_ID;
 					const recommendedGames = GAME_LIST.filter(
@@ -119,13 +125,11 @@ export function PlanCards() {
 							</PriceTag>
 							<ul className="mt-4 flex-1 space-y-2 border-t pt-4 text-[13px] text-muted-foreground">
 								{[
-									`${plan.vcpu} ${plan.dedicatedCpu ? "dedicated" : "shared"} vCPU`,
+									cpuLabel(plan),
 									`${formatMemory(plan.memoryMb)} RAM`,
 									`${plan.volumeGb} GB persistent volume`,
 									`${plan.diskGb} GB NVMe system disk`,
-									plan.locations.length === LOCATION_LIST.length
-										? "All regions (EU, US, Singapore)"
-										: "EU regions only",
+									planRegionsLabel(plan),
 									"Scale-to-zero hibernation",
 								].map((feature) => (
 									<li className="flex items-start gap-2" key={feature}>
@@ -169,12 +173,17 @@ export function PlanCards() {
 								)}
 								href={routes.deploy({ plan: plan.id })}
 							>
-								Deploy {plan.name.split(" ")[0]}
+								Deploy {shortPlanName(plan)}
 							</Link>
 						</div>
 					);
 				})}
 			</div>
+			{billing === "usage" ? (
+				<p className="mt-4 text-center text-muted-foreground text-xs">
+					{BILLED_PER_STARTED_HOUR}
+				</p>
+			) : null}
 		</div>
 	);
 }

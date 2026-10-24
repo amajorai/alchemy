@@ -1,0 +1,71 @@
+---
+title: Counter-Strike 2
+description: Fix CS2 servers nobody can join, GSLT errors, crash loops, slow installs and port problems.
+icon: Target
+---
+
+## Nobody can join from the internet
+
+**First check the GSLT.** This is the cause in most cases.
+
+<Callout type="error" title="No GSLT = LAN-only">
+  Valve only lets internet players join a CS2 server that logged in with a Steam
+  Game Server Login Token. Without one the server runs, shows up for you in the
+  panel, and still refuses everyone who isn't on its LAN, which on a cloud VM is
+  nobody. The panel shows a warning on the connect card while `SRCDS_TOKEN` is empty.
+</Callout>
+
+1. Open **Startup variables** and check `SRCDS_TOKEN` (**Steam GSLT**) is set.
+2. If not, create a token: [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers),
+   app id **730**. Paste it and **restart**.
+3. Then work through the general [cannot connect](/docs/troubleshooting#players-cant-connect)
+   checklist.
+
+Other causes:
+
+- **Wrong port or protocol:** players connect to **UDP 27015**: `connect <host>:27015`.
+- **Join password:** with `CS2_PW` set, players need `connect <address>; password <pw>`.
+- **The IP changed:** without the [Static IP add-on](/docs/static-ip), every wake
+  gives the server a new IP. Use the hostname.
+- **Still installing:** the first boot downloads about 60 GB. Until the console
+  shows `Host activate` or `GC Connection established`, joins fail.
+
+## GSLT problems
+
+| Console says | Cause | Fix |
+| --- | --- | --- |
+| Nothing about Steam login, and players time out | `SRCDS_TOKEN` is empty | Create a token for app 730 and restart |
+| `Invalid token` / `Login Failure: Invalid Steam Account Credentials` | Mistyped, revoked, or created for another app id | Copy it again from the Steam page; make sure it says **730** |
+| `Login Failure: … already logged on` or one server keeps dropping off Steam | The same token runs on two servers | Create one token per server |
+| `Login Failure: Account banned` / token shows as banned | Valve banned the token | Create a new token (the account must be in good standing) |
+| Workshop maps don't download | Workshop needs the GSLT too | Set the token first |
+
+Tokens don't expire, but Valve may refuse to issue them to limited accounts (no
+purchases) and may require a phone number on the account.
+
+## Crash loops
+
+- **Valve update broke plugins:** after a CS2 update, Metamod:Source and
+  CounterStrikeSharp often need new versions, and the update may reset
+  `game/csgo/gameinfo.gi`. Re-add the Metamod line or remove the addons to start
+  vanilla.
+- **Out of memory:** large workshop collections plus plugins can exceed a plan's
+  memory. Check for `Killed` in the console and use a bigger plan.
+- **Disk full:** CS2 updates need free space next to the 60 GB install. Keep at
+  least 10 GB free on the Volume.
+
+See [The server keeps crashing](/docs/troubleshooting#the-server-keeps-crashing-crash-loop).
+
+## Slow first boot or update
+
+The first install and every big Valve update download through SteamCMD. Allow up to
+about 30 minutes for the first boot. The install progress bar shows the download;
+an install that hasn't moved for 15 minutes can be restarted with **Restart**, and
+SteamCMD resumes where it stopped.
+
+## Ports
+
+<GamePorts game="cs2" />
+
+RCON uses TCP 27015 with the generated `CS2_RCONPW`. SourceTV spectators connect on
+UDP 27020 when `tv_enable 1` is set.

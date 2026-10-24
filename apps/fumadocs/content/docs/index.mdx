@@ -11,15 +11,16 @@ or the browser extension.
 
 ## What you get
 
-- **One VM per server.** Every game server is its own Hetzner Cloud VM, so no other
-  customer shares your CPU or RAM. The Hetzner Firewall only opens the game's ports.
+- **One VM per server.** Every game server is its own Hetzner Cloud VM with its own
+  RAM; the vCPUs are shared with other Hetzner customers' VMs on the host. The
+  Hetzner Firewall only opens the game's ports.
 - **A full panel.** Live console with command history, a file manager with
   drag-and-drop uploads, archive extraction and pull-from-URL, a code editor,
   backups, startup variables, live stats and an activity log.
 - **Serverless hibernation.** When nobody is playing, the server can scale to zero.
-  The VM is deleted, but the data Volume and the public IP are kept. With
-  [wake-on-connect](/docs/hibernation#wake-on-connect), players see the server as
-  "sleeping" and simply joining wakes it in about a minute, at the same address.
+  The VM is deleted, but the data Volume and the hostname are kept. With the
+  [Static IP + wake-on-connect add-on](/docs/static-ip), the IP stays the same too,
+  players see the server as "sleeping", and simply joining wakes it.
 - **Automation and moderation.** [Scheduled tasks](/docs/panel/schedules) for
   restarts, backups and sleep times, a [Players](/docs/panel/players) tab with
   kick, ban, op and whitelist, and one-click [Modrinth plugins, mods and
@@ -28,8 +29,8 @@ or the browser extension.
   permissions, and [change plans](/docs/billing#changing-plans) as you grow.
 - **Infrastructure as code.** Every server is an
   [Alchemy](https://alchemy.run/hetzner/) stack (`gs-<slug>`) made of Hetzner
-  resources: Firewall, Volume, Floating IP, an optional DNS record, the Server, and
-  the agent as a systemd `Service`.
+  resources: a Volume, an optional Floating IP and DNS record, the Server, and the
+  agent as a systemd `Service`, behind a shared per-game Firewall.
 
 ## Supported games
 
@@ -61,7 +62,7 @@ or the browser extension.
         │ runs `alchemy deploy | destroy`            │
         ▼                                            │
  Alchemy stack gs-<slug> on Hetzner Cloud            │
-   Firewall · Volume · Floating IP · DNS record      │
+   Volume · Floating IP (add-on) · DNS record        │
    Server (only while running) ── agent (systemd) ───┘
                                    └─ Docker container running the game
 ```
@@ -76,6 +77,8 @@ and backups go over that tunnel as RPCs.
   <Card title="Quickstart" href="/docs/quickstart" />
   <Card title="Panel guide" href="/docs/panel" />
   <Card title="Serverless hibernation" href="/docs/hibernation" />
+  <Card title="Plans and billing" href="/docs/billing" />
+  <Card title="Troubleshooting" href="/docs/troubleshooting" />
   <Card title="Security" href="/docs/security" />
   <Card title="Self-hosting" href="/docs/self-hosting" />
 </Cards>
