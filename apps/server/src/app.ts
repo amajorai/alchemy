@@ -7,6 +7,11 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 
+import { CLIENT_CAPABILITIES_HEADER } from "@alchemy/shared/api";
+import {
+	clientCapabilitiesFrom,
+	runWithClientCapabilities,
+} from "./lib/client-capabilities";
 import { errorBody, toApiHttpError } from "./lib/errors";
 import { createLogger } from "./lib/logger";
 import { createAccountRoutes } from "./routes/account";
@@ -122,6 +127,13 @@ export function createApp(deps: AppDeps) {
 	// v4 F4: operator scripts (ADMIN_TOKEN; not mounted without it).
 	app.route("/", createInternalAdminRoutes(deps));
 
+	// v5: REST responses are mapped for what the client parses.
+	app.use("*", (c, next) =>
+		runWithClientCapabilities(
+			clientCapabilitiesFrom(c.req.header(CLIENT_CAPABILITIES_HEADER)),
+			next
+		)
+	);
 	app.use(
 		evlog({
 			drain: config.nodeEnv === "production" ? undefined : createFsDrain(),
@@ -151,7 +163,12 @@ export function createApp(deps: AppDeps) {
 	app.use(
 		"/*",
 		cors({
-			allowHeaders: ["Content-Type", "Authorization", API_KEY_HEADER],
+			allowHeaders: [
+				"Content-Type",
+				"Authorization",
+				API_KEY_HEADER,
+				CLIENT_CAPABILITIES_HEADER,
+			],
 			allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 			credentials: true,
 			exposeHeaders: [

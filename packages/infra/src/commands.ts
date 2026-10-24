@@ -38,6 +38,8 @@ export interface GameServerCommandOptions {
  */
 export const GAME_SERVER_OUTPUT_KEYS = [
 	"address",
+	/** v5 B4: per-server extras Firewall next to the shared game Firewall, else null. */
+	"extrasFirewallId",
 	"firewallId",
 	"floatingIpId",
 	"hostname",

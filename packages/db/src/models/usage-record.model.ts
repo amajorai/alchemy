@@ -24,10 +24,14 @@ export interface UsageRecordFields {
 	 */
 	inflightMinutesHibernated: number | null;
 	inflightMinutesRunning: number | null;
+	/** v5 B2: frozen `minutesStaticIp` of the in-flight segment. */
+	inflightMinutesStaticIp?: number | null;
 	/** Last ingest error (kept on dead-lettered records). */
 	lastError: string | null;
 	minutesHibernated: number;
 	minutesRunning: number;
+	/** v5 B2: minutes the Static IP add-on (Floating IP) existed. */
+	minutesStaticIp?: number;
 	/** Earliest next ingest attempt; null = as soon as possible. */
 	nextAttemptAt: Date | null;
 	/** Start of the hourly (UTC) bucket the minutes belong to. */
@@ -44,6 +48,7 @@ export interface UsageRecordFields {
 	/** Minutes already ingested into Polar; the rest is (re)sent on the next tick. */
 	reportedMinutesHibernated: number;
 	reportedMinutesRunning: number;
+	reportedMinutesStaticIp?: number;
 	serverId: Types.ObjectId;
 	/** "pending" while minutes are not (fully) ingested into Polar; set on every increment. */
 	status: UsageRecordStatus;
@@ -56,9 +61,11 @@ const usageRecordSchema = new Schema<UsageRecordFields>(
 		attempts: { default: 0, type: Number },
 		inflightMinutesHibernated: { default: null, type: Number },
 		inflightMinutesRunning: { default: null, type: Number },
+		inflightMinutesStaticIp: { default: null, type: Number },
 		lastError: { default: null, type: String },
 		minutesHibernated: { default: 0, type: Number },
 		minutesRunning: { default: 0, type: Number },
+		minutesStaticIp: { default: 0, type: Number },
 		nextAttemptAt: { default: null, type: Date },
 		periodStart: { required: true, type: Date },
 		planId: { default: null, type: String },
@@ -66,6 +73,7 @@ const usageRecordSchema = new Schema<UsageRecordFields>(
 		reportedAt: { default: null, type: Date },
 		reportedMinutesHibernated: { default: 0, type: Number },
 		reportedMinutesRunning: { default: 0, type: Number },
+		reportedMinutesStaticIp: { default: 0, type: Number },
 		serverId: {
 			ref: "GameServer",
 			required: true,

@@ -25,6 +25,11 @@ const EnvSchema = z
 				message: "must be an http(s) URL",
 			}),
 		AGENT_DATA_DIR: z.string().min(1).default("/mnt/gamevol/data"),
+		/**
+		 * v5 e2e seam: write the game's host pid to this file while it runs.
+		 * Refused when `NODE_ENV=production`.
+		 */
+		AGENT_E2E_PID_FILE: z.string().min(1).optional(),
 		AGENT_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 		/** Hetzner metadata service base URL; empty string disables the lookup. */
 		AGENT_METADATA_URL: z
@@ -73,6 +78,8 @@ export interface AgentConfigShape {
 	controlPlaneUrl: string;
 	/** Absolute game data root (bind-mounted into the container). */
 	dataDir: string;
+	/** Absolute path of the e2e `game.pid` file (v5 seam), or null. */
+	e2ePidFile: string | null;
 	logLevel: "debug" | "info" | "warn" | "error";
 	/** Hetzner metadata base URL, or null to skip public IP discovery. */
 	metadataUrl: string | null;
@@ -111,6 +118,11 @@ export function parseAgentConfig(
 		throw new Error(`Invalid agent configuration: ${issues}`);
 	}
 	const e = parsed.data;
+	if (e.AGENT_E2E_PID_FILE && env.NODE_ENV === "production") {
+		throw new Error(
+			"Invalid agent configuration: AGENT_E2E_PID_FILE is a test-only seam and is refused when NODE_ENV=production"
+		);
+	}
 	const dataDir = resolve(e.AGENT_DATA_DIR);
 	const stateDir = resolve(e.AGENT_STATE_DIR);
 	const sftpHostKeyDir = e.AGENT_SFTP_HOST_KEY_DIR
@@ -122,6 +134,7 @@ export function parseAgentConfig(
 		backupDir: resolve(e.AGENT_BACKUP_DIR),
 		controlPlaneUrl: e.AGENT_CONTROL_PLANE_URL.replace(TRAILING_SLASHES, ""),
 		dataDir,
+		e2ePidFile: e.AGENT_E2E_PID_FILE ? resolve(e.AGENT_E2E_PID_FILE) : null,
 		logLevel: e.AGENT_LOG_LEVEL,
 		metadataUrl:
 			e.AGENT_METADATA_URL === ""

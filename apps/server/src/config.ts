@@ -9,6 +9,12 @@ import {
 	DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
 	parseAdminEmails,
 } from "@alchemy/shared/fleet";
+import {
+	type CapacityResource,
+	CapacityResourceSchema,
+	HETZNER_LIMIT_ENV,
+} from "@alchemy/shared/availability";
+import { type LegalConfig, legalConfigFromEnv } from "@alchemy/shared/legal";
 import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
 
 import type { CoercedEnvSchema } from "./env";
@@ -45,10 +51,23 @@ export interface AppConfig {
 	curseforgeApiKey: string | null;
 	databaseUrl: string;
 	dnsZone: string | null;
+	/**
+	 * v5 e2e seams (H12), refused in production: a JSON mail sink, private
+	 * notification hosts and the `/api/_test/*` routes.
+	 */
+	e2e: {
+		allowPrivateHosts: boolean;
+		mailSinkUrl: string | null;
+		testRoutes: boolean;
+	};
 	/** Sender of invitation emails (with `resendApiKey`). */
 	emailFrom: string | null;
 	googleApiKey: string | null;
 	hcloudToken: string | null;
+	/** v5 B5: Hetzner account limits (HETZNER_LIMIT_*); absent = unknown. */
+	hetznerLimits: Partial<Record<CapacityResource, number>>;
+	/** v5 B6: legal template placeholders (LEGAL_*). */
+	legal: LegalConfig;
 	maxServersPerUser: number;
 	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
 	nativeAppOrigins: string[];
@@ -72,6 +91,17 @@ export interface AppConfig {
 	/** Resend API key for invitation emails; null = links are copied by hand. */
 	resendApiKey: string | null;
 	sshKeys: string | null;
+	/**
+	 * Platform-wide GS_STABLE_IP (process env passthrough): false disables
+	 * Floating IPs (and with them the Static IP add-on) for every server.
+	 */
+	stableIp: boolean;
+	/** v5 H8: support channels and status page shown in the catalog. */
+	support: {
+		discordUrl: string | null;
+		email: string | null;
+		statusPageUrl: string | null;
+	};
 	/** v4 F10: free trials offered (TRIAL_ENABLED not "0"). */
 	trialEnabled: boolean;
 	/** v4 F10/F12: Cloudflare Turnstile; null secret skips verification. */
@@ -128,6 +158,47 @@ function splitList(value: string | undefined | null): string[] {
 		.filter(Boolean);
 }
 
+/** `HETZNER_LIMIT_*` as numbers (unset / invalid = unknown). */
+export function parseHetznerLimits(
+	env: Record<string, unknown>
+): Partial<Record<CapacityResource, number>> {
+	const limits: Partial<Record<CapacityResource, number>> = {};
+	for (const resource of CapacityResourceSchema.options) {
+		const raw = env[HETZNER_LIMIT_ENV[resource]];
+		const value = typeof raw === "number" ? raw : Number(raw);
+		if (raw !== undefined && raw !== "" && Number.isInteger(value) && value > 0) {
+			limits[resource] = value;
+		}
+	}
+	return limits;
+}
+
+const truthy = (value: string | undefined | null): boolean =>
+	["1", "true", "yes"].includes((value ?? "").trim().toLowerCase());
+
+/** v5 e2e seams; any of them set in production fails the boot. */
+export function parseE2eConfig(
+	env: Pick<
+		CoercedEnvSchema,
+		"E2E_MAIL_SINK_URL" | "E2E_TEST_ROUTES" | "NODE_ENV" | "NOTIFY_ALLOW_PRIVATE_HOSTS"
+	>
+): AppConfig["e2e"] {
+	const e2e = {
+		allowPrivateHosts: truthy(env.NOTIFY_ALLOW_PRIVATE_HOSTS),
+		mailSinkUrl: blank(env.E2E_MAIL_SINK_URL),
+		testRoutes: truthy(env.E2E_TEST_ROUTES),
+	};
+	if (
+		env.NODE_ENV === "production" &&
+		(e2e.allowPrivateHosts || e2e.mailSinkUrl || e2e.testRoutes)
+	) {
+		throw new Error(
+			"E2E_MAIL_SINK_URL, NOTIFY_ALLOW_PRIVATE_HOSTS and E2E_TEST_ROUTES are test seams and refused when NODE_ENV=production"
+		);
+	}
+	return e2e;
+}
+
 /** Build the typed application config from the varlock-validated env. */
 export function loadConfig(env: CoercedEnvSchema): AppConfig {
 	const extraOrigins = splitList(env.CORS_EXTRA_ORIGINS);
@@ -160,9 +231,14 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		curseforgeApiKey: blank(env.CF_API_KEY),
 		databaseUrl: env.DATABASE_URL,
 		dnsZone: blank(env.GS_DNS_ZONE),
+		e2e: parseE2eConfig(env),
 		emailFrom: blank(env.EMAIL_FROM),
 		googleApiKey: blank(env.GOOGLE_GENERATIVE_AI_API_KEY),
 		hcloudToken: blank(env.HCLOUD_TOKEN),
+		hetznerLimits: parseHetznerLimits(env as unknown as Record<string, unknown>),
+		legal: legalConfigFromEnv(
+			env as unknown as Record<string, string | undefined>
+		),
 		maxServersPerUser: env.MAX_SERVERS_PER_USER,
 		nativeAppOrigins:
 			nativeAppOrigins.length > 0
@@ -192,6 +268,12 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		repoRoot: resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT),
 		resendApiKey: blank(env.RESEND_API_KEY),
 		sshKeys: blank(env.GS_SSH_KEYS),
+		stableIp: (process.env.GS_STABLE_IP ?? "").trim() !== "false",
+		support: {
+			discordUrl: blank(env.SUPPORT_DISCORD_URL),
+			email: blank(env.SUPPORT_EMAIL),
+			statusPageUrl: blank(env.STATUS_PAGE_URL),
+		},
 		trialEnabled: String(env.TRIAL_ENABLED ?? "1").trim() !== "0",
 		turnstile: {
 			secretKey: blank(env.TURNSTILE_SECRET_KEY),

@@ -25,6 +25,28 @@ The caller's account.
 {
   "type": "object",
   "properties": {
+    "consent": {
+      "type": "object",
+      "properties": {
+        "currentVersion": { "type": "string" },
+        "required": { "type": "boolean" },
+        "termsAcceptedAt": { "type": ["string", "null"] },
+        "termsVersion": { "type": ["string", "null"] }
+      },
+      "required": ["currentVersion", "required", "termsAcceptedAt", "termsVersion"],
+      "additionalProperties": false
+    },
+    "deletion": {
+      "type": "object",
+      "properties": {
+        "pendingServerTeardowns": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "purgeAt": { "type": ["string", "null"] },
+        "requestedAt": { "type": ["string", "null"] },
+        "state": { "type": "string", "enum": ["none", "scheduled"] }
+      },
+      "required": ["pendingServerTeardowns", "purgeAt", "requestedAt", "state"],
+      "additionalProperties": false
+    },
     "isAdmin": { "type": "boolean" },
     "trial": {
       "type": "object",

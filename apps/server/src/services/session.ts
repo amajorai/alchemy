@@ -5,6 +5,7 @@ import { runAsActor } from "../lib/actor-context";
 import { ApiHttpError, tooManyRequests, unauthorized } from "../lib/errors";
 import { requiresSession } from "../lib/route-registry";
 import type { AppDeps, AppEnv, Principal, SessionUser } from "../types";
+import { assertNotDeletionPending } from "./account-state";
 import type { ApiKeyService } from "./api-keys";
 import { findSessionUser } from "./users";
 
@@ -114,6 +115,7 @@ export function requireUser(
 				throw sessionRequired();
 			}
 			const { principal, user } = await authenticateApiKey(deps.apiKeys, token);
+			await assertNotDeletionPending(c.req.method, c.req.path, user.id);
 			c.set("user", user);
 			c.set("principal", principal);
 			await runAsActor({ actorType: "api_key", keyId: principal.keyId }, next);
@@ -125,6 +127,9 @@ export function requireUser(
 		if (!user) {
 			throw unauthorized();
 		}
+		// v5 H7: an account scheduled for deletion keeps only its deletion,
+		// export and account routes.
+		await assertNotDeletionPending(c.req.method, c.req.path, user.id);
 		c.set("user", user);
 		c.set("principal", { keyId: null, scope: null, userId: user.id });
 		await runAsActor({ actorType: "user", keyId: null }, next);

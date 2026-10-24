@@ -39,6 +39,11 @@ export class DeliveryError extends Error {
 
 export interface DeliveryDeps {
 	/**
+	 * v5 e2e seam (NOTIFY_ALLOW_PRIVATE_HOSTS, refused in production):
+	 * webhooks may target private / loopback hosts (a local sink).
+	 */
+	allowPrivateHosts?: boolean;
+	/**
 	 * Email transport; null in development logs the message instead, and
 	 * fails the delivery elsewhere.
 	 */
@@ -231,12 +236,14 @@ async function postJson(
 	headers: Record<string, string>
 ): Promise<void> {
 	const resolver = deps.resolveHost ?? resolveHost;
-	try {
-		await assertPublicUrl(url, resolver);
-	} catch (error) {
-		throw new DeliveryError(
-			error instanceof Error ? error.message : "Destination is not reachable"
-		);
+	if (!deps.allowPrivateHosts) {
+		try {
+			await assertPublicUrl(url, resolver);
+		} catch (error) {
+			throw new DeliveryError(
+				error instanceof Error ? error.message : "Destination is not reachable"
+			);
+		}
 	}
 	const allHeaders = {
 		"Content-Type": "application/json",
@@ -245,8 +252,10 @@ async function postJson(
 	};
 	let result: PostResult;
 	try {
-		result = deps.fetch
-			? await fetchPost(deps.fetch, url, body, allHeaders)
+		const plainFetch =
+			deps.fetch ?? (deps.allowPrivateHosts ? globalThis.fetch : undefined);
+		result = plainFetch
+			? await fetchPost(plainFetch, url, body, allHeaders)
 			: await pinnedPost(resolver, url, body, allHeaders);
 	} catch (error) {
 		throw new DeliveryError(requestFailure(error));

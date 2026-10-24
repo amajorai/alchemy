@@ -7,7 +7,7 @@ import {
 	NotificationChannelDtoSchema,
 	type ProvisionJobDto,
 } from "@alchemy/shared/api";
-import { getGame } from "@alchemy/shared/games";
+import { type GameDefinition, getGame } from "@alchemy/shared/games";
 import {
 	type InviteDto,
 	type InviteStatus,
@@ -127,6 +127,8 @@ export function toGameServerDto(
 		},
 		connectAddress: connectAddress(server, options),
 		createdAt: iso(server.createdAt) ?? new Date(0).toISOString(),
+		// v5 B7.
+		eula: serverEulaDto(server),
 		gameId: server.gameId,
 		hostname: server.hostname ?? null,
 		id: server._id.toString(),
@@ -139,10 +141,61 @@ export function toGameServerDto(
 		planId: server.planId,
 		powerState: server.powerState ?? null,
 		slug: server.slug,
+		// v5 B2.
+		staticIp: serverStaticIp(server),
 		status: server.status,
 		statusMessage: server.statusMessage ?? null,
 		updatedAt: iso(server.updatedAt) ?? new Date(0).toISOString(),
 		variables: maskVariables(server.gameId, server.variables),
+	};
+}
+
+/**
+ * v5 B2: whether the server has the Static IP add-on (a Floating IP).
+ * Trials never do; servers created before v5 (no stored flag) all do.
+ */
+export function serverStaticIp(
+	server: Partial<Pick<GameServerFields, "staticIp" | "trial">>
+): boolean {
+	if (server.trial?.active) {
+		return false;
+	}
+	return server.staticIp ?? true;
+}
+
+/**
+ * v5 B7: a server of an EULA game created before v5 (no stored `eula`):
+ * it keeps the EULA env for automatic starts until a user restarts it.
+ */
+export function eulaLegacy(
+	server: Pick<GameServerFields, "eula" | "gameId">
+): boolean {
+	const game = getGame(server.gameId);
+	return Boolean(game?.eula) && !server.eula;
+}
+
+/** v5 B7: whether the EULA of the server's game was accepted (true without one). */
+export function eulaAccepted(
+	server: Pick<GameServerFields, "eula" | "gameId">,
+	game: GameDefinition | undefined = getGame(server.gameId)
+): boolean {
+	return !game?.eula || Boolean(server.eula?.acceptedAt);
+}
+
+/** `GameServerDto.eula` (v5 B7): null for games without an EULA. */
+export function serverEulaDto(
+	server: Pick<GameServerFields, "eula" | "gameId">
+): GameServerDto["eula"] {
+	const game = getGame(server.gameId);
+	if (!game?.eula) {
+		return null;
+	}
+	const acceptedAt = server.eula?.acceptedAt ?? null;
+	return {
+		acceptedAt: iso(acceptedAt),
+		acceptedBy: server.eula?.acceptedBy ?? null,
+		required: acceptedAt === null,
+		url: game.eula.url,
 	};
 }
 

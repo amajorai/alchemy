@@ -482,12 +482,16 @@ describe("v4 DTO", () => {
 			freeMinutesRemaining: 75,
 			lastActiveAt: new Date("2026-10-01T00:00:00Z"),
 		};
-		const warnedFrom = Date.parse("2026-10-24T00:00:00Z");
+		const day = 86_400_000;
+		const deletionAt = new Date(
+			trial.lastActiveAt.getTime() + TRIAL.inactiveDeleteDays * day
+		).toISOString();
+		const warnedFrom = Date.parse(deletionAt) - TRIAL.deletionWarningDays * day;
 		expect(trialDto(doc({ trial }), warnedFrom)).toEqual({
-			deletionScheduledAt: "2026-10-31T00:00:00.000Z",
+			deletionScheduledAt: deletionAt,
 			freeHoursRemaining: 1.2,
 		});
-		// Before the 7-day warning the date is not shown yet...
+		// Before the TRIAL.deletionWarningDays warning the date is not shown yet...
 		expect(
 			trialDto(doc({ trial }), warnedFrom - 60_000)?.deletionScheduledAt
 		).toBeNull();
@@ -497,7 +501,7 @@ describe("v4 DTO", () => {
 				doc({ trial: { ...trial, deletionWarnedAt: new Date() } }),
 				warnedFrom - 60_000
 			)?.deletionScheduledAt
-		).toBe("2026-10-31T00:00:00.000Z");
+		).toBe(deletionAt);
 		const dto = toGameServerDto(doc({ trial }), { agentBuildId: "new" });
 		expect(dto.autoHibernate).toEqual({
 			enabled: true,

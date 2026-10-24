@@ -49,6 +49,11 @@ export interface RuntimeDriver {
 		args: string[],
 		options?: RuntimeExecOptions
 	) => Promise<RuntimeExecResult>;
+	/**
+	 * Host pid of the running game when the handle does not carry one
+	 * (docker: the container's init process). Used by the v5 e2e pid seam.
+	 */
+	hostPid?: () => Promise<number | null>;
 	/** Download/prepare everything needed to launch (e.g. docker pull). */
 	install: (
 		config: GameRuntimeConfig,

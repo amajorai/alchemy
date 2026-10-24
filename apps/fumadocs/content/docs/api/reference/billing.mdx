@@ -90,6 +90,22 @@ Reopen the checkout of an unpaid server.
         },
         "connectAddress": { "type": ["string", "null"] },
         "createdAt": { "type": "string" },
+        "eula": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "acceptedAt": { "type": ["string", "null"] },
+                "acceptedBy": { "type": ["string", "null"] },
+                "required": { "type": "boolean" },
+                "url": { "type": "string" }
+              },
+              "required": ["acceptedAt", "acceptedBy", "required", "url"],
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
         "extraPorts": {
           "type": "array",
           "items": {
@@ -130,14 +146,21 @@ Reopen the checkout of an unpaid server.
           "anyOf": [
             {
               "type": "string",
-              "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+              "enum": [
+                "spark",
+                "ember",
+                "blaze",
+                "inferno",
+                "titan",
+                "colossus"
+              ]
             },
             { "type": "null" }
           ]
         },
         "planId": {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         "platformHostname": { "type": ["string", "null"] },
         "powerState": {
@@ -168,6 +191,7 @@ Reopen the checkout of an unpaid server.
         },
         "sftpEnabled": { "type": "boolean" },
         "slug": { "type": "string" },
+        "staticIp": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": [
@@ -264,7 +288,7 @@ Change plan (ends a trial).
   "properties": {
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     }
   },
   "required": ["planId"]
@@ -347,6 +371,22 @@ Change plan (ends a trial).
         },
         "connectAddress": { "type": ["string", "null"] },
         "createdAt": { "type": "string" },
+        "eula": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "acceptedAt": { "type": ["string", "null"] },
+                "acceptedBy": { "type": ["string", "null"] },
+                "required": { "type": "boolean" },
+                "url": { "type": "string" }
+              },
+              "required": ["acceptedAt", "acceptedBy", "required", "url"],
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
         "extraPorts": {
           "type": "array",
           "items": {
@@ -387,14 +427,21 @@ Change plan (ends a trial).
           "anyOf": [
             {
               "type": "string",
-              "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+              "enum": [
+                "spark",
+                "ember",
+                "blaze",
+                "inferno",
+                "titan",
+                "colossus"
+              ]
             },
             { "type": "null" }
           ]
         },
         "planId": {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         "platformHostname": { "type": ["string", "null"] },
         "powerState": {
@@ -425,6 +472,7 @@ Change plan (ends a trial).
         },
         "sftpEnabled": { "type": "boolean" },
         "slug": { "type": "string" },
+        "staticIp": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": [

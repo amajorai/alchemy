@@ -90,6 +90,22 @@ Owned and shared servers.
           },
           "connectAddress": { "type": ["string", "null"] },
           "createdAt": { "type": "string" },
+          "eula": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "acceptedAt": { "type": ["string", "null"] },
+                  "acceptedBy": { "type": ["string", "null"] },
+                  "required": { "type": "boolean" },
+                  "url": { "type": "string" }
+                },
+                "required": ["acceptedAt", "acceptedBy", "required", "url"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
           "extraPorts": {
             "type": "array",
             "items": {
@@ -130,14 +146,21 @@ Owned and shared servers.
             "anyOf": [
               {
                 "type": "string",
-                "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+                "enum": [
+                  "spark",
+                  "ember",
+                  "blaze",
+                  "inferno",
+                  "titan",
+                  "colossus"
+                ]
               },
               { "type": "null" }
             ]
           },
           "planId": {
             "type": "string",
-            "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+            "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
           },
           "platformHostname": { "type": ["string", "null"] },
           "powerState": {
@@ -168,6 +191,7 @@ Owned and shared servers.
           },
           "sftpEnabled": { "type": "boolean" },
           "slug": { "type": "string" },
+          "staticIp": { "type": "boolean" },
           "status": {
             "type": "string",
             "enum": [
@@ -262,6 +286,7 @@ Create a server.
 {
   "type": "object",
   "properties": {
+    "acceptEula": { "type": "boolean", "const": true },
     "gameId": {
       "type": "string",
       "enum": ["minecraft-java", "minecraft-bedrock", "tf2", "cs2"]
@@ -273,8 +298,9 @@ Create a server.
     "name": { "type": "string", "minLength": 2, "maxLength": 48 },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
+    "staticIp": { "type": "boolean" },
     "trial": { "default": false, "type": "boolean" },
     "turnstileToken": { "type": "string", "minLength": 1, "maxLength": 2048 },
     "variables": {
@@ -360,6 +386,22 @@ Create a server.
         },
         "connectAddress": { "type": ["string", "null"] },
         "createdAt": { "type": "string" },
+        "eula": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "acceptedAt": { "type": ["string", "null"] },
+                "acceptedBy": { "type": ["string", "null"] },
+                "required": { "type": "boolean" },
+                "url": { "type": "string" }
+              },
+              "required": ["acceptedAt", "acceptedBy", "required", "url"],
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
         "extraPorts": {
           "type": "array",
           "items": {
@@ -400,14 +442,21 @@ Create a server.
           "anyOf": [
             {
               "type": "string",
-              "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+              "enum": [
+                "spark",
+                "ember",
+                "blaze",
+                "inferno",
+                "titan",
+                "colossus"
+              ]
             },
             { "type": "null" }
           ]
         },
         "planId": {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         "platformHostname": { "type": ["string", "null"] },
         "powerState": {
@@ -438,6 +487,7 @@ Create a server.
         },
         "sftpEnabled": { "type": "boolean" },
         "slug": { "type": "string" },
+        "staticIp": { "type": "boolean" },
         "status": {
           "type": "string",
           "enum": [
@@ -589,6 +639,22 @@ Get a server.
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -629,14 +695,14 @@ Get a server.
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -667,6 +733,7 @@ Get a server.
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [
@@ -808,6 +875,7 @@ Update settings, subdomain, ports, SFTP, public status.
       "required": ["enabled"]
     },
     "sftpEnabled": { "type": "boolean" },
+    "staticIp": { "type": "boolean" },
     "subdomain": { "type": ["string", "null"] },
     "variables": {
       "type": "object",
@@ -883,6 +951,22 @@ Update settings, subdomain, ports, SFTP, public status.
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -923,14 +1007,14 @@ Update settings, subdomain, ports, SFTP, public status.
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -961,6 +1045,7 @@ Update settings, subdomain, ports, SFTP, public status.
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [
@@ -1108,6 +1193,22 @@ Delete a server.
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -1148,14 +1249,14 @@ Delete a server.
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -1186,6 +1287,7 @@ Delete a server.
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [

@@ -4,13 +4,14 @@ import {
 	GameServer,
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
-import { getPlan, type Plan } from "@alchemy/shared/plans";
+import { getPlan, type Plan, STATIC_IP_ADDON } from "@alchemy/shared/plans";
 
 import type { BillingMode } from "../config";
 import { ApiHttpError, conflict, serviceUnavailable } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import type { JobQueue } from "../provisioner/queue";
 import { logActivity } from "../services/activity";
+import { queueNetworkRedeploy } from "../services/network";
 import type { ServerStore } from "../services/server-store";
 
 const log = createLogger("billing");
@@ -60,6 +61,9 @@ interface PaymentEvent {
 
 type MetadataValue = string | number | boolean | Date | null | undefined;
 
+/** Checkout metadata marking the Static IP add-on (v5 B2). */
+export const STATIC_IP_METADATA = { addon: STATIC_IP_ADDON.id } as const;
+
 function metadataServerId(
 	metadata: Record<string, MetadataValue> | null | undefined
 ): string | null {
@@ -106,6 +110,89 @@ export class BillingService {
 	productIdForPlan(planId: string): string | null {
 		const plan = getPlan(planId);
 		return plan ? (this.options.products[plan.polarSlug] ?? null) : null;
+	}
+
+	/** v5 B2: Polar product of the Static IP add-on (`POLAR_PRODUCTS["static-ip"]`). */
+	staticIpProductId(): string | null {
+		return this.options.products[STATIC_IP_ADDON.polarSlug] ?? null;
+	}
+
+	/**
+	 * v5 B2 (subscription billing): a checkout for the Static IP add-on of
+	 * a paid server. Its own subscription; once paid the webhook turns the
+	 * add-on on (`staticIp`) and queues the network redeploy.
+	 */
+	async createStaticIpCheckout(
+		server: Pick<GameServerDoc, "_id" | "slug">,
+		user: CheckoutUser
+	): Promise<{ id: string; url: string }> {
+		const { polar } = this.options;
+		const productId = this.staticIpProductId();
+		if (!(polar && productId)) {
+			throw serviceUnavailable(
+				`No Polar product is configured for the Static IP add-on (POLAR_PRODUCTS["${STATIC_IP_ADDON.polarSlug}"])`,
+				"billing_not_configured"
+			);
+		}
+		const serverId = server._id.toString();
+		try {
+			const checkout = await polar.checkouts.create({
+				customerEmail: user.email,
+				externalCustomerId: user.id,
+				metadata: { ...STATIC_IP_METADATA, serverId, slug: server.slug },
+				products: [productId],
+				successUrl: withServerId(this.options.successUrl, serverId),
+				...(user.name ? { customerName: user.name } : {}),
+			});
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $set: { "billing.staticIpCheckoutId": checkout.id } }
+			).exec();
+			return { id: checkout.id, url: checkout.url };
+		} catch (error) {
+			log.error("static ip checkout creation failed", {
+				error: errorMessage(error),
+				serverId,
+			});
+			throw new ApiHttpError(
+				502,
+				"checkout_failed",
+				"Could not create the checkout. Please try again."
+			);
+		}
+	}
+
+	/**
+	 * v5 B2: revoke the Static IP add-on's subscription (turning the
+	 * add-on off, deleting the server). Never throws.
+	 */
+	async cancelStaticIp(
+		server: Pick<GameServerDoc, "_id" | "billing">
+	): Promise<void> {
+		const subscriptionId = server.billing?.staticIpSubscriptionId;
+		const { polar } = this.options;
+		if (!(subscriptionId && polar)) {
+			return;
+		}
+		try {
+			await polar.subscriptions.revoke({ id: subscriptionId });
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $set: { "billing.staticIpSubscriptionId": null } }
+			).exec();
+			await logActivity({
+				message: "Static IP add-on subscription canceled",
+				metadata: { subscriptionId },
+				serverId: server._id.toString(),
+				type: "billing.revoked",
+			});
+		} catch (error) {
+			log.warn("static ip subscription revoke failed", {
+				error: errorMessage(error),
+				serverId: server._id.toString(),
+				subscriptionId,
+			});
+		}
 	}
 
 	/** Create a Polar checkout for a pending server. */
@@ -284,6 +371,7 @@ export class BillingService {
 
 	/** Revoke the server's subscription immediately (on delete). Never throws. */
 	async cancel(server: GameServerDoc): Promise<void> {
+		await this.cancelStaticIp(server);
 		const subscriptionId = server.billing?.subscriptionId;
 		const { polar } = this.options;
 		if (!(subscriptionId && polar)) {
@@ -309,6 +397,11 @@ export class BillingService {
 
 	/** Mark a server paid; queue the first deploy (idempotent) or lift a suspension. */
 	async markPaid(input: PaymentEvent): Promise<void> {
+		const addonProduct = this.staticIpProductId();
+		if (addonProduct && input.productId === addonProduct) {
+			await this.markStaticIpPaid(input);
+			return;
+		}
 		const server = await this.findServer(
 			input.serverId,
 			input.subscriptionId ?? null
@@ -420,6 +513,122 @@ export class BillingService {
 		return true;
 	}
 
+	/**
+	 * v5 B2: the Static IP add-on was paid. Binds the add-on subscription
+	 * (owner and checkout must match), turns `staticIp` on and queues the
+	 * network redeploy that creates the Floating IP. Idempotent.
+	 */
+	private async markStaticIpPaid(input: PaymentEvent): Promise<void> {
+		const bound = input.subscriptionId
+			? await GameServer.findOne({
+					"billing.staticIpSubscriptionId": input.subscriptionId,
+				}).exec()
+			: null;
+		const server =
+			bound ??
+			(input.serverId ? await this.options.store.findById(input.serverId) : null);
+		if (!server) {
+			log.warn("static ip payment for unknown server", {
+				serverId: input.serverId,
+				subscriptionId: input.subscriptionId,
+			});
+			return;
+		}
+		const serverId = server._id.toString();
+		const recordedSub = server.billing?.staticIpSubscriptionId ?? null;
+		const recordedCheckout = server.billing?.staticIpCheckoutId ?? null;
+		const mismatch =
+			input.externalCustomerId !== server.userId.toString() ||
+			(recordedSub && input.subscriptionId && recordedSub !== input.subscriptionId) ||
+			(recordedCheckout &&
+				input.checkoutId &&
+				recordedCheckout !== input.checkoutId);
+		if (mismatch) {
+			log.warn("static ip payment does not match server", {
+				checkoutId: input.checkoutId,
+				serverId,
+				subscriptionId: input.subscriptionId,
+			});
+			return;
+		}
+		if (
+			server.status === "deleted" ||
+			server.status === "deleting" ||
+			server.trial?.active
+		) {
+			await this.revokeOrphan(server, input.subscriptionId ?? null);
+			return;
+		}
+		const alreadyOn =
+			server.staticIp === true && recordedSub === (input.subscriptionId ?? null);
+		const updated = await this.options.store.update(serverId, {
+			$set: {
+				"billing.staticIpCheckoutId": null,
+				"billing.staticIpRequested": false,
+				...(input.subscriptionId
+					? { "billing.staticIpSubscriptionId": input.subscriptionId }
+					: {}),
+				staticIp: true,
+			},
+		});
+		if (alreadyOn || !updated) {
+			return;
+		}
+		await logActivity({
+			message: "Static IP add-on enabled",
+			metadata: { subscriptionId: input.subscriptionId ?? null },
+			serverId,
+			type: "server.static_ip_enabled",
+		});
+		await queueNetworkRedeploy(
+			{ queue: this.options.queue },
+			updated,
+			"static IP enabled"
+		);
+	}
+
+	/**
+	 * v5 B2: the add-on subscription lapsed: turn the Static IP (and
+	 * auto-wake) off and queue the network redeploy. The server keeps
+	 * running. Returns false when `subscriptionId` is not an add-on's.
+	 */
+	private async lapseStaticIp(
+		subscriptionId: string | null,
+		reason: string
+	): Promise<boolean> {
+		if (!subscriptionId) {
+			return false;
+		}
+		const server = await GameServer.findOne({
+			"billing.staticIpSubscriptionId": subscriptionId,
+		}).exec();
+		if (!server) {
+			return false;
+		}
+		const serverId = server._id.toString();
+		const updated = await this.options.store.update(serverId, {
+			$set: {
+				"autoWake.enabled": false,
+				"billing.staticIpSubscriptionId": null,
+				staticIp: false,
+			},
+		});
+		await logActivity({
+			message: `Static IP add-on ended (${reason}); the address may change on the next wake`,
+			metadata: { subscriptionId },
+			serverId,
+			type: "server.static_ip_disabled",
+		});
+		if (updated) {
+			await queueNetworkRedeploy(
+				{ queue: this.options.queue },
+				updated,
+				"static IP disabled"
+			);
+		}
+		return true;
+	}
+
 	/** Subscription lapsed (revoked / past due): suspend and hibernate. */
 	async suspend(
 		serverIdHint: string | null,
@@ -428,6 +637,9 @@ export class BillingService {
 		/** The lapse is a failed payment (past due / unpaid), notified as such (v3 F1). */
 		paymentFailed = false
 	): Promise<void> {
+		if (await this.lapseStaticIp(subscriptionId, reason)) {
+			return;
+		}
 		const server = await this.findServer(serverIdHint, subscriptionId);
 		if (server && server.billing?.subscriptionId !== subscriptionId) {
 			// Only the subscription recorded for this server may suspend it.

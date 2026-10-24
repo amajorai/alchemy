@@ -5,7 +5,10 @@
  * server's provisioner through `buildGameServerCommand` (./commands.ts).
  *
  * Always declared (survive hibernation):
- *   Firewall · Volume (game data) · Floating IPv4 (stable address)
+ *   Firewall (v5 B4: the game's shared CustomerBase Firewall by id when
+ *   GS_FIREWALL_ID is set, plus a per-server one only for extra ports/SFTP)
+ *   · Volume (game data) · Floating IPv4 (stable address; v5 B2: only with
+ *   the Static IP add-on, GS_STABLE_IP!=false)
  *   · DNS A record `<slug>.<GS_DNS_ZONE>` (when a zone is configured),
  *     `_minecraft._tcp` SRV records for Minecraft Java, and the vanity
  *     `<GS_HOSTNAME_LABEL>.<GS_DNS_ZONE>` records (v4 F5, ./game-network.ts)
@@ -57,6 +60,7 @@ import {
 	platformHostname,
 	readGameNetwork,
 } from "./game-network";
+import { serverTypeOverrideError } from "./server-types";
 import { stateLayer } from "./state";
 
 export const GAME_SERVER_STACK_NAME = "GameServer";
@@ -71,10 +75,11 @@ const ANY_IPV6 = "::/0";
 
 /**
  * Optional knobs that are NOT part of the shared contract (additive, all
- * optional, read from process.env next to the GS_* contract):
+ * optional, read from process.env next to the GS_* contract). GS_STABLE_IP,
+ * GS_FIREWALL_ID, GS_SERVER_TYPE and GS_IMAGE are contract fields since v5
+ * (`GameServerStackEnvSchema`); the per-server stack env value wins over a
+ * platform-wide passthrough value (`buildGameServerCommand`).
  *
- * - GS_STABLE_IP=false        Skip the Floating IP (cheaper; the public IPv4
- *                             then changes on every wake — use with DNS).
  * - GS_VOLUME_GB=<n>          Volume size floor (never shrink a Volume — a
  *                             smaller size would REPLACE it and lose data).
  * - GS_RETAIN_VOLUME=true     Keep the Volume (forget it) on destroy.
@@ -84,7 +89,13 @@ const ANY_IPV6 = "::/0";
  */
 export interface GameServerStackOptions {
 	readonly dnsZoneId: string | undefined;
+	/** VM image: `GS_IMAGE` (v5 H2 golden snapshot) or {@link GAME_SERVER_IMAGE}. */
+	readonly image: string;
 	readonly retainVolume: boolean;
+	/** v5 B3: VM type, `GS_SERVER_TYPE` (capacity fallback) or the plan's. */
+	readonly serverType: string;
+	/** v5 B4: the game's shared Firewall (`GS_FIREWALL_ID`); undefined = per-server Firewall. */
+	readonly sharedFirewallId: number | undefined;
 	readonly sshAllowedCidrs: string[];
 	readonly stableIp: boolean;
 	readonly volumeGbFloor: number;
@@ -159,6 +170,22 @@ export const toLabelValue = (value: string): string =>
 		.slice(0, 63)
 		.replace(LABEL_VALUE_EDGES, "");
 
+/**
+ * v5 B3: the VM type. `GS_SERVER_TYPE` (a capacity fallback wake) must be
+ * a known type with at least the plan's memory; absent = the plan's type.
+ */
+const resolveServerType = (env: GameServerStackEnv, plan: Plan): string => {
+	const serverType = env.GS_SERVER_TYPE ?? plan.hetznerServerType;
+	if (serverType === plan.hetznerServerType) {
+		return serverType;
+	}
+	const error = serverTypeOverrideError(serverType, plan);
+	if (error) {
+		throw new Error(`Invalid game server stack environment:\n  - ${error}`);
+	}
+	return serverType;
+};
+
 /** Parse + validate the stack inputs. Throws a readable error. */
 export const readGameServerInputs = (
 	source: NodeJS.ProcessEnv = process.env
@@ -194,6 +221,8 @@ export const readGameServerInputs = (
 		}
 	}
 
+	const serverType = resolveServerType(env, plan);
+
 	const wakerServerId = env.GS_WAKER_SERVER_ID
 		? Number(env.GS_WAKER_SERVER_ID)
 		: undefined;
@@ -222,15 +251,47 @@ export const readGameServerInputs = (
 		network,
 		options: {
 			dnsZoneId: source.GS_DNS_ZONE_ID?.trim() || undefined,
+			image: env.GS_IMAGE ?? GAME_SERVER_IMAGE,
 			retainVolume: source.GS_RETAIN_VOLUME === "true",
+			serverType,
+			sharedFirewallId: env.GS_FIREWALL_ID
+				? Number(env.GS_FIREWALL_ID)
+				: undefined,
 			sshAllowedCidrs:
 				sshAllowedCidrs.length > 0 ? sshAllowedCidrs : [ANY_IPV4, ANY_IPV6],
-			stableIp: source.GS_STABLE_IP !== "false",
+			// v5 B2: per server (Static IP add-on; always "false" for trials).
+			stableIp: env.GS_STABLE_IP !== "false",
 			volumeGbFloor,
 		},
 		plan,
 		wakerServerId,
 	};
+};
+
+/** `protocol/port` keys of the game's public ports (what the shared Firewall opens). */
+const gamePortKeys = (game: GameDefinition): Set<string> =>
+	new Set(
+		game.ports
+			.filter((port) => port.public)
+			.map((port) => `${port.protocol}/${port.port}`)
+	);
+
+/**
+ * v5 B4: rules of the small per-server Firewall that sits next to the
+ * game's shared one: only the extra ports (v4 F13) and SFTP (v4 F9) the
+ * shared Firewall does not already open. Empty = no per-server Firewall.
+ */
+export const extrasFirewallRules = (
+	game: GameDefinition,
+	network: GameNetworkOptions
+): FirewallRule[] => {
+	const shared = gamePortKeys(game);
+	return gameFirewallRules(game, [], network).filter(
+		(rule) =>
+			rule.protocol !== "icmp" &&
+			rule.port !== "22" &&
+			!shared.has(`${rule.protocol}/${rule.port}`)
+	);
 };
 
 /**
@@ -328,10 +389,10 @@ export const gameServerVmProps = (inputs: GameServerInputs) => {
 			image: inputs.game.image,
 			usernsRemap: env.GS_USERNS_REMAP === "1",
 		},
-		image: GAME_SERVER_IMAGE,
+		image: inputs.options.image,
 		labels: gameServerLabels(inputs),
 		location: env.GS_LOCATION,
-		serverType: inputs.plan.hetznerServerType,
+		serverType: inputs.options.serverType,
 	};
 };
 
@@ -358,6 +419,31 @@ export const agentUnitEnv = (
 });
 
 /**
+ * The stage's own Firewall: every rule (pre-v5), or with a shared game
+ * Firewall only the extras (null when there are none). The logical id
+ * stays "Firewall" in both modes, so migrating a server with extras is an
+ * in-place rule update and one without extras deletes its old Firewall
+ * (orphan delete, after the Server switched to the shared one).
+ */
+const perServerFirewall = (
+	inputs: GameServerInputs,
+	labels: Record<string, string>
+): { labels: Record<string, string>; rules: FirewallRule[] } | null => {
+	if (inputs.options.sharedFirewallId === undefined) {
+		return {
+			labels,
+			rules: gameFirewallRules(
+				inputs.game,
+				inputs.options.sshAllowedCidrs,
+				inputs.network
+			),
+		};
+	}
+	const rules = extrasFirewallRules(inputs.game, inputs.network);
+	return rules.length > 0 ? { labels, rules } : null;
+};
+
+/**
  * Props of every resource the stage declares, except the DNS records
  * (./game-network.ts `gameDnsRecords`, they need the resolved zone) and
  * values only known after deploy (IPs, ids). The program declares exactly
@@ -369,14 +455,7 @@ export const gameServerPlan = (inputs: GameServerInputs) => {
 	const { options } = inputs;
 	return {
 		agentEnv: running ? agentUnitEnv(inputs.env) : null,
-		firewall: {
-			labels,
-			rules: gameFirewallRules(
-				inputs.game,
-				options.sshAllowedCidrs,
-				inputs.network
-			),
-		},
+		firewall: perServerFirewall(inputs, labels),
 		floatingIp: options.stableIp
 			? {
 					description: `${inputs.game.shortName} server ${inputs.env.GS_SLUG}`,
@@ -390,6 +469,11 @@ export const gameServerPlan = (inputs: GameServerInputs) => {
 			stableIp: options.stableIp,
 			wakerServerId: inputs.wakerServerId,
 		}),
+		/** v5 B4: the game's shared Firewall the VM references by id; null = per-server only. */
+		sharedFirewall:
+			options.sharedFirewallId === undefined
+				? null
+				: { id: options.sharedFirewallId },
 		vm: running ? gameServerVmProps(inputs) : null,
 		volume: {
 			labels,
@@ -452,17 +536,65 @@ const declareDns = Effect.fn(function* (input: {
 	}
 });
 
+/** The stage outputs (`GAME_SERVER_OUTPUT_KEYS` in ./commands.ts). */
+const stageOutputs = ({
+	volumeSize,
+	...input
+}: {
+	readonly agent: Service | undefined;
+	readonly firewall: Firewall | undefined;
+	readonly floatingIp: FloatingIp | undefined;
+	readonly hostname: string | null;
+	readonly publicIpv4: Output<string> | undefined;
+	readonly running: boolean;
+	readonly server: Server | undefined;
+	readonly sharedFirewall: { readonly id: number } | null;
+	readonly target: IpAssignmentTarget;
+	readonly volume: Volume;
+	readonly volumeSize: number;
+}) => ({
+	/** Host players connect to: the DNS name (vanity label first) when configured, else the IPv4. */
+	address: input.hostname ?? input.publicIpv4 ?? null,
+	/** v5 B4: the per-server extras Firewall next to a shared one; null otherwise. */
+	extrasFirewallId: input.sharedFirewall ? (input.firewall?.id ?? null) : null,
+	/** The shared game Firewall (v5 B4), else the per-server one. */
+	firewallId: input.sharedFirewall?.id ?? input.firewall?.id ?? null,
+	floatingIpId: input.floatingIp?.id ?? null,
+	/** `<GS_HOSTNAME_LABEL|slug>.<GS_DNS_ZONE>`, or null without a zone. */
+	hostname: input.hostname,
+	/** Stable floating IPv4 (or the VM's IPv4 without a floating IP); null when hibernated without one. */
+	ipv4: input.publicIpv4 ?? null,
+	/** The VM's IPv6 /64 network; changes on every wake; null when hibernated. */
+	ipv6: input.server?.ipv6 ?? null,
+	running: input.running,
+	serverId: input.server?.id ?? null,
+	unitName: input.agent?.unitName ?? null,
+	/** Data Volume size (GB); only ever grows. */
+	volumeGb: volumeSize,
+	volumeId: input.volume.id,
+	/** Waker VM the Floating IP points at while hibernated; null otherwise. */
+	wakerServerId: input.target.kind === "waker" ? input.target.serverId : null,
+});
+
 const gameServerProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readGameServerInputs());
 	const { env, game, options, wakerServerId } = inputs;
 	const stagePlan = gameServerPlan(inputs);
 	const running = env.GS_RUNNING === "true";
 	const slug = env.GS_SLUG;
-	const { labels } = stagePlan.firewall;
+	const labels = gameServerLabels(inputs);
 
 	// ---- always-present resources (survive hibernation) -------------------
 
-	const firewall = yield* Firewall("Firewall", stagePlan.firewall);
+	// v5 B4: with GS_FIREWALL_ID only the extras (if any) get a per-server
+	// Firewall; the game's shared one is referenced by id below.
+	const firewall = stagePlan.firewall
+		? yield* Firewall("Firewall", stagePlan.firewall)
+		: undefined;
+	const serverFirewalls = [
+		...(stagePlan.sharedFirewall ? [stagePlan.sharedFirewall] : []),
+		...(firewall ? [firewall] : []),
+	];
 
 	// Operator keys (GS_SSH_KEYS) are written to root's authorized_keys by
 	// cloud-init, NOT declared as Hetzner SshKey resources: Hetzner keys are
@@ -493,7 +625,7 @@ const gameServerProgram = Effect.gen(function* () {
 		// attached to the old VM. The Volume (below) and the agent's
 		// MountVolume binding own the attachment instead.
 		server = yield* Server("Vm", {
-			firewalls: [firewall],
+			firewalls: serverFirewalls,
 			image: vm.image,
 			labels,
 			location: vm.location,
@@ -575,26 +707,19 @@ const gameServerProgram = Effect.gen(function* () {
 		});
 	}
 
-	return {
-		/** Host players connect to: the DNS name (vanity label first) when configured, else the IPv4. */
-		address: hostname ?? publicIpv4 ?? null,
-		firewallId: firewall.id,
-		floatingIpId: floatingIp?.id ?? null,
-		/** `<GS_HOSTNAME_LABEL|slug>.<GS_DNS_ZONE>`, or null without a zone. */
+	return stageOutputs({
+		agent,
+		firewall,
+		floatingIp,
 		hostname,
-		/** Stable floating IPv4 (or the VM's IPv4 without a floating IP); null when hibernated without one. */
-		ipv4: publicIpv4 ?? null,
-		/** The VM's IPv6 /64 network; changes on every wake; null when hibernated. */
-		ipv6: server?.ipv6 ?? null,
+		publicIpv4,
 		running,
-		serverId: server?.id ?? null,
-		unitName: agent?.unitName ?? null,
-		/** Data Volume size (GB); only ever grows. */
-		volumeGb: volumeSize,
-		volumeId: volume.id,
-		/** Waker VM the Floating IP points at while hibernated; null otherwise. */
-		wakerServerId: target.kind === "waker" ? target.serverId : null,
-	};
+		server,
+		sharedFirewall: stagePlan.sharedFirewall,
+		target,
+		volume,
+		volumeSize,
+	});
 });
 
 export default Stack(

@@ -1,7 +1,9 @@
 import { createHmac } from "node:crypto";
 
+import { eulaLegacy, serverStaticIp } from "@alchemy/db/dto";
 import type { GameServerFields } from "@alchemy/db/models/game-server.model";
 import {
+	eulaEnvAllowed,
 	GAMES,
 	type GameDefinition,
 	gameContainerLimits,
@@ -20,7 +22,12 @@ type ServerLike = Pick<
 	GameServerFields,
 	"desiredState" | "gameId" | "localPort" | "planId" | "variables"
 > &
-	Partial<Pick<GameServerFields, "extraPorts" | "sftpEnabled" | "trial">> & {
+	Partial<
+		Pick<
+			GameServerFields,
+			"eula" | "extraPorts" | "ipv4" | "sftpEnabled" | "staticIp" | "trial"
+		>
+	> & {
 		/** Needed for the generated-secret fallback (v3 H1). */
 		_id?: { toString: () => string };
 	};
@@ -108,6 +115,36 @@ function secureGeneratedSecrets(
 	}
 }
 
+/** CS2 (joedwards32/cs2): extra launch arguments appended to the command line. */
+const CS2_ARGS_ENV = "CS2_ADDITIONAL_ARGS";
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * v5 H1: a CS2 server with the Static IP add-on advertises its Floating
+ * IP to Steam (`+net_public_adr`); without it Steam would list the VM's
+ * primary IP, which changes on every wake.
+ */
+export function cs2PublicAddressArgs(
+	server: Pick<ServerLike, "gameId" | "ipv4" | "localPort"> &
+		Partial<Pick<GameServerFields, "staticIp" | "trial">>,
+	current: string | undefined
+): string | null {
+	if (
+		server.gameId !== "cs2" ||
+		server.localPort ||
+		!server.ipv4 ||
+		!IPV4.test(server.ipv4) ||
+		!serverStaticIp(server)
+	) {
+		return null;
+	}
+	const base = (current ?? "").trim();
+	if (base.includes("+net_public_adr")) {
+		return base;
+	}
+	return `${base} +net_public_adr ${server.ipv4}`.trim();
+}
+
 function variablesRecord(
 	vars: ServerLike["variables"]
 ): Record<string, string> {
@@ -137,8 +174,18 @@ export function buildRuntimeConfig(
 	}
 	const memoryMb = gameMemoryMb(plan);
 	const env = resolveGameEnv(game, variablesRecord(server.variables), {
+		// v5 B7: EULA=TRUE only once accepted (or for a pre-v5 server not
+		// restarted by a user since).
+		eulaAccepted: eulaEnvAllowed(game, {
+			eulaAcceptedAt: server.eula?.acceptedAt ?? null,
+			legacy: eulaLegacy({ eula: server.eula, gameId: server.gameId }),
+		}),
 		memoryMb,
 	});
+	const cs2Args = cs2PublicAddressArgs(server, env[CS2_ARGS_ENV]);
+	if (cs2Args) {
+		env[CS2_ARGS_ENV] = cs2Args;
+	}
 	secureGeneratedSecrets(game, env, server, options);
 	const base: GameRuntimeConfig = {
 		autoStart: server.desiredState !== "hibernated",

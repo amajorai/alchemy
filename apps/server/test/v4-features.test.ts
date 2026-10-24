@@ -30,6 +30,7 @@ import type {
 } from "@alchemy/shared/backups-offsite";
 import type { FleetResponse, FleetRolloutDto } from "@alchemy/shared/fleet";
 import type { MetricsResponse } from "@alchemy/shared/metrics";
+import { TRIAL } from "@alchemy/shared/plans";
 import type { Backup, Stats } from "@alchemy/shared/protocol";
 import type { PublicServerStatusDto } from "@alchemy/shared/public-status";
 import type {
@@ -494,7 +495,7 @@ describe("v4 trial", () => {
 			);
 			expect(server.trial).toEqual({
 				deletionScheduledAt: null,
-				freeHoursRemaining: 20,
+				freeHoursRemaining: TRIAL.freeHours,
 			});
 			const second = await request(owner, "POST", "/api/servers", {
 				gameId: "minecraft-java",
@@ -608,7 +609,12 @@ describe("v4 trial", () => {
 				active: true,
 				deletionWarnedAt: null,
 				freeMinutesRemaining: 60,
-				lastActiveAt: new Date(now.getTime() - 25 * 86_400_000),
+				// Inside the warning window: warned now, deleted once the window passed.
+				lastActiveAt: new Date(
+					now.getTime() -
+						(TRIAL.inactiveDeleteDays - TRIAL.deletionWarningDays + 1) *
+							86_400_000
+				),
 				meteredThrough: null,
 				upgradePlanId: null,
 			},
@@ -622,7 +628,9 @@ describe("v4 trial", () => {
 			})
 		).not.toBeNull();
 		expect((await deps.trial.sweepInactive(now)).warned).toBe(0);
-		const later = new Date(now.getTime() + 6 * 86_400_000);
+		const later = new Date(
+			now.getTime() + TRIAL.deletionWarningDays * 86_400_000
+		);
 		expect((await deps.trial.sweepInactive(later)).deleted).toBe(1);
 		expect((await GameServer.findById(old._id).lean())?.status).toBe(
 			"deleting"

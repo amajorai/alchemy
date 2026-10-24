@@ -81,8 +81,8 @@ describe("free trial", () => {
 				})
 			);
 		expect(chip(TRIAL.freeHours)).toEqual({
-			accessibilityLabel: "Free trial, 20 hours left",
-			label: "Free · 20 h left",
+			accessibilityLabel: `Free trial, ${TRIAL.freeHours} hours left`,
+			label: `Free · ${TRIAL.freeHours} h left`,
 			tone: "default",
 		});
 		expect(chip(1.5)?.tone).toBe("warning");

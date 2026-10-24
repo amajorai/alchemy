@@ -49,6 +49,24 @@ export interface PendingUsageMeter {
 	minutes: number;
 	planId: string | null;
 	state: "running" | "hibernated";
+	/**
+	 * v5 B2: the Static IP add-on was on for these minutes (metered as
+	 * `static_ip` in parallel). Absent on advances journaled before v5.
+	 */
+	staticIp?: boolean;
+	userId: string;
+}
+
+/**
+ * v5 H3: a VM lifetime that ended (hibernate, destroy) whose round-up to
+ * whole billed hours (`billedRunningMinutes`) the usage meter has not
+ * applied yet. `id` is `${serverId}:vm:${createdAt}`.
+ */
+export interface VmRoundUp {
+	createdAt: Date;
+	endedAt: Date;
+	id: string;
+	planId: string;
 	userId: string;
 }
 
@@ -70,7 +88,37 @@ export interface GameServerBilling {
 	 */
 	pendingMeter?: PendingUsageMeter | null;
 	polarCustomerId: string | null;
+	/** v5 B2 (subscription mode): open Polar checkout of the Static IP add-on. */
+	staticIpCheckoutId?: string | null;
+	/**
+	 * v5 B2 (subscription mode): the add-on was asked for at create; the
+	 * panel offers its checkout once the plan is paid.
+	 */
+	staticIpRequested?: boolean;
+	/** v5 B2 (subscription mode): the Static IP add-on's own Polar subscription. */
+	staticIpSubscriptionId?: string | null;
 	subscriptionId: string | null;
+	/** v5 H3: ended VM lifetimes waiting for their whole-hour round-up. */
+	vmRoundUps?: VmRoundUp[];
+}
+
+/** v5 B7: who accepted the game's EULA (absent on pre-v5 servers = legacy). */
+export interface GameServerEula {
+	acceptedAt: Date | null;
+	acceptedBy: string | null;
+}
+
+/**
+ * v5 B3: a wake waiting for Hetzner capacity (retries after 5, 15 and 60
+ * minutes, then a CPX fallback). No running minutes are billed meanwhile.
+ */
+export interface GameServerWakeCapacity {
+	/** Capacity failures of the current wake. */
+	attempts: number;
+	/** When the owner was notified (`server.wake_failed_capacity`). */
+	notifiedAt: Date | null;
+	/** First capacity failure of the current wake. */
+	since: Date;
 }
 
 export interface GameServerHetzner {
@@ -161,6 +209,12 @@ export interface GameServerFields {
 	customDomains: CustomDomainFields[];
 	deletedAt: Date | null;
 	desiredState: DesiredState;
+	/**
+	 * v5 B7: EULA acceptance for games with an `eula`. Absent on servers
+	 * created before v5 (legacy: they keep running with the EULA env until
+	 * a user restarts or redeploys them, which needs acceptance first).
+	 */
+	eula?: GameServerEula;
 	/** v4 F13: extra public ports. */
 	extraPorts: ExtraPort[];
 	gameId: GameId;
@@ -181,9 +235,26 @@ export interface GameServerFields {
 	powerState: PowerState | null;
 	/** v4 F12: public status page settings (off by default). */
 	publicStatus: PublicStatusSettings;
+	/**
+	 * v5 B1: when the owner of a non-sellable plan (Inferno, Titan) was told
+	 * about the free move to its successor; null until then.
+	 */
+	retiredPlanNoticeAt?: Date | null;
+	/**
+	 * v5 B3: Hetzner server type of the current VM when it differs from the
+	 * plan's (a CPX capacity fallback wake); null otherwise. Cleared when the
+	 * VM is removed (hibernate, destroy).
+	 */
+	serverTypeOverride?: string | null;
 	/** v4 F9: SFTP enabled by the owner. */
 	sftpEnabled: boolean;
 	slug: string;
+	/**
+	 * v5 B2: the Static IP + wake-on-connect add-on. Absent on servers
+	 * created before v5 (they all have a Floating IP: read as true); new
+	 * servers store it explicitly (default false). Trials are always false.
+	 */
+	staticIp?: boolean;
 	status: ServerStatus;
 	statusMessage: string | null;
 	/** v4 F5: vanity label (`<label>.<GS_DNS_ZONE>`); absent when unset. */
@@ -195,6 +266,13 @@ export interface GameServerFields {
 	updatedAt: Date;
 	userId: string;
 	variables: Map<string, string>;
+	/**
+	 * v5 H3: when the current VM was created (the start of the job that
+	 * created it); null while no VM exists or before v5.
+	 */
+	vmCreatedAt?: Date | null;
+	/** v5 B3: a wake waiting for capacity; null otherwise. */
+	wakeCapacity?: GameServerWakeCapacity | null;
 	/**
 	 * Hetzner id of the waker VM the Floating IP was routed to by the last
 	 * successful hibernate (F1); null while running or without a waker.
@@ -248,12 +326,27 @@ const gameServerSchema = new Schema<GameServerFields>(
 			mode: { default: "free", enum: BILLING_MODES, type: String },
 			pendingMeter: { default: null, type: Schema.Types.Mixed },
 			polarCustomerId: { default: null, type: String },
+			staticIpCheckoutId: { default: null, type: String },
+			staticIpRequested: { default: false, type: Boolean },
+			staticIpSubscriptionId: { default: null, type: String },
 			subscriptionId: { default: null, type: String },
+			vmRoundUps: { default: () => [], type: [Schema.Types.Mixed] },
 		},
 		configApplyPending: { default: false, type: Boolean },
 		customDomains: { default: () => [], type: [customDomainSchema] },
 		deletedAt: { default: null, type: Date },
 		desiredState: { default: "running", enum: DESIRED_STATES, type: String },
+		// No default: absent marks a pre-v5 (legacy) server.
+		eula: {
+			default: undefined,
+			type: new Schema<GameServerEula>(
+				{
+					acceptedAt: { default: null, type: Date },
+					acceptedBy: { default: null, type: String },
+				},
+				{ _id: false }
+			),
+		},
 		extraPorts: { default: () => [], type: [extraPortSchema] },
 		gameId: { required: true, type: String },
 		hetzner: {
@@ -285,6 +378,8 @@ const gameServerSchema = new Schema<GameServerFields>(
 			publicWake: { default: false, type: Boolean },
 			showPlayerNames: { default: false, type: Boolean },
 		},
+		retiredPlanNoticeAt: { default: null, type: Date },
+		serverTypeOverride: { default: null, type: String },
 		sftpEnabled: { default: false, type: Boolean },
 		slug: { required: true, type: String, unique: true },
 		status: {
@@ -293,6 +388,8 @@ const gameServerSchema = new Schema<GameServerFields>(
 			required: true,
 			type: String,
 		},
+		// No default: absent marks a pre-v5 server (Floating IP, read as true).
+		staticIp: { type: Boolean },
 		statusMessage: { default: null, type: String },
 		// No default: the unique partial index only covers string labels.
 		subdomain: { type: String },
@@ -300,6 +397,8 @@ const gameServerSchema = new Schema<GameServerFields>(
 		trial: { default: null, type: Schema.Types.Mixed },
 		userId: { required: true, type: String },
 		variables: { default: () => new Map(), of: String, type: Map },
+		vmCreatedAt: { default: null, type: Date },
+		wakeCapacity: { default: null, type: Schema.Types.Mixed },
 		wakerServerId: { default: null, type: String },
 	},
 	{ collection: "game_server", timestamps: true }
@@ -314,6 +413,16 @@ gameServerSchema.index({ location: 1, status: 1, wakerServerId: 1 });
 gameServerSchema.index({ status: 1 });
 gameServerSchema.index({ ipv4: 1, location: 1 });
 gameServerSchema.index({ "billing.subscriptionId": 1 }, { sparse: true });
+/** v5 B2: the Static IP add-on subscription of a server. */
+gameServerSchema.index(
+	{ "billing.staticIpSubscriptionId": 1 },
+	{
+		name: "static_ip_subscription",
+		partialFilterExpression: {
+			"billing.staticIpSubscriptionId": { $type: "string" },
+		},
+	}
+);
 /** v4 F5: one server per vanity label. */
 gameServerSchema.index(
 	{ subdomain: 1 },

@@ -54,6 +54,12 @@ export const GameVariableSchema = z.object({
 	key: z.string(),
 	label: z.string(),
 	options: z.array(z.string()).optional(),
+	/**
+	 * v5 B10: while this variable is empty, internet players cannot join
+	 * (CS2 without a GSLT is LAN-only). The wizard, Startup variables tab
+	 * and Connect card warn; the server still starts.
+	 */
+	requiredForPublicPlay: z.boolean().optional(),
 	/** Changing this requires a container recreate (always true for env vars, kept for UI hints). */
 	requiresRestart: z.boolean().default(true),
 	type: z.enum(["string", "number", "boolean", "enum", "secret"]),
@@ -136,6 +142,28 @@ export function isWeakSecret(value: string | undefined): boolean {
 	return (WEAK_SECRETS as readonly string[]).includes(normalized);
 }
 
+export const GameEulaSchema = z.object({
+	/** Env var the container reads, e.g. "EULA". */
+	envKey: z.string(),
+	/** Value that signals acceptance, e.g. "TRUE". */
+	envValue: z.string(),
+	name: z.string(),
+	url: z.string().url(),
+});
+export type GameEula = z.infer<typeof GameEulaSchema>;
+
+/** The Minecraft EULA (both editions). */
+export const MINECRAFT_EULA: GameEula = {
+	envKey: "EULA",
+	envValue: "TRUE",
+	name: "Minecraft End User License Agreement",
+	url: "https://aka.ms/MinecraftEULA",
+};
+
+/** Mojang's required disclaimer for Minecraft-related services (B7). */
+export const MINECRAFT_DISCLAIMER =
+	"NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.";
+
 export const GameDefinitionSchema = z.object({
 	/**
 	 * Capabilities added back after `--cap-drop ALL` (v3 H2); defaults to
@@ -150,8 +178,20 @@ export const GameDefinitionSchema = z.object({
 	docsUrl: z.string().url().optional(),
 	/** Static env always passed to the container. Values may contain `{{MEMORY_MB}}` / `{{PORT_game}}` templates. */
 	env: z.record(z.string(), z.string()),
+	/**
+	 * v5 B7: a license the server operator must accept before the game may
+	 * run. Creating a server needs `acceptEula: true`; the container gets
+	 * `envKey=envValue` only once accepted (see {@link resolveGameEnv}).
+	 */
+	eula: GameEulaSchema.optional(),
 	/** UID:GID the container writes files as (used by the agent to chown uploads). */
 	fileOwner: z.string(),
+	/**
+	 * v5 H10: conservative upper bound of the first boot (create → joinable,
+	 * image pull and game download included), in minutes. Shown instead of
+	 * a generic "under a minute"; update from measured p95s.
+	 */
+	firstBootMinutes: z.number().int().min(1).optional(),
 	id: GameIdSchema,
 	/**
 	 * Docker image the agent pulls. v3 H5: a digest-pinned reference
@@ -205,6 +245,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			"https://developer.valvesoftware.com/wiki/Counter-Strike_2/Dedicated_Servers",
 		env: { CS2_PORT: "27015", TV_PORT: "27020" },
 		fileOwner: "1000:1000",
+		firstBootMinutes: 30,
 		id: "cs2",
 		image:
 			"joedwards32/cs2@sha256:1d79d5323380e974db0194706ede60f8898c6833a5694a5c9a6ac1f1fbdc23a3",
@@ -276,9 +317,10 @@ export const GAMES: Record<GameId, GameDefinition> = {
 			{
 				default: "",
 				description:
-					"Game Server Login Token (app 730). Required for public listing.",
+					"Game Server Login Token (app 730). Without it the server is LAN-only: nobody can join over the internet.",
 				key: "SRCDS_TOKEN",
 				label: "Steam GSLT",
+				requiredForPublicPlay: true,
 				requiresRestart: true,
 				type: "secret",
 				userEditable: true,
@@ -316,8 +358,10 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		dataMountPath: "/data",
 		description: "Cross-play for console, mobile and Windows players.",
 		docsUrl: "https://github.com/itzg/docker-minecraft-bedrock-server",
-		env: { EULA: "TRUE", TZ: "UTC" },
+		env: { TZ: "UTC" },
+		eula: MINECRAFT_EULA,
 		fileOwner: "1000:1000",
+		firstBootMinutes: 5,
 		id: "minecraft-bedrock",
 		image:
 			"itzg/minecraft-bedrock-server@sha256:cffda8758bd546e623cedaae33e79af6be3e0b92ab00522d5cfd139f8029d073",
@@ -390,11 +434,12 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		env: {
 			CREATE_CONSOLE_IN_PIPE: "true",
 			ENABLE_RCON: "true",
-			EULA: "TRUE",
 			MEMORY: "{{MEMORY_MB}}M",
 			TZ: "UTC",
 		},
+		eula: MINECRAFT_EULA,
 		fileOwner: "1000:1000",
+		firstBootMinutes: 6,
 		id: "minecraft-java",
 		image:
 			"itzg/minecraft-server@sha256:3168dfa30c35fa1f99b8edde120f934a03ee780fcf905f450a1dbd9551d719f5",
@@ -561,6 +606,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		docsUrl: "https://developer.valvesoftware.com/wiki/Source_Dedicated_Server",
 		env: { SRCDS_PORT: "27015", SRCDS_TV_PORT: "27020" },
 		fileOwner: "1000:1000",
+		firstBootMinutes: 12,
 		id: "tf2",
 		image:
 			"cm2network/tf2@sha256:39c03ecbee022350a13aec49c7948263c00b5a0d5874b72faf0f4193de863e7b",
@@ -689,13 +735,21 @@ export function hasPublicRcon(game: GameDefinition): boolean {
  * Resolve the container env for a game: static env + variable defaults +
  * user overrides (empty values are left out unless the variable is
  * `forceEmpty`), with `{{MEMORY_MB}}` and `{{PORT_<name>}}` templates expanded.
+ *
+ * v5 B7: for a game with an `eula`, `eula.envKey=eula.envValue` is added
+ * only when `ctx.eulaAccepted` is true (see {@link eulaEnvAllowed}).
+ * Omitting `eulaAccepted` keeps the pre-v5 behaviour (accepted) for
+ * callers that predate the field.
  */
 export function resolveGameEnv(
 	game: GameDefinition,
 	overrides: Record<string, string>,
-	ctx: { memoryMb: number }
+	ctx: { eulaAccepted?: boolean; memoryMb: number }
 ): Record<string, string> {
 	const env: Record<string, string> = { ...game.env };
+	if (game.eula && (ctx.eulaAccepted ?? true)) {
+		env[game.eula.envKey] = game.eula.envValue;
+	}
 	for (const variable of game.variables) {
 		const value = overrides[variable.key] ?? variable.default;
 		if (value !== "" || variable.forceEmpty) {
@@ -710,5 +764,42 @@ export function resolveGameEnv(
 			);
 	return Object.fromEntries(
 		Object.entries(env).map(([k, v]) => [k, expand(v)])
+	);
+}
+
+/** Whether creating or (re)starting a server of this game needs EULA acceptance (B7). */
+export function gameRequiresEula(game: GameDefinition): boolean {
+	return game.eula !== undefined;
+}
+
+/**
+ * Whether the runtime config may carry the EULA env (B7): the game has
+ * none, the operator accepted it, or the server predates v5 and has not
+ * been restarted or redeployed by a user since (`legacy`; those actions
+ * are refused with 409 `eula_required` until accepted).
+ */
+export function eulaEnvAllowed(
+	game: GameDefinition,
+	server: { eulaAcceptedAt: Date | string | null | undefined; legacy: boolean }
+): boolean {
+	return (
+		game.eula === undefined ||
+		(server.eulaAcceptedAt !== null && server.eulaAcceptedAt !== undefined) ||
+		server.legacy
+	);
+}
+
+/**
+ * Variables marked `requiredForPublicPlay` that resolve empty with these
+ * overrides (B10): the UI warns that internet players cannot join.
+ */
+export function missingPublicPlayVariables(
+	game: GameDefinition,
+	overrides: Record<string, string>
+): GameVariable[] {
+	return game.variables.filter(
+		(variable) =>
+			variable.requiredForPublicPlay === true &&
+			(overrides[variable.key] ?? variable.default).trim() === ""
 	);
 }

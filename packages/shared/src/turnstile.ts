@@ -22,6 +22,8 @@ export const TURNSTILE_VERIFY_TIMEOUT_MS = 5000;
 /** Expected `action` values (set on the widget, checked in the response). */
 export const TURNSTILE_ACTIONS = {
 	createServer: "create_server",
+	/** v5: `POST /api/waitlist`. */
+	joinWaitlist: "join_waitlist",
 	publicWake: "public_wake",
 } as const;
 

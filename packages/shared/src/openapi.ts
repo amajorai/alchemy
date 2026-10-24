@@ -1,7 +1,13 @@
 import { z } from "zod";
 
 import {
+	AccountDeletionStatusDtoSchema,
+	RequestAccountDeletionInputSchema,
+} from "./account-deletion";
+import {
+	AcceptEulaInputSchema,
 	AccountDtoSchema,
+	AccountExportDtoSchema,
 	ActivityEntryDtoSchema,
 	ChangePlanInputSchema,
 	ChangePlanResponseSchema,
@@ -32,6 +38,13 @@ import {
 	WsTicketResponseSchema,
 } from "./api-keys";
 import {
+	CapacityGaugeDtoSchema,
+	JoinWaitlistInputSchema,
+	JoinWaitlistResponseSchema,
+	PlanAvailabilityResponseSchema,
+	WaitlistResponseSchema,
+} from "./availability";
+import {
 	BackupRecordDtoSchema,
 	BackupsResponseSchema,
 	CreateBackupInputSchema,
@@ -47,6 +60,7 @@ import {
 	FleetResponseSchema,
 	FleetRolloutDtoSchema,
 } from "./fleet";
+import { AcceptTermsInputSchema, LegalIndexDtoSchema } from "./legal";
 import { MetricsQuerySchema, MetricsResponseSchema } from "./metrics";
 import {
 	InstallModpackInputSchema,
@@ -171,7 +185,7 @@ export interface ApiRoute {
 	/** JSON response body (2xx). */
 	readonly response?: z.ZodType;
 	readonly responseKind?: RouteResponseKind;
-	readonly since: "v1" | "v2" | "v3" | "v4";
+	readonly since: "v1" | "v2" | "v3" | "v4" | "v5";
 	readonly summary: string;
 	readonly tag: string;
 }
@@ -1290,6 +1304,121 @@ export const API_ROUTES: readonly ApiRoute[] = [
 		since: "v3",
 		summary: "Readiness (503 when not ready)",
 		tag: "Health",
+	}),
+];
+
+/**
+ * v5 routes (B3, B5, B6, B7, H7). Kept out of {@link API_ROUTES} until the
+ * server mounts them: the server's contract test requires every
+ * `API_ROUTES` entry to be mounted. The server lane appends
+ * `...V5_ROUTES` to `API_ROUTES` in the PR that mounts them (and
+ * regenerates the docs reference with `scripts/generate-api-reference.ts`).
+ */
+export const V5_ROUTES: readonly ApiRoute[] = [
+	route({
+		auth: "public",
+		method: "GET",
+		path: "/api/plans/availability",
+		response: PlanAvailabilityResponseSchema,
+		since: "v5",
+		summary: "Live stock per plan and location",
+		tag: "Catalog",
+	}),
+	route({
+		auth: "public",
+		body: JoinWaitlistInputSchema,
+		method: "POST",
+		path: "/api/waitlist",
+		response: JoinWaitlistResponseSchema,
+		since: "v5",
+		summary: "Join the waitlist for a sold-out plan or coming-soon region",
+		tag: "Catalog",
+	}),
+	route({
+		auth: "public",
+		method: "GET",
+		path: "/api/legal",
+		response: LegalIndexDtoSchema,
+		since: "v5",
+		summary: "Legal documents and their current version",
+		tag: "Catalog",
+	}),
+	route({
+		auth: "session",
+		body: AcceptTermsInputSchema,
+		method: "POST",
+		path: "/api/account/consent",
+		response: AccountDtoSchema,
+		since: "v5",
+		summary: "Accept the current Terms, Privacy and Acceptable Use policies",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "GET",
+		path: "/api/account/export",
+		response: AccountExportDtoSchema,
+		since: "v5",
+		summary: "Export all account data as JSON",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "GET",
+		path: "/api/account/deletion",
+		response: AccountDeletionStatusDtoSchema,
+		since: "v5",
+		summary: "Account deletion status",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		body: RequestAccountDeletionInputSchema,
+		method: "POST",
+		path: "/api/account/deletion",
+		response: AccountDeletionStatusDtoSchema,
+		since: "v5",
+		summary:
+			"Delete the account (servers torn down now, data purged after the grace period)",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "DELETE",
+		path: "/api/account/deletion",
+		response: AccountDeletionStatusDtoSchema,
+		since: "v5",
+		summary: "Cancel a pending account deletion",
+		tag: "Account",
+	}),
+	route({
+		access: "power",
+		auth: "user",
+		body: AcceptEulaInputSchema,
+		method: "POST",
+		path: `${S}/eula`,
+		response: GameServerDtoSchema,
+		since: "v5",
+		summary: "Accept the game's EULA",
+		tag: "Servers",
+	}),
+	route({
+		auth: "operator",
+		method: "GET",
+		path: "/api/admin/waitlist",
+		response: WaitlistResponseSchema,
+		since: "v5",
+		summary: "Waitlist entries and counts",
+		tag: "Operator",
+	}),
+	route({
+		auth: "operator",
+		method: "GET",
+		path: "/api/admin/capacity",
+		response: CapacityGaugeDtoSchema,
+		since: "v5",
+		summary: "Hetzner account capacity gauge",
+		tag: "Operator",
 	}),
 ];
 

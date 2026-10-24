@@ -1,15 +1,26 @@
 import { z } from "zod";
 
-import { ActorTypeSchema } from "./api-keys";
+import { AccountDeletionStatusDtoSchema } from "./account-deletion";
+import { ActorTypeSchema, ApiKeyDtoSchema } from "./api-keys";
 import { BackupRecordDtoSchema } from "./backups-offsite";
 import { SubdomainSchema } from "./domains";
 import { GameIdSchema } from "./games";
+import { ConsentStatusDtoSchema } from "./legal";
 import {
 	NotificationEventSchema,
 	NotificationKindSchema,
 } from "./notifications";
-import { ServerAccessSchema } from "./permissions";
-import { LocationIdSchema, PlanIdSchema, TrialStatusDtoSchema } from "./plans";
+import {
+	GrantablePermissionSchema,
+	MemberRoleSchema,
+	ServerAccessSchema,
+} from "./permissions";
+import {
+	LocationIdSchema,
+	legacyPlanId,
+	PlanIdSchema,
+	TrialStatusDtoSchema,
+} from "./plans";
 import { PlayersSnapshotSchema } from "./players";
 import {
 	EXTRA_PORTS_ENV_PATTERN,
@@ -167,6 +178,36 @@ import { TurnstileTokenSchema } from "./turnstile";
  * (400, details: ExtraPortsError), `sftp_unavailable` (409),
  * `game_must_be_stopped` (409).
  *
+ * ---- v5 ------------------------------------------------------------------
+ * (Registry entries: `V5_ROUTES` in `@alchemy/shared/openapi`.)
+ *   GET    /api/plans/availability               -> PlanAvailabilityResponse                (public)   (B3, `@alchemy/shared/availability`)
+ *   POST   /api/waitlist  JoinWaitlistInput      -> JoinWaitlistResponse                    (public)   (B3/M5)
+ *   GET    /api/admin/waitlist                   -> WaitlistResponse                        (operator)
+ *   GET    /api/admin/capacity                   -> CapacityGaugeDto                        (operator) (B5)
+ *   GET    /api/legal                            -> LegalIndexDto                           (public)   (B6, `@alchemy/shared/legal`)
+ *   POST   /api/account/consent AcceptTermsInput -> AccountDto                              (session)  (B6)
+ *   GET    /api/account/export                   -> AccountExportDto                        (session)  (H7; also while deletion is pending)
+ *   GET    /api/account/deletion                 -> AccountDeletionStatusDto                (session)  (H7, `@alchemy/shared/account-deletion`)
+ *   POST   /api/account/deletion RequestAccountDeletionInput -> AccountDeletionStatusDto  (session)
+ *   DELETE /api/account/deletion                 -> AccountDeletionStatusDto                (session)  (cancel during the grace period)
+ *   POST   /api/servers/:id/eula  AcceptEulaInput -> GameServerDto                          [power]    (B7)
+ *   POST   /api/servers  { acceptEula, staticIp } (B7: `acceptEula: true` required for games with an `eula`; B2: add-on, default false)
+ *   PATCH  /api/servers/:id  { staticIp }        -> GameServerDto  [settings + billing]  (B2; queues a network redeploy that
+ *          creates or deletes the Floating IP, so the address changes once; turning it off also turns autoWake off)
+ * Clients send `X-Alchemy-Client-Capabilities: plans-v5` (REST) and
+ * `?caps=plans-v5` (WS); see {@link dtoForClient}.
+ * v5 error codes: `plan_not_sellable` (400, checkout/create with a
+ * non-sellable plan), `not_sellable` (as `plan_change_invalid` details
+ * code), `capacity_unavailable` (409, details: CapacityUnavailableDetails),
+ * `eula_required` (400 on create; 409 on start/restart/redeploy/reinstall/
+ * version change of a server whose EULA is not accepted; details:
+ * { eula: GameEula }), `static_ip_required` (409, enabling autoWake
+ * without the add-on), `static_ip_unavailable` (409, trial servers),
+ * `consent_required` (400 at sign-up, 403 on create/checkout/plan/
+ * staticIp; details: { version }), `consent_outdated` (409, accepting a
+ * version that is not current), `deletion_pending` (403), `servers_busy`
+ * (409), `confirmation_mismatch` (400), `waitlist_invalid` (400).
+ *
  * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
  * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
  * `plan_change_invalid` (400, details: { code: PlanChangeErrorCode }),
@@ -207,6 +248,22 @@ export const AutoWakeSchema = z.object({
 });
 export type AutoWake = z.infer<typeof AutoWakeSchema>;
 
+/** `GameServerDto.eula` (v5 B7). */
+export const ServerEulaDtoSchema = z.object({
+	acceptedAt: z.string().nullable(),
+	/** User id of whoever accepted; null before acceptance. */
+	acceptedBy: z.string().nullable(),
+	required: z.boolean(),
+	/** EULA link (`GameEula.url`). */
+	url: z.string(),
+});
+export type ServerEulaDto = z.infer<typeof ServerEulaDtoSchema>;
+
+/** Whether a server DTO has a stable address (absent `staticIp` = pre-v5 = yes). */
+export function hasStaticIp(dto: { staticIp?: boolean }): boolean {
+	return dto.staticIp !== false;
+}
+
 export const GameServerDtoSchema = z.object({
 	/**
 	 * What the calling user may do (F5). Always set by v2 APIs; absent from
@@ -232,6 +289,12 @@ export const GameServerDtoSchema = z.object({
 	/** Public address players connect to, e.g. "mc-abc123.play.example.com:25565" or "1.2.3.4:25565". */
 	connectAddress: z.string().nullable(),
 	createdAt: z.string(),
+	/**
+	 * v5 B7: EULA state for games with an `eula`; absent for other games and
+	 * from older APIs. `required`: the operator must accept before the next
+	 * user-initiated start, restart, redeploy or reinstall.
+	 */
+	eula: ServerEulaDtoSchema.nullable().optional(),
 	/** Extra port allocations (F13). */
 	extraPorts: z.array(ExtraPortSchema).optional(),
 	gameId: GameIdSchema,
@@ -257,6 +320,12 @@ export const GameServerDtoSchema = z.object({
 	sftpEnabled: z.boolean().optional(),
 	/** DNS-safe short id, also the Alchemy stage suffix (`gs-<slug>`). */
 	slug: z.string(),
+	/**
+	 * v5 B2: the Static IP + wake-on-connect add-on. False: no Floating IP,
+	 * the connect address may change on every wake and autoWake is off.
+	 * Absent from older APIs (= true: every pre-v5 server has a Floating IP).
+	 */
+	staticIp: z.boolean().optional(),
 	status: ServerStatusSchema,
 	statusMessage: z.string().nullable(),
 	/** Vanity label (F5); null when unset. */
@@ -281,10 +350,21 @@ export const GameServerDtoSchema = z.object({
 export type GameServerDto = z.infer<typeof GameServerDtoSchema>;
 
 export const CreateServerInputSchema = z.object({
+	/**
+	 * v5 B7: the caller accepts the game's EULA (`GameDefinition.eula`);
+	 * required for such games (400 `eula_required` otherwise), ignored for
+	 * others. Stored as `eulaAcceptedAt` / `eulaAcceptedBy`.
+	 */
+	acceptEula: z.literal(true).optional(),
 	gameId: GameIdSchema,
 	location: LocationIdSchema,
 	name: z.string().trim().min(2).max(48),
 	planId: PlanIdSchema,
+	/**
+	 * v5 B2: add the Static IP + wake-on-connect add-on (billed with the
+	 * plan). Absent = false. Refused for trial servers.
+	 */
+	staticIp: z.boolean().optional(),
 	/**
 	 * v4 F10: create a free-trial server (`planId` must be `TRIAL.planId`,
 	 * the game in `TRIAL.games`); 403 `trial_unavailable` otherwise.
@@ -318,11 +398,22 @@ export const UpdateServerInputSchema = z.object({
 	publicStatus: PublicStatusSettingsSchema.optional(),
 	/** v4 F9. */
 	sftpEnabled: z.boolean().optional(),
+	/**
+	 * v5 B2: toggle the Static IP add-on (also needs `billing`). Off also
+	 * turns autoWake off; a network redeploy creates/deletes the Floating IP.
+	 */
+	staticIp: z.boolean().optional(),
 	/** v4 F5: claim a vanity label, or null to release it. */
 	subdomain: SubdomainSchema.nullable().optional(),
 	variables: z.record(z.string(), z.string()).optional(),
 });
 export type UpdateServerInput = z.infer<typeof UpdateServerInputSchema>;
+
+/** POST /api/servers/:id/eula (v5 B7) [power]: accept the game's EULA. */
+export const AcceptEulaInputSchema = z.object({
+	accept: z.literal(true),
+});
+export type AcceptEulaInput = z.infer<typeof AcceptEulaInputSchema>;
 
 /** POST /api/servers/:id/plan (F6). */
 export const ChangePlanInputSchema = z.object({
@@ -708,23 +799,40 @@ export const CatalogFeaturesSchema = z.object({
 	curseforge: z.boolean(),
 	/** `<label>.<zone>` suffix shown in the subdomain field; null without a zone. */
 	dnsZone: z.string().nullable(),
+	// ---- v5 (optional: absent from older APIs) -----------------------------
+	/** `LEGAL_VERSION` users must have accepted (B6, `@alchemy/shared/legal`). */
+	legalVersion: z.string().optional(),
 	/** BACKUP_S3_* complete. */
 	offsiteBackups: z.boolean(),
 	/** Public status pages (needs a DNS zone for labels). */
 	publicStatus: z.boolean(),
 	/** SFTP available on paid plans. */
 	sftp: z.boolean(),
+	/** The Static IP add-on can be bought (B2); false when wakers are off. */
+	staticIpAddon: z.boolean().optional(),
+	/** Public platform status page (M16), e.g. https://status.example.com. */
+	statusPageUrl: z.string().url().nullable().optional(),
+	/** H8: SUPPORT_DISCORD_URL. */
+	supportDiscordUrl: z.string().url().nullable().optional(),
+	/** H8: SUPPORT_EMAIL. */
+	supportEmail: z.string().nullable().optional(),
 	/** Free trials are offered (`TRIAL_ENABLED` not "0"). */
 	trial: z.boolean(),
 	/** NEXT_PUBLIC_TURNSTILE_SITE_KEY-equivalent served by the API (null = no widget). */
 	turnstileSiteKey: z.string().nullable(),
 	/** GS_DNS_ZONE configured: vanity subdomains + custom domains. */
 	vanityDomains: z.boolean(),
+	/** Sold-out plans and coming-soon regions offer the waitlist (B3/M5). */
+	waitlist: z.boolean().optional(),
 });
 export type CatalogFeatures = z.infer<typeof CatalogFeaturesSchema>;
 
 /** `GET /api/account`. */
 export const AccountDtoSchema = z.object({
+	/** v5 B6: legal consent; absent from older APIs. */
+	consent: ConsentStatusDtoSchema.optional(),
+	/** v5 H7: pending account deletion; absent from older APIs (= none). */
+	deletion: AccountDeletionStatusDtoSchema.optional(),
 	/** Listed in ADMIN_EMAILS (shows /admin). */
 	isAdmin: z.boolean(),
 	trial: TrialStatusDtoSchema,
@@ -736,6 +844,129 @@ export const AccountDtoSchema = z.object({
 	}),
 });
 export type AccountDto = z.infer<typeof AccountDtoSchema>;
+
+/** Version of the {@link AccountExportDto} layout. */
+export const ACCOUNT_EXPORT_FORMAT_VERSION = 1;
+
+/**
+ * `GET /api/account/export` (v5 H7, session): everything the platform
+ * stores about the caller, as one JSON document (sent with
+ * `Content-Disposition: attachment; filename="alchemy-account-<id>.json"`).
+ * Secrets never appear: variables are masked as in `GameServerDto`, API
+ * keys and notification targets only as their previews.
+ */
+export const AccountExportDtoSchema = z.object({
+	account: z.object({
+		createdAt: z.string(),
+		email: z.string(),
+		emailVerified: z.boolean(),
+		id: z.string(),
+		name: z.string(),
+		termsAcceptedAt: z.string().nullable(),
+		termsVersion: z.string().nullable(),
+	}),
+	/** Activity entries of owned servers and the caller's own actions elsewhere. */
+	activity: z.array(ActivityEntryDtoSchema.extend({ serverId: z.string() })),
+	apiKeys: z.array(ApiKeyDtoSchema),
+	billing: z.object({
+		/** Polar customer id, when one exists. */
+		customerId: z.string().nullable(),
+		subscriptions: z.array(
+			z.object({
+				currentPeriodEnd: z.string().nullable(),
+				id: z.string(),
+				serverId: z.string().nullable(),
+				status: z.string(),
+			})
+		),
+	}),
+	exportedAt: z.string(),
+	formatVersion: z.literal(ACCOUNT_EXPORT_FORMAT_VERSION),
+	/** Servers shared with the caller (owner servers are in `servers`). */
+	memberships: z.array(
+		z.object({
+			permissions: z.array(GrantablePermissionSchema),
+			role: MemberRoleSchema,
+			serverId: z.string(),
+			serverName: z.string(),
+		})
+	),
+	notificationChannels: z.array(NotificationChannelDtoSchema),
+	/** Owned servers (including deleted ones still on record). */
+	servers: z.array(GameServerDtoSchema),
+	trial: TrialStatusDtoSchema,
+});
+export type AccountExportDto = z.infer<typeof AccountExportDtoSchema>;
+
+// ---------------------------------------------------------------------------
+// Client capabilities (v5): gate values older clients would reject
+// ---------------------------------------------------------------------------
+
+/**
+ * Request header (REST) listing what the client understands, comma
+ * separated. Browsers cannot set WS headers, so the WS URL carries the
+ * same list as `?caps=`.
+ */
+export const CLIENT_CAPABILITIES_HEADER = "X-Alchemy-Client-Capabilities";
+export const CLIENT_CAPABILITIES_QUERY = "caps";
+
+export const CLIENT_CAPABILITIES = [
+	/** Parses every v5 plan id (`colossus`). */
+	"plans-v5",
+] as const;
+export const ClientCapabilitySchema = z.enum(CLIENT_CAPABILITIES);
+export type ClientCapability = z.infer<typeof ClientCapabilitySchema>;
+
+/** Every capability this build of the contract understands (what clients send). */
+export const CURRENT_CLIENT_CAPABILITIES: readonly ClientCapability[] =
+	CLIENT_CAPABILITIES;
+
+/** `"plans-v5"` header / query value for {@link CURRENT_CLIENT_CAPABILITIES}. */
+export function formatClientCapabilities(
+	capabilities: readonly ClientCapability[] = CURRENT_CLIENT_CAPABILITIES
+): string {
+	return capabilities.join(",");
+}
+
+/** Parse a header / query value; unknown entries are ignored. */
+export function parseClientCapabilities(
+	raw: string | null | undefined
+): Set<ClientCapability> {
+	const result = new Set<ClientCapability>();
+	for (const part of (raw ?? "").split(",")) {
+		const parsed = ClientCapabilitySchema.safeParse(part.trim());
+		if (parsed.success) {
+			result.add(parsed.data);
+		}
+	}
+	return result;
+}
+
+/**
+ * A server DTO as a client with `capabilities` can parse. Without
+ * `plans-v5` (native and extension builds before v5, which parse WS
+ * frames with the old `PlanIdSchema`), `planId` and `pendingPlanId` are
+ * mapped through `legacyPlanId` (`colossus` → `titan`). The server MUST
+ * apply this to every WS frame carrying a `GameServerDto` and SHOULD
+ * apply it to REST responses.
+ */
+export function dtoForClient(
+	dto: GameServerDto,
+	capabilities: ReadonlySet<ClientCapability>
+): GameServerDto {
+	if (capabilities.has("plans-v5")) {
+		return dto;
+	}
+	const planId = legacyPlanId(dto.planId);
+	const pendingPlanId =
+		dto.pendingPlanId === null || dto.pendingPlanId === undefined
+			? dto.pendingPlanId
+			: legacyPlanId(dto.pendingPlanId);
+	if (planId === dto.planId && pendingPlanId === dto.pendingPlanId) {
+		return dto;
+	}
+	return { ...dto, pendingPlanId, planId };
+}
 
 export const FileListResponseSchema = z.object({
 	entries: z.array(FileEntrySchema),
@@ -772,6 +1003,19 @@ export const GameServerStackEnvSchema = z.object({
 		.regex(EXTRA_PORTS_ENV_PATTERN)
 		.or(z.literal(""))
 		.optional(),
+	/**
+	 * v5 B4: numeric id of the game's shared Firewall from the CustomerBase
+	 * stack (label `alchemy-game-cloud/game=<id>`). Set: the Server uses
+	 * `firewalls: [{ id }]` and the stack declares no Firewall of its own
+	 * (a per-server one left by an older deploy is deleted after the switch).
+	 * Absent: the pre-v5 per-server Firewall. With GS_EXTRA_PORTS or
+	 * GS_SFTP_ENABLED=1 the stack adds a small per-server Firewall holding
+	 * only those ports (counted by the capacity gauge).
+	 */
+	GS_FIREWALL_ID: z
+		.string()
+		.regex(/^[1-9]\d{0,11}$/)
+		.optional(),
 	GS_GAME_ID: GameIdSchema,
 	/**
 	 * v4 F5: vanity label; with GS_DNS_ZONE the stack adds `<label>.<zone>`
@@ -779,16 +1023,40 @@ export const GameServerStackEnvSchema = z.object({
 	 * for Minecraft Java, also for the slug name). Absent = slug only.
 	 */
 	GS_HOSTNAME_LABEL: SubdomainSchema.optional(),
+	/**
+	 * v5 H2: Hetzner image (name or numeric snapshot id) for the VM; absent
+	 * = "ubuntu-24.04". The golden snapshot from the CustomerBase stack.
+	 */
+	GS_IMAGE: z
+		.string()
+		.regex(/^[a-z0-9][a-z0-9._-]{0,62}$/)
+		.optional(),
 	GS_LOCATION: LocationIdSchema,
 	GS_PLAN_ID: PlanIdSchema,
 	/** "true" to run the VM, "false" to hibernate (only Volume/IP/Firewall are kept). */
 	GS_RUNNING: z.enum(["true", "false"]),
 	GS_SERVER_ID: z.string().min(1),
+	/**
+	 * v5 B3: Hetzner server type override for this deploy, used only for a
+	 * capacity fallback wake (a CPX type with the plan's RAM in the same
+	 * location). Absent = the plan's `hetznerServerType`.
+	 */
+	GS_SERVER_TYPE: z
+		.string()
+		.regex(/^[a-z]{2,4}\d{1,3}$/)
+		.optional(),
 	/** v4 F9: "1" opens SFTP_PORT (2022/tcp) on the Firewall. */
 	GS_SFTP_ENABLED: z.enum(["0", "1"]).optional(),
 	GS_SLUG: z.string().regex(/^[a-z0-9-]{3,40}$/),
 	/** Optional comma separated SSH public keys for operator break-glass access. */
 	GS_SSH_KEYS: z.string().optional(),
+	/**
+	 * v5 B2: "false" = no Floating IP (Static IP add-on off; always for
+	 * trial servers): the VM's own IPv4 is used, DNS records follow it and
+	 * GS_WAKER_SERVER_ID is ignored. "true" / absent = Floating IP (pre-v5).
+	 * Per server; wins over the platform-wide passthrough value.
+	 */
+	GS_STABLE_IP: z.enum(["true", "false"]).optional(),
 	/** v3 H2 phase 2: "1" enables Docker userns-remap on the VM. Off by default. */
 	GS_USERNS_REMAP: z.enum(["0", "1"]).optional(),
 	/**

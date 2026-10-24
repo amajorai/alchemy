@@ -62,6 +62,33 @@ export function createResendTransport(
 	};
 }
 
+/**
+ * v5 e2e seam (E2E_MAIL_SINK_URL, refused in production): every email is
+ * POSTed as JSON (`{ to, subject, text, html }`) to a local sink the e2e
+ * suite reads verification and invite links from.
+ */
+export function createMailSinkTransport(
+	url: string,
+	fetchImpl: typeof fetch = fetch
+): EmailTransport {
+	return {
+		async send(message) {
+			try {
+				const response = await fetchImpl(url, {
+					body: JSON.stringify(message),
+					headers: { "Content-Type": "application/json" },
+					method: "POST",
+					signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+				});
+				return response.ok;
+			} catch (error) {
+				log.warn("mail sink unreachable", { error: errorMessage(error) });
+				return false;
+			}
+		},
+	};
+}
+
 const HTML_ESCAPES: Record<string, string> = {
 	"'": "&#39;",
 	'"': "&quot;",

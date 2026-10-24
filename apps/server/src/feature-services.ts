@@ -1,3 +1,6 @@
+import { createHetznerReader } from "./lib/hetzner-api";
+import { HetznerAvailability } from "./lib/hetzner-availability";
+import { CapacityGauge } from "./services/capacity-gauge";
 import { type DomainResolver, DomainService } from "./services/domains";
 import { FleetService } from "./services/fleet";
 import { MetricsService } from "./services/metrics";
@@ -14,6 +17,8 @@ import type { AppDeps } from "./types";
 
 export type FeatureServices = Pick<
 	AppDeps,
+	| "availability"
+	| "capacity"
 	| "domains"
 	| "fleet"
 	| "metrics"
@@ -29,6 +34,11 @@ export type FeatureServices = Pick<
 export interface FeatureServiceOptions {
 	/** Upstream fetch (version lists, modpack / plugin search, Turnstile). */
 	fetch?: typeof fetch;
+	/**
+	 * v5: Hetzner API requests (availability, capacity gauge). Only used
+	 * with the alchemy driver and HCLOUD_TOKEN.
+	 */
+	hetznerFetch?: typeof fetch;
 	/** DNS lookups of the custom domain verifier. */
 	resolver?: DomainResolver;
 	/** Bucket requests (offsite backups). */
@@ -60,6 +70,14 @@ export function createFeatureServices(
 		hub,
 	});
 	const sftp = new SftpService({ dnsZone: config.dnsZone, hub });
+	// v5 B3/B5: live stock and account usage from the customer project.
+	const hetzner =
+		config.provisionerDriver === "alchemy" && config.hcloudToken
+			? createHetznerReader({
+					fetch: options.hetznerFetch,
+					token: config.hcloudToken,
+				})
+			: null;
 	const metrics = new MetricsService();
 	observers.onBackup = (serverId, backup) =>
 		offsite.onBackupEvent(serverId, backup);
@@ -110,6 +128,12 @@ export function createFeatureServices(
 		});
 	});
 	return {
+		availability: new HetznerAvailability({ reader: hetzner }),
+		capacity: new CapacityGauge({
+			config,
+			email: base.email,
+			reader: hetzner,
+		}),
 		domains: new DomainService({
 			dnsZone: config.dnsZone,
 			resolver: options.resolver,

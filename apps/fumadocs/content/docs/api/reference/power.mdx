@@ -125,6 +125,22 @@ Hibernate (scale to zero).
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -165,14 +181,14 @@ Hibernate (scale to zero).
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -203,6 +219,7 @@ Hibernate (scale to zero).
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [
@@ -350,6 +367,22 @@ Wake from hibernation.
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -390,14 +423,14 @@ Wake from hibernation.
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -428,6 +461,7 @@ Wake from hibernation.
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [
@@ -614,6 +648,22 @@ Redeploy the VM.
     },
     "connectAddress": { "type": ["string", "null"] },
     "createdAt": { "type": "string" },
+    "eula": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "acceptedAt": { "type": ["string", "null"] },
+            "acceptedBy": { "type": ["string", "null"] },
+            "required": { "type": "boolean" },
+            "url": { "type": "string" }
+          },
+          "required": ["acceptedAt", "acceptedBy", "required", "url"],
+          "additionalProperties": false
+        },
+        { "type": "null" }
+      ]
+    },
     "extraPorts": {
       "type": "array",
       "items": {
@@ -654,14 +704,14 @@ Redeploy the VM.
       "anyOf": [
         {
           "type": "string",
-          "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+          "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
         },
         { "type": "null" }
       ]
     },
     "planId": {
       "type": "string",
-      "enum": ["spark", "ember", "blaze", "inferno", "titan"]
+      "enum": ["spark", "ember", "blaze", "inferno", "titan", "colossus"]
     },
     "platformHostname": { "type": ["string", "null"] },
     "powerState": {
@@ -692,6 +742,7 @@ Redeploy the VM.
     },
     "sftpEnabled": { "type": "boolean" },
     "slug": { "type": "string" },
+    "staticIp": { "type": "boolean" },
     "status": {
       "type": "string",
       "enum": [

@@ -6,7 +6,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
 	AgentEvent,
 	GameRuntimeConfig,
@@ -16,6 +16,14 @@ import { GameRuntimeConfigSchema } from "@alchemy/shared/protocol";
 import { z } from "zod";
 import { ConsoleBuffer } from "./console";
 import { AgentError } from "./errors";
+import {
+	EULA_NOT_ACCEPTED_REASON,
+	eulaAcceptedInEnv,
+	eulaConsoleHint,
+	exitedForEula,
+	isEulaRefusalLine,
+	runtimeEula,
+} from "./eula";
 import { createLogger } from "./log";
 import { sanitizeCommand } from "./runtime/env";
 import type { GameHandle, RuntimeDriver, RuntimeUsage } from "./runtime/types";
@@ -41,6 +49,11 @@ export interface GameManagerOptions {
 	emit: (event: AgentEvent) => void;
 	/** Called whenever the runtime config is replaced (persisted, welcome, config.apply). */
 	onConfig?: (config: GameRuntimeConfig | null) => void;
+	/**
+	 * v5 e2e seam (`AGENT_E2E_PID_FILE`): write the game's host pid here
+	 * while it runs, so a test can kill it to simulate a crash.
+	 */
+	pidFile?: string | null;
 	stateDir: string;
 	/** Overrides for tests. */
 	timings?: Partial<{
@@ -77,6 +90,12 @@ export class GameManager {
 	private installAbort: AbortController | null = null;
 	private startedPattern: RegExp | null = null;
 	private shuttingDown = false;
+	/** The current run printed the game's EULA refusal (v5 B7). */
+	private sawEulaRefusal = false;
+	/** The current run reached `running`. */
+	private reachedRunning = false;
+	/** The last run exited because the EULA is unset; no autostart until it is accepted. */
+	private eulaBlocked = false;
 
 	constructor(options: GameManagerOptions) {
 		this.options = options;
@@ -104,6 +123,11 @@ export class GameManager {
 
 	get isRunning(): boolean {
 		return this.handle !== null;
+	}
+
+	/** Whether the game is stopped because its EULA is not accepted (v5 B7). */
+	get eulaNotAccepted(): boolean {
+		return this.eulaBlocked;
 	}
 
 	get uptimeSeconds(): number {
@@ -166,6 +190,13 @@ export class GameManager {
 
 	private setConfig(config: GameRuntimeConfig | null): void {
 		this._config = config;
+		if (this.eulaBlocked && config) {
+			const eula = runtimeEula(config);
+			// Accepted since (or no longer an EULA game): autostart may resume.
+			if (!eula || eulaAcceptedInEnv(config, eula)) {
+				this.eulaBlocked = false;
+			}
+		}
 		try {
 			this.options.onConfig?.(config);
 		} catch (error) {
@@ -202,6 +233,7 @@ export class GameManager {
 			if (handle) {
 				this.adopt(handle);
 				this.startedAt = Date.now();
+				this.reachedRunning = true;
 				this.setState("running", "re-attached after agent restart");
 				return;
 			}
@@ -218,7 +250,7 @@ export class GameManager {
 			await this.persist();
 		});
 		if (
-			!(this.handle || this.gaveUp || this.restartTimer) &&
+			!(this.handle || this.gaveUp || this.restartTimer || this.eulaBlocked) &&
 			this._state !== "installing" &&
 			this.shouldAutoStart()
 		) {
@@ -232,10 +264,40 @@ export class GameManager {
 			(code) => this.onExit(handle, code),
 			() => this.onExit(handle, null)
 		);
+		this.writePidFile(handle).catch((error: unknown) =>
+			log.warn("could not write the e2e pid file", error)
+		);
+	}
+
+	private async writePidFile(handle: GameHandle): Promise<void> {
+		const file = this.options.pidFile;
+		if (!file) {
+			return;
+		}
+		const pid = handle.pid ?? (await this.driver.hostPid?.());
+		if (this.handle !== handle || !pid) {
+			return;
+		}
+		await mkdir(dirname(file), { recursive: true });
+		const temp = `${file}.tmp`;
+		await writeFile(temp, String(pid));
+		await rename(temp, file);
+	}
+
+	private removePidFile(): void {
+		const file = this.options.pidFile;
+		if (file) {
+			rm(file, { force: true }).catch((error: unknown) =>
+				log.warn("could not remove the e2e pid file", error)
+			);
+		}
 	}
 
 	private onLine(line: string): void {
 		this.console.push(line);
+		if (!this.sawEulaRefusal && isEulaRefusalLine(line)) {
+			this.sawEulaRefusal = true;
+		}
 		if (
 			this._state === "starting" &&
 			this.startedPattern &&
@@ -251,6 +313,7 @@ export class GameManager {
 			this.startedTimer = null;
 		}
 		if (this._state === "starting") {
+			this.reachedRunning = true;
 			this.setState("running", reason);
 		}
 	}
@@ -266,10 +329,22 @@ export class GameManager {
 			this.startedTimer = null;
 		}
 		this.console.flush();
+		this.removePidFile();
 		if (this.expectingExit || this.shuttingDown) {
 			this.expectingExit = false;
 			this.systemLine("Server stopped.");
 			this.setState("stopped");
+			return;
+		}
+		const run = {
+			reachedRunning: this.reachedRunning,
+			sawRefusal: this.sawEulaRefusal,
+		};
+		if (this._config && exitedForEula(this._config, run)) {
+			// Restarting cannot help: report a clear status, not a crash loop.
+			this.eulaBlocked = true;
+			this.systemLine(eulaConsoleHint(this._config));
+			this.setState("stopped", EULA_NOT_ACCEPTED_REASON);
 			return;
 		}
 		const reason = `Game exited unexpectedly (exit code ${code ?? "unknown"})`;
@@ -343,6 +418,8 @@ export class GameManager {
 		}
 		this.setState("starting");
 		this.systemLine("Starting server...");
+		this.sawEulaRefusal = false;
+		this.reachedRunning = false;
 		let handle: GameHandle;
 		try {
 			handle = await this.driver.launch(config, (line) => this.onLine(line));
@@ -406,6 +483,7 @@ export class GameManager {
 		this.gaveUp = false;
 		if (running) {
 			this.crashes = [];
+			this.eulaBlocked = false;
 		}
 	}
 

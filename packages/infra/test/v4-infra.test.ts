@@ -119,7 +119,7 @@ describe("firewall: extra ports and SFTP (v4 F13/F9)", () => {
 	test("without the knobs the rules are exactly the v3 rules", () => {
 		const v3 = gameFirewallRules(GAMES["minecraft-java"], ["0.0.0.0/0"]);
 		const inputs = readGameServerInputs({ ...javaEnv, GS_EXTRA_PORTS: "" });
-		expect(gameServerPlan(inputs).firewall.rules).toEqual(
+		expect(gameServerPlan(inputs).firewall?.rules).toEqual(
 			gameFirewallRules(GAMES["minecraft-java"], inputs.options.sshAllowedCidrs)
 		);
 		expect(ruleKeys(v3)).not.toContain(`tcp/${SFTP_PORT}`);
@@ -164,7 +164,7 @@ describe("network-only redeploys (v4)", () => {
 				expect(next.volume).toEqual(base.volume);
 				expect(next.floatingIp).toEqual(base.floatingIp);
 				expect(next.ipAssignment).toEqual(base.ipAssignment);
-				expect(next.firewall.labels).toEqual(base.firewall.labels);
+				expect(next.firewall?.labels).toEqual(base.firewall?.labels);
 			}
 		}
 	});
@@ -184,7 +184,7 @@ describe("network-only redeploys (v4)", () => {
 			(key) => JSON.stringify(before[key]) !== JSON.stringify(after[key])
 		);
 		expect(changed).toEqual(["firewall"]);
-		expect(ruleKeys(after.firewall.rules)).toContain("udp/19132");
+		expect(ruleKeys(after.firewall?.rules ?? [])).toContain("udp/19132");
 		// DNS records do not depend on the extra ports at all.
 		const dns = (env: Record<string, string>) => {
 			const inputs = readGameServerInputs({ ...javaEnv, ...env });

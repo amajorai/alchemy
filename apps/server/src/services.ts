@@ -8,7 +8,11 @@ import { BillingService } from "./billing/service";
 import { type AppConfig, loadConfig } from "./config";
 import { ENV } from "./env.server";
 import { createFeatureServices } from "./feature-services";
-import { createResendTransport, createVerificationSender } from "./lib/email";
+import {
+	createMailSinkTransport,
+	createResendTransport,
+	createVerificationSender,
+} from "./lib/email";
 import { createLogger, errorMessage } from "./lib/logger";
 import { TokenBucketLimiter } from "./lib/rate-limit";
 import { UploadSlots } from "./lib/upload-slots";
@@ -65,7 +69,9 @@ export async function createServices(
 		store,
 		successUrl: config.polarSuccessUrl,
 	});
-	const email = createResendTransport(config.resendApiKey, config.emailFrom);
+	const email = config.e2e.mailSinkUrl
+		? createMailSinkTransport(config.e2e.mailSinkUrl)
+		: createResendTransport(config.resendApiKey, config.emailFrom);
 	const sendVerificationEmail = createVerificationSender(email, config.nodeEnv);
 	const auth = createAuth(
 		{
@@ -118,6 +124,7 @@ export async function createServices(
 			userAgent: `alchemy-game-cloud/2.0 (${config.publicWebUrl})`,
 		}),
 		notifier: new Notifier({
+			allowPrivateHosts: config.e2e.allowPrivateHosts,
 			email,
 			logEmailsWithoutTransport: config.nodeEnv === "development",
 			secret: config.betterAuthSecret,

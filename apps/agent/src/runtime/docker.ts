@@ -243,14 +243,60 @@ export const NETWORK_CREATE_ARGS = [
 	GAME_NETWORK_NAME,
 ] as const;
 
+/**
+ * Backoff of `docker pull` retries after a Docker Hub 429 (v5 H2): bounded,
+ * so an install fails within about three minutes instead of hanging.
+ */
+export const PULL_RATE_LIMIT_RETRY_DELAYS_MS = [
+	15_000, 45_000, 120_000,
+] as const;
+
+/** Docker Hub's pull rate limit answer ("toomanyrequests", HTTP 429). */
+const PULL_RATE_LIMIT_PATTERN =
+	/toomanyrequests|429 too many requests|pull rate limit/i;
+
+/** Whether `docker pull` stderr is Docker Hub's rate limit (HTTP 429). */
+export function isPullRateLimited(stderr: string): boolean {
+	return PULL_RATE_LIMIT_PATTERN.test(stderr);
+}
+
+interface PullOutcome {
+	attempts: number;
+	code: number;
+	errors: string;
+	rateLimited: boolean;
+}
+
+/** Sleep `ms`, resolving early when `signal` aborts. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) {
+		return Promise.resolve();
+	}
+	return new Promise((resolve) => {
+		const done = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", done);
+			resolve();
+		};
+		const timer = setTimeout(done, ms);
+		signal.addEventListener("abort", done, { once: true });
+	});
+}
+
 interface ContainerInfo {
 	Config?: { Labels?: Record<string, string> | null; StdinOnce?: boolean };
-	State?: { Running?: boolean; StartedAt?: string };
+	State?: { Pid?: number; Running?: boolean; StartedAt?: string };
 }
 
 export interface DockerDriverOptions {
 	dataDir: string;
 	docker?: string;
+	/**
+	 * Backoff between `docker pull` attempts rate limited by Docker Hub
+	 * (v5 H2); one retry per entry. Defaults to
+	 * {@link PULL_RATE_LIMIT_RETRY_DELAYS_MS}.
+	 */
+	pullRetryDelaysMs?: readonly number[];
 	/**
 	 * Production (v3 H5): refuse images that are not pinned by digest
 	 * (`repo@sha256:…`), so a moved tag can never change what runs.
@@ -275,10 +321,13 @@ export class DockerDriver implements RuntimeDriver {
 	private readonly dataDir: string;
 	private readonly docker: string;
 	private readonly requireImageDigest: boolean;
+	private readonly pullRetryDelaysMs: readonly number[];
 
 	constructor(options: DockerDriverOptions) {
 		this.dataDir = options.dataDir;
 		this.docker = options.docker ?? "docker";
+		this.pullRetryDelaysMs =
+			options.pullRetryDelaysMs ?? PULL_RATE_LIMIT_RETRY_DELAYS_MS;
 		this.requireImageDigest = options.requireImageDigest ?? false;
 	}
 
@@ -318,7 +367,97 @@ export class DockerDriver implements RuntimeDriver {
 			);
 		}
 		onProgress(`Pulling ${config.image}`, 0);
-		const proc = Bun.spawn([this.docker, "pull", config.image], {
+		const outcome = await this.pullWithRetry(config.image, onProgress, signal);
+		if (outcome.code !== 0) {
+			// Registry hiccup: a locally cached copy is only used when it is
+			// provably the same content (a digest reference), or outside
+			// production. A cached tag may be a different image (v3 H5).
+			const cacheUsable = pinned || !this.requireImageDigest;
+			const local = cacheUsable
+				? await this.run(["image", "inspect", config.image])
+				: null;
+			if (local?.code !== 0) {
+				const detail = lastLine(outcome.errors) || `exit ${outcome.code}`;
+				throw new AgentError(
+					"internal",
+					outcome.rateLimited
+						? `docker pull failed: Docker Hub rate limit reached after ${outcome.attempts} attempts (${detail})`
+						: `docker pull failed: ${detail}`
+				);
+			}
+			log.warn("pull failed, using cached image", { image: config.image });
+		}
+		onProgress("Image ready", 1);
+	}
+
+	/**
+	 * `docker pull`, retried with backoff while Docker Hub answers 429 (v5
+	 * H2). Logs the pull duration and every rate-limited attempt.
+	 */
+	private async pullWithRetry(
+		image: string,
+		onProgress: ProgressSink,
+		signal: AbortSignal
+	): Promise<PullOutcome> {
+		const startedAt = performance.now();
+		let attempts = 0;
+		let rateLimitedAttempts = 0;
+		for (;;) {
+			attempts += 1;
+			const result = await this.pullOnce(image, onProgress, signal);
+			if (signal.aborted) {
+				throw new AgentError("busy", "Install cancelled");
+			}
+			const rateLimited = result.code !== 0 && isPullRateLimited(result.errors);
+			if (rateLimited) {
+				rateLimitedAttempts += 1;
+				log.warn("docker pull rate limited (429)", {
+					attempt: attempts,
+					image,
+				});
+			}
+			const delayMs = rateLimited
+				? this.pullRetryDelaysMs[attempts - 1]
+				: undefined;
+			if (delayMs === undefined) {
+				const durationMs = Math.round(performance.now() - startedAt);
+				const fields = {
+					attempts,
+					code: result.code,
+					durationMs,
+					image,
+					rateLimitedAttempts,
+				};
+				if (result.code === 0) {
+					log.info("image pulled", fields);
+				} else {
+					log.warn("image pull failed", fields);
+				}
+				return {
+					attempts,
+					code: result.code,
+					errors: result.errors,
+					rateLimited,
+				};
+			}
+			onProgress(
+				`Docker Hub rate limit reached; retrying in ${Math.ceil(delayMs / 1000)}s (attempt ${attempts + 1}/${this.pullRetryDelaysMs.length + 1})`,
+				0
+			);
+			await abortableSleep(delayMs, signal);
+			if (signal.aborted) {
+				throw new AgentError("busy", "Install cancelled");
+			}
+		}
+	}
+
+	/** One `docker pull` with progress; returns its exit code and stderr. */
+	private async pullOnce(
+		image: string,
+		onProgress: ProgressSink,
+		signal: AbortSignal
+	): Promise<{ code: number; errors: string }> {
+		const proc = Bun.spawn([this.docker, "pull", image], {
 			stderr: "pipe",
 			stdin: "ignore",
 			stdout: "pipe",
@@ -344,35 +483,24 @@ export class DockerDriver implements RuntimeDriver {
 				onProgress(line.trim(), Math.min(0.99, value));
 			}
 		};
-		await Promise.all([
-			readLines(proc.stdout, handle),
-			readLines(proc.stderr, (line) => {
-				errors.push(line);
-				handle(line);
-			}),
-		]);
-		const code = await proc.exited;
-		signal.removeEventListener("abort", onAbort);
-		if (signal.aborted) {
-			throw new AgentError("busy", "Install cancelled");
+		try {
+			await Promise.all([
+				readLines(proc.stdout, handle),
+				readLines(proc.stderr, (line) => {
+					errors.push(line);
+					handle(line);
+				}),
+			]);
+			const code = await proc.exited;
+			return { code, errors: errors.join("\n") };
+		} finally {
+			signal.removeEventListener("abort", onAbort);
 		}
-		if (code !== 0) {
-			// Registry hiccup: a locally cached copy is only used when it is
-			// provably the same content (a digest reference), or outside
-			// production. A cached tag may be a different image (v3 H5).
-			const cacheUsable = pinned || !this.requireImageDigest;
-			const local = cacheUsable
-				? await this.run(["image", "inspect", config.image])
-				: null;
-			if (local?.code !== 0) {
-				throw new AgentError(
-					"internal",
-					`docker pull failed: ${lastLine(errors.join("\n")) || `exit ${code}`}`
-				);
-			}
-			log.warn("pull failed, using cached image", { image: config.image });
-		}
-		onProgress("Image ready", 1);
+	}
+
+	async hostPid(): Promise<number | null> {
+		const pid = (await this.inspect())?.State?.Pid;
+		return typeof pid === "number" && pid > 0 ? pid : null;
 	}
 
 	/**

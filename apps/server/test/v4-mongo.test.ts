@@ -25,6 +25,7 @@ import { WsTicket } from "@alchemy/db/models/ws-ticket.model";
 import type { AccountDto, GameServerDto } from "@alchemy/shared/api";
 import type { ApiKeyDto, CreateApiKeyResponse } from "@alchemy/shared/api-keys";
 import { API_ROUTES, toHonoPath } from "@alchemy/shared/openapi";
+import { TRIAL } from "@alchemy/shared/plans";
 import mongoose from "mongoose";
 
 import {
@@ -380,8 +381,8 @@ describe("v4 API keys", () => {
 		expect(account.isAdmin).toBe(true);
 		expect(account.trial).toMatchObject({
 			eligible: true,
-			freeHoursRemaining: 20,
-			freeHoursTotal: 20,
+			freeHoursRemaining: TRIAL.freeHours,
+			freeHoursTotal: TRIAL.freeHours,
 		});
 		const unverified = await createUser("unverified", {
 			email: "boss2@example.test",

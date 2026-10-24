@@ -1,6 +1,9 @@
 import type { GameServerDoc } from "@alchemy/db/models/game-server.model";
 import {
+	CLIENT_CAPABILITIES_QUERY,
+	type ClientCapability,
 	ClientSocketMessageSchema,
+	dtoForClient,
 	type ServerSocketMessage,
 } from "@alchemy/shared/api";
 import {
@@ -14,6 +17,10 @@ import { upgradeWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
 import type { AppConfig } from "../config";
 import { runAsActor } from "../lib/actor-context";
+import {
+	ALL_CLIENT_CAPABILITIES,
+	clientCapabilitiesFrom,
+} from "../lib/client-capabilities";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import {
@@ -41,6 +48,8 @@ export const CLOSE_ACCESS_REMOVED = 4403;
 
 interface SocketContext {
 	access: ServerAccess;
+	/** v5: what the client parses (`?caps=`); none for pre-v5 clients. */
+	capabilities: ReadonlySet<ClientCapability>;
 	/** v4 F3: the API key behind the socket (ticket or header); null for sessions. */
 	keyId: string | null;
 	scope: ApiKeyScope | null;
@@ -92,11 +101,14 @@ async function socketCaller(
  * What a socket with `access` may receive (F5): console output needs
  * `console.read` (the init scrollback is emptied otherwise), players need
  * `players`, schedules need `schedules`; `server` frames are re-mapped to
- * the socket's own access. Returns null to drop the frame.
+ * the socket's own access and (v5) to what its client parses: pre-v5
+ * clients (no `plans-v5` in `?caps=`) never get a v5 plan id, which their
+ * strict frame parser would drop. Returns null to drop the frame.
  */
 export function filterFrame(
 	message: ServerSocketMessage,
-	access: ServerAccess
+	access: ServerAccess,
+	capabilities: ReadonlySet<ClientCapability> = ALL_CLIENT_CAPABILITIES
 ): ServerSocketMessage | null {
 	switch (message.type) {
 		case "console":
@@ -107,10 +119,13 @@ export function filterFrame(
 				consoleLines: hasPermission(access, "console.read")
 					? message.consoleLines
 					: [],
-				server: { ...message.server, access },
+				server: dtoForClient({ ...message.server, access }, capabilities),
 			};
 		case "server":
-			return { ...message, server: { ...message.server, access } };
+			return {
+				...message,
+				server: dtoForClient({ ...message.server, access }, capabilities),
+			};
 		case "players":
 			return hasPermission(access, "players") ? message : null;
 		case "schedule":
@@ -385,7 +400,14 @@ export function createSocketRoutes(deps: AppDeps) {
 					caller.user.id,
 					caller.scope
 				);
-				c.set("socket", { access, server, ...caller });
+				c.set("socket", {
+					access,
+					capabilities: clientCapabilitiesFrom(
+						c.req.query(CLIENT_CAPABILITIES_QUERY)
+					),
+					server,
+					...caller,
+				});
 			} catch (error) {
 				const http = toApiHttpError(error);
 				return c.json(errorBody(http.code, http.message), http.status);
@@ -401,6 +423,7 @@ export function createSocketRoutes(deps: AppDeps) {
 				user,
 			};
 			let { access } = context;
+			const { capabilities } = context;
 			const serverId = server._id.toString();
 			let unsubscribe: (() => void) | null = null;
 			let ready = false;
@@ -412,7 +435,9 @@ export function createSocketRoutes(deps: AppDeps) {
 					return;
 				}
 				const filtered =
-					message.type === "access" ? message : filterFrame(message, access);
+					message.type === "access"
+						? message
+						: filterFrame(message, access, capabilities);
 				if (!filtered) {
 					return;
 				}
@@ -503,7 +528,7 @@ export function createSocketRoutes(deps: AppDeps) {
 						const consoleLines = await initialConsole(deps, serverId, access);
 						send(ws, {
 							consoleLines,
-							server: store.toDto(fresh, access),
+							server: store.fullDto(fresh, access),
 							stats: bus.getStats(serverId),
 							type: "init",
 						});

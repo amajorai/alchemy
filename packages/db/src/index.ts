@@ -13,13 +13,16 @@ import {
 	InstalledModRecord,
 	OBSOLETE_INSTALLED_MOD_INDEXES,
 } from "./models/installed-mod.model";
-// v4 models: imported so `syncIndexes` builds their indexes.
+// v4/v5 models: imported so `syncIndexes` builds their indexes.
+import "./models/account-deletion.model";
 import "./models/backup-record.model";
 import "./models/fleet-rollout.model";
 import "./models/provisioner-slot.model";
 import "./models/sftp-credential.model";
 import "./models/trial-account.model";
 import "./models/trial-claim.model";
+import "./models/usage-minimum.model";
+import "./models/waitlist-entry.model";
 import "./models/ws-ticket.model";
 import {
 	OBSOLETE_PROVISION_JOB_INDEXES,

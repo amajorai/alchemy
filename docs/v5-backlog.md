@@ -466,3 +466,303 @@ Once it merges, lanes 1–6 run in parallel. Each lane owns only the files liste
 - Everything else is independent.
 
 **Exit for v5:** Stage 6 of the runbook is green.
+## 6. v5 interfaces (Lane 0 contract freeze)
+
+Lane 0 is merged into `packages/shared`. Everything is additive or optional, so v4 agents, wakers and clients keep parsing. Binding user decisions applied: the pricing lineup from section 2 exactly, the Static IP add-on, the trial values, EU-only launch with a waitlist, and the legal/EULA/account-deletion scope. Import through subpaths only (`@alchemy/shared/<module>`); there are no barrels.
+
+### 6.1 Exact exports
+
+**`plans.ts`** (changed)
+- Plan ids:
+  - `LEGACY_PLAN_IDS`, `LegacyPlanIdSchema`, `LegacyPlanId`: the v4 ids. Old clients bundle this list.
+  - `PlanIdSchema` now ends in `"colossus"`. Never reorder or remove ids.
+  - `legacyPlanId(id)` maps `colossus` → `titan` (both 32 GB). `isLegacyPlanId(id)`.
+- `PlanSchema` adds:
+  - `sellable: boolean` (default true, so pre-v5 catalogs parse).
+  - `successorPlanId?: PlanId`: `inferno` → `blaze`, `titan` → `colossus`.
+- `PLANS` holds the section 2 table:
+  - Spark cx23 15 GB $9.99 / 1.9 / 0.3
+  - Ember cx33 30 GB $17.99 / 2.9 / 0.4
+  - Blaze cx43 80 GB $32.99 / 5.5 / 1.1
+  - Colossus cx53 32 GB / 16 vCPU, 160 GB, $64.99 / 10 / 2.2, EU only
+  - Inferno ccx23 100 GB $149.99 / 25 / 1.1, `sellable: false`; `recommendedFor` is now `["minecraft-java"]` only
+  - Titan ccx33 200 GB $249.99 / 41 / 2.6, `sellable: false`
+- Plan lists and lookups:
+  - `PLAN_LIST` stays complete and cheapest first: spark, ember, blaze, colossus, inferno, titan.
+  - `SELLABLE_PLAN_LIST` has the four sellable plans.
+  - `isPlanSellable(id)`.
+  - `planSellableIn(plan, location)`: sellable, the type exists in the location, and the location is open.
+- Volume floor:
+  - `PRE_V5_VOLUME_GB`.
+  - `volumeFloorGb({ planId, storedVolumeGb, volumeExists })`. The Alchemy driver already uses it (`apps/server/src/provisioner/drivers/alchemy.ts`), so a Volume with an unknown size is floored at its pre-v5 size and never shrinks.
+- Locations:
+  - `LAUNCH_LOCATIONS` (fsn1, nbg1, hel1), `COMING_SOON_LOCATIONS` (ash, hil, sin), `isLocationOpen(location)`.
+  - `NetworkZoneSchema`, `NetworkZone`, `LAUNCH_WAKER_NETWORK_ZONES` (`["eu-central"]`), `networkZoneOf(location)`.
+  - `LocationInfo` adds `comingSoon` and `networkZone`. `LOCATIONS: Record<LocationId, LocationInfo>`.
+- `validatePlanChange`:
+  - New code `not_sellable` (`PlanChangeErrorCode`) for a non-sellable target.
+  - Moving away from a retired plan is allowed.
+  - The move to `successorPlanId` returns `{ ok: true, keepsLargerVolume: true, volumeGrows: false, … }` instead of `volume_shrink`, because the server keeps its larger Volume.
+- `TRIAL`: `freeHours: 12`, `inactiveDeleteDays: 7`, `deletionWarningDays: 2`, plus new `staticIp: false` and `autoWake: false`. `ServerLimits.staticIpAllowed` is false for trials.
+- Static IP add-on and usage billing:
+  - `STATIC_IP_ADDON = { id: "static-ip", name, polarSlug: "static-ip", priceMonthlyCents: 499, priceHourlyCents: 0.7 }`.
+  - `subscriptionMonthlyCents(plan, { staticIp })`.
+  - `USAGE_MINIMUM_MONTHLY_CENTS = 300`.
+  - `UsageMeterStateSchema` (`running` | `hibernated` | `static_ip`), `usageRateCents(plan, state)`, `pricePerMinuteCents(hourly)`.
+- Whole-hour metering (H3):
+  - `MIN_BILLED_RUNNING_MINUTES_PER_VM = 60` and `billedRunningMinutes(vmLifetimeMinutes)`: 10 → 60, 70 → 120.
+  - `HIBERNATE_BEFORE_HOUR_END_MINUTES = 5` and `idleHibernateAtMinutes(idleExpiredAtMinutes)`: k×60−5.
+
+**`economics.ts`** (new, H4)
+- Constants:
+  - `HOURS_PER_MONTH` (730).
+  - `POLAR_FEE` (7% + 50¢).
+  - `MIN_SELLABLE_MARGIN` (0.10): the user's gate.
+  - `MIN_FULL_MONTH_NET_MARGIN` (0.05) and `MIN_USAGE_RATE_MARKUP` (1.15): H4 test floors.
+  - `EUR_TO_USD_BUFFERED` (1.19).
+- `CostAssumptions`, `ServerTypeCost`, and `COST_ASSUMPTIONS` (the snapshot dated 2026-10-24).
+- Functions:
+  - `planCosts(plan, assumptions, dutyCycle)`.
+  - `planMargin(plan, assumptions?, { dutyCycle })` returns `PlanMargin`: subscription gross/net, usage gross/net, running and hibernated hourly gross.
+  - `staticIpMargin()`.
+  - `grossMargin` and `netMargin`.
+  - `marginViolations(assumptions?, minimum?, plans?)`: gross margin of every sellable plan's monthly, running and hibernated price, plus both add-on prices.
+  - `marginReport(assumptions?)`.
+- Live pricing:
+  - `HetznerPricingResponseSchema` (loose subset of `GET /v1/pricing`).
+  - `costAssumptionsFromPricing(response, { asOf, eurToUsd?, locations?, plans? })`: net prices, the most expensive launch location wins.
+
+**`availability.ts`** (new, B3/B5/M5)
+- Hetzner stock:
+  - `HetznerServerTypesResponseSchema` (loose).
+  - `planAvailabilityFromServerTypes(response, now, plans?)`: reads `locations[].available` and ignores entries whose `unavailable_after` is in the past.
+  - `AVAILABILITY_CACHE_MS` (10 min).
+- Availability DTO:
+  - `PlanAvailabilityResponseSchema`: `{ plans: Record<string, LocationId[]>, checkedAt, source: live|cached|static }`. Keys are plain strings so plans added later never break parsing.
+  - `isPlanInStock`.
+  - `CapacityUnavailableDetailsSchema`: `{ planId, location, reason: sold_out|account_limit|region_closed }`.
+- Waitlist:
+  - `WaitlistReasonSchema`.
+  - `JoinWaitlistInputSchema`: email trimmed and lowercased, plus location, planId?, gameId?, reason and turnstileToken?.
+  - `JoinWaitlistResponseSchema`: always `{ ok: true }`.
+  - `WaitlistEntryDtoSchema`, `WaitlistResponseSchema`, `WAITLIST_RETENTION_DAYS`.
+- Capacity gauge:
+  - `CapacityResourceSchema`, `HETZNER_LIMIT_ENV` (`HETZNER_LIMIT_SERVERS|PRIMARY_IPS|FLOATING_IPS|VOLUMES|VOLUME_GB|FIREWALLS`), `HETZNER_REQUESTED_LIMITS`.
+  - `CAPACITY_ALERT_RATIO` (0.8) and `CAPACITY_REFUSE_RATIO` (0.9).
+  - `CapacityLevelSchema`, `capacityLevel`, `CapacityGaugeEntrySchema`, `CapacityGaugeDtoSchema`, `capacityGaugeEntry`, `capacityNeededForServer({ staticIp, volumeGb })`, `capacityBlockingResource(gauge, needed)`.
+
+**`legal.ts`** (new, B6)
+- Documents and version:
+  - `LEGAL_DOCUMENT_IDS`, `LegalDocumentIdSchema`.
+  - `LEGAL_VERSION = "2026-10-24"` and `LegalVersionSchema` (`YYYY-MM-DD[.n]`).
+  - `LEGAL_DOCUMENTS` and `LEGAL_DOCUMENT_LIST`: `/legal/terms|privacy|acceptable-use|refunds`.
+  - `LEGAL_PROCESSORS`: Hetzner, Polar, Resend, Gemini, Modrinth/CurseForge, Turnstile.
+- Placeholders:
+  - `LEGAL_PLACEHOLDERS`: `COMPANY_NAME`, `JURISDICTION`, `CONTACT_EMAIL`, `EFFECTIVE_DATE`.
+  - `LEGAL_ENV`: `LEGAL_COMPANY_NAME`, …
+  - `legalConfigFromEnv`, `missingLegalPlaceholders`.
+  - `renderLegalTemplate`: unset placeholders stay visible as `{{NAME}}`.
+- Template banner: `LEGAL_TEMPLATE_BANNER` and `showLegalTemplateBanner({ config, production })`. The banner shows in non-production, and in production while any placeholder is unset.
+- `LegalIndexDtoSchema`.
+- Consent:
+  - `SignUpConsentSchema`: `{ acceptTerms: true, termsVersion }`.
+  - `AcceptTermsInputSchema`.
+  - `ConsentStatusDtoSchema`: `{ currentVersion, required, termsAcceptedAt, termsVersion }`.
+  - `needsConsent` and `consentStatus`.
+
+**`account-deletion.ts`** (new leaf, H7)
+- `ACCOUNT_DELETION_GRACE_DAYS` (14) and `DELETED_USER_NAME`.
+- `AccountDeletionStateSchema` (`none` | `scheduled`) and `AccountDeletionStatusDtoSchema`.
+- `RequestAccountDeletionInputSchema` (`confirmEmail`, `reason?`).
+- `deletionConfirmationMatches` and `accountPurgeAt`.
+- The full flow is in the module doc comment.
+
+**`games.ts`** (changed, B7/B10/H10)
+- EULA:
+  - `GameEulaSchema` and `GameEula`.
+  - `MINECRAFT_EULA`: `{ envKey: "EULA", envValue: "TRUE", url: "https://aka.ms/MinecraftEULA" }`.
+  - `MINECRAFT_DISCLAIMER`.
+  - Both Minecraft games now have `eula`, and `EULA` is no longer in their static `env`.
+- `resolveGameEnv(game, overrides, { memoryMb, eulaAccepted? })` adds `EULA=TRUE` only when `eulaAccepted` is not false. Omitting the flag keeps v4 behaviour.
+- `gameRequiresEula`.
+- `eulaEnvAllowed(game, { eulaAcceptedAt, legacy })`.
+- `GameVariableSchema.requiredForPublicPlay?`, set on CS2 `SRCDS_TOKEN`. Its description now says LAN-only without a GSLT.
+- `missingPublicPlayVariables(game, overrides)`.
+- `GameDefinitionSchema.firstBootMinutes?`: conservative upper bounds of 6, 5, 12 and 30 minutes. Update them from the measured p95.
+
+**`api.ts`** (changed)
+- `GameServerDto` adds:
+  - `staticIp?: boolean`. Absent means true: a pre-v5 Floating IP.
+  - `eula?: ServerEulaDto | null` (`{ acceptedAt, acceptedBy, required, url }`).
+  - `hasStaticIp(dto)`.
+- Inputs:
+  - `CreateServerInput` adds `acceptEula?: true` and `staticIp?: boolean`.
+  - `UpdateServerInput` adds `staticIp?`.
+  - `AcceptEulaInputSchema` (`{ accept: true }`).
+- `CatalogFeatures` adds optional `legalVersion`, `statusPageUrl`, `staticIpAddon`, `supportDiscordUrl`, `supportEmail` and `waitlist`.
+- `AccountDto` adds optional `consent` and `deletion`.
+- Export: `ACCOUNT_EXPORT_FORMAT_VERSION` and `AccountExportDtoSchema` (account, servers, memberships, activity, apiKeys, notificationChannels, billing, trial).
+- Client gating:
+  - `CLIENT_CAPABILITIES_HEADER` (`X-Alchemy-Client-Capabilities`) and `CLIENT_CAPABILITIES_QUERY` (`caps`).
+  - `CLIENT_CAPABILITIES` (`["plans-v5"]`), `ClientCapabilitySchema`, `CURRENT_CLIENT_CAPABILITIES`.
+  - `formatClientCapabilities` and `parseClientCapabilities`.
+  - `dtoForClient(dto, caps)`: maps `planId` and `pendingPlanId` through `legacyPlanId` for clients without `plans-v5`.
+- `GameServerStackEnvSchema` adds:
+  - `GS_STABLE_IP` (`"true"`|`"false"`): per server, wins over the passthrough.
+  - `GS_FIREWALL_ID`: numeric, B4.
+  - `GS_SERVER_TYPE`: B3 fallback wake.
+  - `GS_IMAGE`: H2.
+- The route header lists the v5 routes and the error codes: `plan_not_sellable`, `not_sellable`, `capacity_unavailable`, `eula_required`, `static_ip_required`, `static_ip_unavailable`, `consent_required`, `consent_outdated`, `deletion_pending`, `servers_busy`, `confirmation_mismatch` and `waitlist_invalid`.
+
+**`openapi.ts`**
+- `ApiRoute.since` accepts `"v5"`.
+- `V5_ROUTES` (11 routes):
+  - `GET /api/plans/availability`
+  - `POST /api/waitlist`
+  - `GET /api/legal`
+  - `POST /api/account/consent`
+  - `GET /api/account/export`
+  - `GET|POST|DELETE /api/account/deletion`
+  - `POST /api/servers/{id}/eula` [power]
+  - `GET /api/admin/waitlist`
+  - `GET /api/admin/capacity`
+- They are not in `API_ROUTES` yet, because the server contract test requires every listed route to be mounted.
+
+**`notifications.ts`**: new event `server.wake_failed_capacity` (critical).
+
+**Not frozen this round:** `prepareShutdown` (M1, Medium) and `volumeDataGb` (M6). Both need their own contract PR, because adding an RPC method changes the agent's exhaustive handler map.
+
+**Compatibility notes**
+- **Old native and extension builds** parse WS frames with the v4 `PlanIdSchema`. A frame carrying `planId: "colossus"` would be dropped, so the server must pass every WS `GameServerDto` through `dtoForClient` unless the socket's `?caps=` includes `plans-v5`. REST is not schema-parsed by those clients, and `planName()` falls back to the raw id.
+- **New enum values reach only web** (deployed with the server) or the server itself: `not_sellable` and `server.wake_failed_capacity`.
+- **Already updated to the new values:** the server trial tests (they now derive from `TRIAL`), the native trial chip test, and the v2 contract test (a move to Titan is now `not_sellable`). The generated API reference was regenerated.
+
+### 6.2 Lane tasks
+
+**Lane 1, Agent** (`apps/agent`)
+1. EULA: if a Minecraft container exits because `EULA` is unset, report the clear status message "Minecraft EULA not accepted" instead of crash-loop notifications. The control plane never starts such a server, so this is defence in depth.
+2. H2 support: log the image pull duration and Docker Hub 429s, with a bounded retry and backoff on 429.
+3. e2e seam: `AGENT_E2E_PID_FILE` writes `game.pid` (refused when `NODE_ENV=production`).
+4. M6 bind-mounts behind a flag, only if time allows. M1 `prepareShutdown` waits for its contract PR.
+5. Keep all 168 tests green and add tests for items 1–3.
+
+**Lane 2, Infra + waker** (`packages/infra`, `apps/waker`)
+1. B2: `game-server.ts` reads the per-server `GS_STABLE_IP` from the stack env. It already does through `source`; add a test that the stack env value beats the passthrough. With `false`:
+   - no `FloatingIp` or `FloatingIpAssignment`;
+   - DNS A records point at the VM IPv4;
+   - `GS_WAKER_SERVER_ID` is ignored.
+2. B4: new `src/customer-base.ts` stack ("CustomerBase"):
+   - One Firewall per catalog game from `gameFirewallRules`, labelled `alchemy-game-cloud/role=game-firewall` and `alchemy-game-cloud/game=<id>`. Output their ids.
+   - `game-server.ts` uses `firewalls: [{ id: GS_FIREWALL_ID }]` when set, plus a per-server "Extras" Firewall only for `GS_EXTRA_PORTS` or SFTP. It deletes the old per-server Firewall after the switch.
+3. H2: a golden snapshot built in CustomerBase (labelled with an input hash, keep the last 2). Use `GS_IMAGE ?? "ubuntu-24.04"`.
+4. B3: `GS_SERVER_TYPE` overrides `plan.hetznerServerType`. Validate that its RAM is at least the plan's.
+5. H1: SNAT to the Floating IP via `ALCHEMY_SNAT_IPV4` in `/etc/alchemy/egress.env`, only when the stable IP is on.
+6. M2: netplan without the network blip.
+7. H5: waker defaults per location from `LOCATIONS[].networkZone`. Run one waker per `LAUNCH_WAKER_NETWORK_ZONES` entry (EU only) and keep the type stored in state.
+8. H6: DNS zone check at plan time.
+9. B8: docs `Website.Nextjs`, a Caddy route for docs, and `RESEND_API_KEY` / `EMAIL_FROM` passthrough.
+10. M11: boot contract test.
+11. `scripts/hetzner-preflight.ts`: use `HetznerServerTypesResponseSchema` and `planAvailabilityFromServerTypes`, and report every plan × `LAUNCH_LOCATIONS` pair with no stock.
+12. Waker: there is no contract change. A capacity-delayed wake stays `waking`.
+
+**Lane 3, Server + db + auth** (`apps/server`, `packages/db`, `packages/auth`, `scripts/check-unit-economics.ts`)
+1. Mount `V5_ROUTES` and append them to `API_ROUTES` in the same PR. Then regenerate the docs reference (`bun scripts/generate-api-reference.ts`) and update the exact `catalog.features` expectation in `test/v4-mongo.test.ts`.
+2. B1:
+   - Catalog, checkout and create refuse `!isPlanSellable` with 400 `plan_not_sellable` and refuse `!isLocationOpen` with 409 `capacity_unavailable` (`region_closed`).
+   - The plan change honours `keepsLargerVolume`.
+   - Send the migration notice to Inferno/Titan owners, offering `successorPlanId`.
+   - Add a driver test that a null stored `volumeGb` with an existing Volume is floored by `volumeFloorGb`.
+3. Client gating: read `CLIENT_CAPABILITIES_HEADER` on REST and `caps` on the WS URL and ws-ticket sockets. Apply `dtoForClient` to every WS frame carrying a server (`init`, `server`), and to REST.
+4. B2:
+   - Add `GameServer.staticIp` (migration: true for every existing server; new servers default to false).
+   - `GS_STABLE_IP` comes from `staticIp && !trial`.
+   - PATCH `staticIp` needs [settings + billing], queues a network redeploy, and turning it off also turns `autoWake` off.
+   - `autoWake` without the add-on → 409 `static_ip_required`; trials → 409 `static_ip_unavailable`.
+   - Polar: add-on product `static-ip` in `POLAR_PRODUCTS`, and in usage mode a `static_ip` meter state for every minute the Floating IP exists.
+   - Enforce `USAGE_MINIMUM_MONTHLY_CENTS`.
+5. B3:
+   - `lib/hetzner-availability.ts` caches for `AVAILABILITY_CACHE_MS` and serves `PlanAvailabilityResponse`.
+   - Checkout and create return 409 `capacity_unavailable` before any Polar call.
+   - Wake backoff of 5/15/60 minutes, then a CPX fallback with the same RAM in the same location via `GS_SERVER_TYPE`. Each fallback is logged as a loss and raises an alert. Send the `server.wake_failed_capacity` notification and bill no minutes while waiting.
+   - Map `resource_unavailable` to `provider_capacity`, and stop retrying `resource_limit_exceeded`.
+   - Waitlist model and routes (Turnstile when configured, dedupe by email × location × plan).
+6. B5: a gauge from label counts against `HETZNER_LIMIT_ENV`. `capacityBlockingResource` refuses creates with `account_limit`, and the gauge alerts at `CAPACITY_ALERT_RATIO`.
+7. B6:
+   - Better Auth `additionalFields` `termsVersion` (input) and `termsAcceptedAt` (server-set). The sign-up hook validates `SignUpConsentSchema` and `LEGAL_VERSION`.
+   - `POST /api/account/consent`, and `AccountDto.consent` via `consentStatus`.
+   - 403 `consent_required` on create, checkout, plan change and staticIp.
+   - `GET /api/legal`, with `templateBanner` from `showLegalTemplateBanner` (production = `NODE_ENV`).
+8. B7:
+   - `eulaAcceptedAt` and `eulaAcceptedBy` on `GameServer`, plus a `legacy` flag for pre-v5 Minecraft servers.
+   - Create requires `acceptEula` (400 `eula_required`).
+   - `POST /api/servers/:id/eula`.
+   - User start/restart/redeploy/reinstall/version change of a server with `eula.required` → 409 `eula_required`.
+   - `runtime-config.ts` passes `eulaAccepted: eulaEnvAllowed(game, …)` to `resolveGameEnv`.
+9. H3: store `vmCreatedAt`, bill per VM with `billedRunningMinutes`, and fire idle hibernate at `idleHibernateAtMinutes`.
+10. H4: `scripts/check-unit-economics.ts`:
+    - `GET https://api.hetzner.cloud/v1/pricing` with `HCLOUD_TOKEN`.
+    - Then `HetznerPricingResponseSchema` → `costAssumptionsFromPricing` → print `marginReport`.
+    - Exit 1 when `marginViolations(live)` is non-empty (gross < 10% on any sellable price or the add-on).
+    - `--snapshot` runs against `COST_ASSUMPTIONS` offline.
+    - Add tests with a fixture response.
+11. H7:
+    - Deletion and export routes following the `account-deletion.ts` flow: destroy jobs, Polar cancel, purge after `ACCOUNT_DELETION_GRACE_DAYS`, activity anonymized to `DELETED_USER_NAME`.
+    - `deletion_pending` gating.
+    - The export is built from `AccountExportDtoSchema` (parse before sending).
+12. H8: catalog `supportEmail`, `supportDiscordUrl`, `statusPageUrl` (`SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`, `STATUS_PAGE_URL`). Also `staticIpAddon`, `waitlist` and `legalVersion`.
+13. H1: for CS2 with a static IP, add `+net_public_adr <floating ip>` to the runtime env (`CS2_ADDITIONAL_ARGS`).
+14. H13: SSH retry. M3: rate-limit budget.
+15. e2e seams (mail sink, private hosts, `/api/_test/servers/:id/agent`), each blocked in production.
+
+**Lane 4, Web** (`apps/web`)
+1. Pricing, wizard and plan change use `SELLABLE_PLAN_LIST` and `planSellableIn`.
+   - Retired plans show only on existing servers, with a "move to <successor>" action.
+   - Update `defaultPlanFor` and its tests: Ashburn now shows the waitlist, not Inferno.
+2. B3/M5:
+   - Sold-out state from `/api/plans/availability`.
+   - Coming-soon regions (`LOCATIONS[].comingSoon`) with a waitlist form (`JoinWaitlistInputSchema`, Turnstile).
+3. B2:
+   - A Static IP card and a wizard toggle showing `STATIC_IP_ADDON` prices.
+   - Auto-wake is disabled without the add-on.
+   - When `!hasStaticIp(dto)`, the Connect card says "the address may change when the server wakes".
+   - Trials show neither.
+4. Send `X-Alchemy-Client-Capabilities: plans-v5` on REST and `caps=plans-v5` on the WS URL (`formatClientCapabilities()`).
+5. B6:
+   - `/legal/[doc]` from templates via `renderLegalTemplate` with `legalConfigFromEnv`, showing the `LEGAL_TEMPLATE_BANNER` banner per `showLegalTemplateBanner`.
+   - A "Legal" footer column.
+   - A required sign-up checkbox (`SignUpConsentSchema`).
+   - A re-consent modal when `account.consent.required`.
+   - The privacy page lists `LEGAL_PROCESSORS`.
+6. B7: an EULA checkbox in the wizard summary with a link to `MINECRAFT_EULA.url`, the `MINECRAFT_DISCLAIMER` in the footer, and a panel prompt when `dto.eula.required`.
+7. B10: GSLT warnings from `missingPublicPlayVariables` in the wizard, Startup tab and Connect card.
+8. H3: "billed per started hour" copy. H10: show `firstBootMinutes` and fix the vCPU claims.
+9. H7: a Danger zone (export download, deletion with typed email, grace-period banner and cancel).
+10. H8: `/support` and "Get help". H9: SEO, 404 and error pages.
+11. B8: `NEXT_PUBLIC_DOCS_URL` with no localhost fallback in production.
+12. Keep the pure-black X/Vercel look.
+
+**Lane 5, Clients + docs** (`apps/native`, `apps/extension`, `apps/fumadocs`, root docs)
+1. Native and extension:
+   - Offers come from `SELLABLE_PLAN_LIST`.
+   - Send the capabilities header, and `caps` on the native WS URL.
+   - Show "address may change on wake" without a static IP.
+   - Native: an account deletion button (`POST /api/account/deletion`, Apple requirement), data export via a share sheet, and a consent notice linking `/legal/*`.
+   - Update the extension's recommended-offer tests if they assume `PLAN_LIST`.
+2. Docs:
+   - B10 `cs2.mdx`: LAN-only without a GSLT. B7 Minecraft EULA page and disclaimer.
+   - Pricing, static IP, trial values (12 h / 7 days / no static IP) and EU-only regions.
+   - H8 troubleshooting and support, M13 tables generated from `PLAN_LIST`, M14 env reference (`LEGAL_*`, `HETZNER_LIMIT_*`, `SUPPORT_*`, `GS_STABLE_IP`, `GS_FIREWALL_ID`, `GS_SERVER_TYPE`, `GS_IMAGE`).
+   - ARCHITECTURE "Unit economics" (the `economics.ts` definitions), and the `packages/shared` row listing the new modules.
+
+**Lane 6, e2e + CI** (`packages/testkit`, `apps/e2e`, `.github/workflows`, turbo)
+1. B9: `ci.yml` with lint, typecheck, unit (matrix over every package, including `packages/shared` with a `test` script), agent-root and e2e. Fail closed with `REQUIRE_MONGO=1` and `REQUIRE_ROOT_TESTS=1`.
+2. Weekly unit-economics job (`HCLOUD_TOKEN` read-only secret) and the daily `hetzner-preflight` job.
+3. H11: a route contract test that parses every route's response against its `API_ROUTES` schema (plus `V5_ROUTES` once mounted), an OpenAPI snapshot and the authorization matrix.
+4. e2e specs:
+   - Sign-up with consent and re-consent.
+   - Minecraft create blocked without the EULA.
+   - Waitlist for `ash`.
+   - Static IP toggle and auto-wake gating.
+   - Account export, then deletion.
+   - An old-client WS (no `caps`) never receives `colossus`.
+5. M9/M10 testkit as scheduled.

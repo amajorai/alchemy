@@ -42,6 +42,12 @@ export const NOTIFICATION_EVENTS = [
 	"trial.hours_low",
 	/** v4 F11: memory stayed above `MEMORY_PRESSURE_PERCENT` (at most once a day). */
 	"metrics.memory_high",
+	/**
+	 * v5 B3: a wake is waiting because Hetzner has no capacity for the
+	 * server type in its location (retries after 5, 15 and 60 minutes; no
+	 * running minutes are billed meanwhile).
+	 */
+	"server.wake_failed_capacity",
 ] as const;
 export const NotificationEventSchema = z.enum(NOTIFICATION_EVENTS);
 export type NotificationEvent = z.infer<typeof NotificationEventSchema>;
@@ -104,6 +110,12 @@ export const NOTIFICATION_EVENT_INFO: Record<
 		description: "The server went to sleep.",
 		label: "Hibernated",
 		severity: "info",
+	},
+	"server.wake_failed_capacity": {
+		description:
+			"The server could not wake because the data center is out of capacity; retrying.",
+		label: "Wake delayed (capacity)",
+		severity: "critical",
 	},
 	"server.woke": {
 		description: "The server woke up.",

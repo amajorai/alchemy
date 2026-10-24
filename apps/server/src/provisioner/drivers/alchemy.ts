@@ -1,5 +1,6 @@
 import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
 import type { GameServerStackEnv } from "@alchemy/shared/api";
+import { volumeFloorGb } from "@alchemy/shared/plans";
 import { formatExtraPortsEnv } from "@alchemy/shared/ports";
 
 import { createLogger } from "../../lib/logger";
@@ -195,7 +196,16 @@ export class AlchemyDriver implements ProvisionDriver {
 			hcloudToken: this.options.hcloudToken,
 			repoRoot: this.options.repoRoot,
 			stage,
-			volumeGbFloor: ctx.server.hetzner?.volumeGb ?? null,
+			// v5 B1 shrank plan Volumes: a Volume that exists without a recorded
+			// size is floored at its pre-v5 size so it is never shrunk.
+			volumeGbFloor: volumeFloorGb({
+				planId: ctx.server.planId,
+				storedVolumeGb: ctx.server.hetzner?.volumeGb,
+				volumeExists:
+					ctx.action !== "deploy" ||
+					Boolean(ctx.server.hetzner?.volumeId) ||
+					typeof ctx.server.hetzner?.volumeGb === "number",
+			}),
 		});
 		ctx.log(
 			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`

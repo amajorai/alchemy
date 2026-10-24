@@ -226,6 +226,8 @@ export class CrashLoopDetector {
 }
 
 export interface NotifierOptions {
+	/** v5 e2e seam: webhooks may target private hosts (never in production). */
+	allowPrivateHosts?: boolean;
 	email: EmailTransport | null;
 	fetch?: typeof fetch;
 	intervalMs?: number;
@@ -305,6 +307,9 @@ export class Notifier {
 
 	/** Refuse destinations on private / loopback addresses (SSRF). */
 	async assertPublicDestination(url: string): Promise<void> {
+		if (this.options.allowPrivateHosts) {
+			return;
+		}
 		await assertPublicUrl(url, this.options.resolveHost);
 	}
 
@@ -524,6 +529,7 @@ export class Notifier {
 	private deliveryDeps() {
 		const { options } = this;
 		return {
+			allowPrivateHosts: options.allowPrivateHosts,
 			email: options.email,
 			fetch: options.fetch,
 			logEmail: options.logEmailsWithoutTransport

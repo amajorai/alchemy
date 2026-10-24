@@ -9,8 +9,8 @@
  *   1. gives itself `TimeoutStopSec = drain + 60 s` and `KillMode=mixed`
  *      (runtime drop-in), so a stop lets the API drain its provisioner jobs
  *      instead of killing `alchemy deploy` mid-apply (v3 H12),
- *   2. writes /etc/caddy/Caddyfile (TLS for app.<domain> / api.<domain>)
- *      and reloads Caddy,
+ *   2. writes /etc/caddy/Caddyfile (TLS for app.<domain> / api.<domain>,
+ *      and docs.<domain> with PLATFORM_DOCS_HOST) and reloads Caddy,
  *   3. fetches PLATFORM_REPO_URL @ PLATFORM_REPO_REF into /mnt/platform/repo,
  *      exports that commit to /mnt/platform/releases/<sha>, links the
  *      shared `.alchemy` / `.alchemy-local` into it, runs `bun install` and
@@ -425,31 +425,69 @@ const prepareRelease = async (): Promise<string> => {
 
 // ---- Caddy -------------------------------------------------------------------
 
-const writeCaddyfile = async () => {
-	const appHost = required("PLATFORM_APP_HOST");
-	const apiHost = required("PLATFORM_API_HOST");
-	for (const host of [appHost, apiHost]) {
+/** Default local port of the docs unit (./docs-site.ts `DOCS_PORT`). */
+const DEFAULT_DOCS_PORT = 4000;
+const PORT_NUMBER = /^[1-9]\d{1,4}$/;
+
+/**
+ * The Caddyfile: TLS for app.<domain> (web, :3000), api.<domain> (API,
+ * :3001, unbuffered for WebSockets/SSE) and, with PLATFORM_DOCS_HOST, the
+ * docs site (v5 B8, PLATFORM_DOCS_PORT, default 4000). Pure.
+ */
+export const renderCaddyfile = (input: {
+	readonly acmeEmail?: string | undefined;
+	readonly apiHost: string;
+	readonly appHost: string;
+	readonly docsHost?: string | undefined;
+	readonly docsPort?: number | undefined;
+}): string => {
+	const hosts = [input.appHost, input.apiHost, input.docsHost].filter(
+		(host): host is string => Boolean(host)
+	);
+	for (const host of hosts) {
 		if (!SAFE_HOST.test(host)) {
 			throw new Error(`Refusing unsafe host name "${host}"`);
 		}
 	}
-	const email = process.env.PLATFORM_ACME_EMAIL;
+	const email = input.acmeEmail;
 	const global =
 		email && SAFE_HOST.test(email.replace("@", "."))
 			? `{\n\temail ${email}\n}\n\n`
 			: "";
-	const caddyfile = `${global}${appHost} {
+	const docs = input.docsHost
+		? `
+${input.docsHost} {
+\tencode zstd gzip
+\treverse_proxy 127.0.0.1:${input.docsPort ?? DEFAULT_DOCS_PORT}
+}
+`
+		: "";
+	return `${global}${input.appHost} {
 \tencode zstd gzip
 \treverse_proxy 127.0.0.1:${WEB_PORT}
 }
 
-${apiHost} {
+${input.apiHost} {
 \tencode zstd gzip
 \treverse_proxy 127.0.0.1:${API_PORT} {
 \t\tflush_interval -1
 \t}
 }
-`;
+${docs}`;
+};
+
+const writeCaddyfile = async () => {
+	const docsPortRaw = process.env.PLATFORM_DOCS_PORT?.trim();
+	const caddyfile = renderCaddyfile({
+		acmeEmail: process.env.PLATFORM_ACME_EMAIL,
+		apiHost: required("PLATFORM_API_HOST"),
+		appHost: required("PLATFORM_APP_HOST"),
+		docsHost: process.env.PLATFORM_DOCS_HOST?.trim() || undefined,
+		docsPort:
+			docsPortRaw && PORT_NUMBER.test(docsPortRaw)
+				? Number(docsPortRaw)
+				: undefined,
+	});
 	mkdirSync("/etc/caddy", { recursive: true });
 	writeFileSync("/etc/caddy/Caddyfile", caddyfile);
 	try {

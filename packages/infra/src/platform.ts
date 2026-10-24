@@ -6,17 +6,30 @@
  *   Hetzner.Volume "state"    (/mnt/platform: repo checkout + `.alchemy/` state of every game server)
  *   Hetzner.Website.Nextjs    (apps/web, unit on :3000)
  *   PlatformSupervisor        (unit: git checkout + `bun install` + API on :3001 + Caddyfile)
- *   RecordSets app/api        (only when PLATFORM_DNS_ZONE is set)
- *   Per PLATFORM_WAKER_LOCATIONS entry (wake-on-connect, F1):
+ *   DocsSite "Docs"           (apps/fumadocs, unit on :4000; only with PLATFORM_DOCS_HOST, v5 B8)
+ *   RecordSets app/api/docs   (only when PLATFORM_DNS_ZONE is set)
+ *   Per PLATFORM_WAKER_LOCATIONS entry (wake-on-connect, F1; v5 H5: at most
+ *   one per network zone, a Floating IP can be routed to any VM of its zone):
  *     Hetzner.Firewall "WakerFirewall-<loc>" (every catalog game port, ICMP, 22 tcp)
- *     Hetzner.Server   "Waker-<loc>"         (cx23 in the EU, cpx11 elsewhere; Bun)
+ *     Hetzner.Server   "Waker-<loc>"         (an existing waker keeps its type;
+ *                                             a new one gets the first in-stock
+ *                                             candidate of WAKER_SERVER_TYPE_CANDIDATES)
  *     WakerService     "WakerService-<loc>"  (apps/waker, systemd unit)
  *
  * All inputs come from process.env at deploy time — see README.md.
  */
+import type { HetznerServerTypesResponse } from "@alchemy/shared/availability";
+import { HetznerServerTypesResponseSchema } from "@alchemy/shared/availability";
 import { parseBackupS3Config } from "@alchemy/shared/backups-offsite";
-import type { LocationId } from "@alchemy/shared/plans";
-import { EU_LOCATIONS, LocationIdSchema } from "@alchemy/shared/plans";
+import type { LocationId, NetworkZone } from "@alchemy/shared/plans";
+import {
+	EU_LOCATIONS,
+	LAUNCH_WAKER_NETWORK_ZONES,
+	LOCATION_LIST,
+	LocationIdSchema,
+	NetworkZoneSchema,
+	networkZoneOf,
+} from "@alchemy/shared/plans";
 import { wakerListenPorts } from "@alchemy/shared/waker";
 import { wakerNodeToken } from "@alchemy/shared/waker-token";
 import {
@@ -41,6 +54,9 @@ import { Effect } from "effect";
 
 import { controlPlaneUserData, wakerUserData } from "./cloud-init";
 import { lookupZone, normalizeDomain } from "./dns";
+import { DOCS_PORT, DocsSite } from "./docs-site";
+import type { HetznerClientOptions } from "./hetzner-api";
+import { hetznerGet, hetznerList, labelSelector } from "./hetzner-api";
 import type { BackupConfig } from "./platform-backup";
 import { readBackupInputs } from "./platform-backup";
 import {
@@ -53,6 +69,11 @@ import PlatformSupervisor, {
 	PlatformDeployment,
 	supervisorStopTimeoutSec,
 } from "./platform-supervisor";
+import {
+	pickServerType,
+	WAKER_SERVER_TYPE_CANDIDATES,
+	ZONE_WAKER_LOCATION,
+} from "./server-types";
 import { stateLayer } from "./state";
 import { buildWakerBundle } from "./waker-bundle";
 
@@ -84,13 +105,43 @@ const API_PASSTHROUGH = [
 	"ADMIN_TOKEN",
 	"TRIAL_ENABLED",
 	"AGENT_BUILD_ID",
+	// v5 B8: sign-up verification emails (without a key they only reach the log).
+	"RESEND_API_KEY",
+	"EMAIL_FROM",
+	// v5 H8 / M16: support channels and the status page in catalog features.
+	"SUPPORT_EMAIL",
+	"SUPPORT_DISCORD_URL",
+	"STATUS_PAGE_URL",
+	// v4/v5 operator knobs the API reads (each optional).
+	"MAX_SERVERS_PER_USER",
+	"CORS_EXTRA_ORIGINS",
+	"NATIVE_APP_ORIGINS",
+	"AUTH_COOKIE_SAME_SITE",
+	"AGENT_IP_BINDING",
+	"WAKER_SERVER_IDS",
 ];
 /**
  * Variables the web app is built with when set (Next.js inlines
  * `NEXT_PUBLIC_*` at build time). Unset ones are left out, so the web env
  * (and the build) of an existing deploy does not change.
  */
-export const WEB_PASSTHROUGH = ["NEXT_PUBLIC_TURNSTILE_SITE_KEY"] as const;
+export const WEB_PASSTHROUGH = [
+	"NEXT_PUBLIC_TURNSTILE_SITE_KEY",
+	// v5 B8/H9: absolute site URL (metadataBase) and the docs site; the docs
+	// URL defaults to https://<PLATFORM_DOCS_HOST> when the docs are deployed.
+	"NEXT_PUBLIC_SITE_URL",
+	"NEXT_PUBLIC_DOCS_URL",
+	// v5 B6: the web renders the legal templates on the server.
+	"LEGAL_COMPANY_NAME",
+	"LEGAL_JURISDICTION",
+	"LEGAL_CONTACT_EMAIL",
+	"LEGAL_EFFECTIVE_DATE",
+] as const;
+/** Variables the docs site is built with when set. */
+export const DOCS_PASSTHROUGH = [
+	"NEXT_PUBLIC_DOCS_GITHUB_REPO",
+	"NEXT_PUBLIC_DOCS_GITHUB_BRANCH",
+] as const;
 /** Prefixes copied from the deploy environment into the API env. */
 const API_PASSTHROUGH_PREFIXES = [
 	"POLAR_",
@@ -102,7 +153,16 @@ const API_PASSTHROUGH_PREFIXES = [
 	"EVLOG_",
 	// v4 F2: offsite game backups (the operator creates the bucket).
 	"BACKUP_S3_",
+	// v5 B6: legal template placeholders (`LEGAL_ENV` in @alchemy/shared/legal).
+	"LEGAL_",
+	// v5 B5: Hetzner account limits of the capacity gauge (`HETZNER_LIMIT_ENV`).
+	"HETZNER_LIMIT_",
 ];
+/**
+ * e2e/test seams (v5 H12) that must never reach a production API, whether
+ * passed through or set with `PLATFORM_API_ENV_*`: the plan fails instead.
+ */
+const FORBIDDEN_API_ENV = [/^E2E_/, /^NOTIFY_ALLOW_PRIVATE_HOSTS$/];
 /** `PLATFORM_API_ENV_<NAME>=value` -> `<NAME>=value` in the API env. */
 const API_ENV_PREFIX = "PLATFORM_API_ENV_";
 
@@ -149,6 +209,10 @@ export interface PlatformInputs {
 	readonly destroyState: boolean;
 	readonly dnsZone: string | undefined;
 	readonly dnsZoneId: string | undefined;
+	/** v5 B8: env of the docs unit; null when the docs site is not deployed. */
+	readonly docsEnv: Record<string, string> | null;
+	/** v5 B8: `PLATFORM_DOCS_HOST` (docs.<domain>); undefined = no docs site. */
+	readonly docsHost: string | undefined;
 	readonly domain: string;
 	readonly gitToken: string | undefined;
 	readonly location: string;
@@ -162,6 +226,8 @@ export interface PlatformInputs {
 	/** `TimeoutStopSec` of the supervisor: `PROVISIONER_DRAIN_MS` + 60 s (v3 H12). */
 	readonly stopTimeoutSec: number;
 	readonly wakers: WakerInputs;
+	/** v5 H5: locations whose waker type is set explicitly (an existing waker otherwise keeps its type). */
+	readonly wakerTypeConfigured: LocationId[];
 	/** Operator warnings printed at plan time. */
 	readonly warnings: string[];
 	/** Env of the web unit (see {@link collectWebEnv}). */
@@ -238,6 +304,14 @@ export const collectApiEnv = (
 	};
 	requireEnv(apiEnv, "DATABASE_URL");
 	requireEnv(apiEnv, "BETTER_AUTH_SECRET");
+	const forbidden = Object.keys(overrides).filter((key) =>
+		FORBIDDEN_API_ENV.some((pattern) => pattern.test(key))
+	);
+	if (forbidden.length > 0) {
+		throw new Error(
+			`Platform stack: ${forbidden.join(", ")} are test-only seams and must not be set on the production API`
+		);
+	}
 	// v4 F2: a partial or malformed BACKUP_S3_* set would crash the API at
 	// boot; fail the deploy at plan time instead.
 	try {
@@ -251,15 +325,21 @@ export const collectApiEnv = (
 	return apiEnv;
 };
 
-/** Environment of the Next.js web unit. */
+/**
+ * Environment of the Next.js web unit. With a docs host (v5 B8) the web's
+ * Docs links point at it unless NEXT_PUBLIC_DOCS_URL is set explicitly.
+ */
 export const collectWebEnv = (
 	env: NodeJS.ProcessEnv,
-	hosts: { apiHost: string }
+	hosts: { apiHost: string; docsHost?: string | undefined }
 ): Record<string, string> => {
 	const webEnv: Record<string, string> = {
 		NEXT_PUBLIC_SERVER_URL: `https://${hosts.apiHost}`,
 		NODE_ENV: "production",
 	};
+	if (hosts.docsHost) {
+		webEnv.NEXT_PUBLIC_DOCS_URL = `https://${hosts.docsHost}`;
+	}
 	for (const key of WEB_PASSTHROUGH) {
 		const value = optional(env, key);
 		if (value) {
@@ -267,6 +347,24 @@ export const collectWebEnv = (
 		}
 	}
 	return webEnv;
+};
+
+/** Environment of the docs unit (v5 B8): its own public URL plus the docs knobs. */
+export const collectDocsEnv = (
+	env: NodeJS.ProcessEnv,
+	hosts: { docsHost: string }
+): Record<string, string> => {
+	const docsEnv: Record<string, string> = {
+		NEXT_PUBLIC_DOCS_URL: `https://${hosts.docsHost}`,
+		NODE_ENV: "production",
+	};
+	for (const key of DOCS_PASSTHROUGH) {
+		const value = optional(env, key);
+		if (value) {
+			docsEnv[key] = value;
+		}
+	}
+	return docsEnv;
 };
 
 const defaultWakerServerType = (location: LocationId): string =>
@@ -307,20 +405,51 @@ const parseWakerServerTypes = (
 	return { all, byLocation };
 };
 
+/** One entry of `PLATFORM_WAKER_LOCATIONS`: a location, or a network zone name. */
+const parseWakerLocation = (item: string): LocationId => {
+	const lowered = item.toLowerCase();
+	const zone = NetworkZoneSchema.safeParse(lowered);
+	if (zone.success) {
+		return ZONE_WAKER_LOCATION[zone.data];
+	}
+	const parsed = LocationIdSchema.safeParse(lowered);
+	if (!parsed.success) {
+		throw new Error(
+			`PLATFORM_WAKER_LOCATIONS: unknown location "${item}" (expected one of ${LocationIdSchema.options.join(", ")}, or a network zone: ${NetworkZoneSchema.options.join(", ")})`
+		);
+	}
+	return parsed.data;
+};
+
+/**
+ * v5 H5: a Floating IP can be routed to any VM in its network zone, so one
+ * waker per zone serves every location of it. Two wakers in one zone would
+ * double the fixed cost and split the servers between them.
+ */
+const assertOneWakerPerZone = (locations: readonly LocationId[]): void => {
+	const byZone = new Map<NetworkZone, LocationId>();
+	for (const location of locations) {
+		const zone = networkZoneOf(location);
+		const other = byZone.get(zone);
+		if (other) {
+			throw new Error(
+				`PLATFORM_WAKER_LOCATIONS: ${other} and ${location} are both in network zone ${zone}; one waker serves every location of a zone, list only one of them`
+			);
+		}
+		byZone.set(zone, location);
+	}
+};
+
 /** Parse the wake-on-connect inputs (PLATFORM_WAKER_LOCATIONS, PLATFORM_WAKER_SERVER_TYPE, WAKER_TOKEN). */
 export const readWakerInputs = (env: NodeJS.ProcessEnv): WakerInputs => {
 	const locations: LocationId[] = [];
 	for (const item of splitList(env.PLATFORM_WAKER_LOCATIONS)) {
-		const parsed = LocationIdSchema.safeParse(item.toLowerCase());
-		if (!parsed.success) {
-			throw new Error(
-				`PLATFORM_WAKER_LOCATIONS: unknown location "${item}" (expected one of ${LocationIdSchema.options.join(", ")})`
-			);
-		}
-		if (!locations.includes(parsed.data)) {
-			locations.push(parsed.data);
+		const location = parseWakerLocation(item);
+		if (!locations.includes(location)) {
+			locations.push(location);
 		}
 	}
+	assertOneWakerPerZone(locations);
 	const token = optional(env, "WAKER_TOKEN");
 	if (locations.length > 0 && (token?.length ?? 0) < MIN_WAKER_TOKEN_LENGTH) {
 		throw new Error(
@@ -339,6 +468,89 @@ export const readWakerInputs = (env: NodeJS.ProcessEnv): WakerInputs => {
 		token,
 	};
 };
+
+/** Locations whose waker type was set with PLATFORM_WAKER_SERVER_TYPE (explicit wins). */
+export const configuredWakerTypeLocations = (
+	env: NodeJS.ProcessEnv
+): LocationId[] => {
+	const types = parseWakerServerTypes(env.PLATFORM_WAKER_SERVER_TYPE);
+	return types.all
+		? [...LocationIdSchema.options]
+		: [...types.byLocation.keys()];
+};
+
+/**
+ * v5 H5: the type each waker is deployed with. An explicitly configured
+ * type wins; otherwise an existing waker keeps the type it runs (a type
+ * change replaces the VM: new id, every Floating IP must be re-pointed);
+ * a new waker gets the first in-stock candidate of
+ * {@link WAKER_SERVER_TYPE_CANDIDATES} (the static default without stock
+ * data).
+ */
+export const resolveWakerNodes = (
+	nodes: readonly WakerNodeInputs[],
+	context: {
+		readonly configured: readonly LocationId[];
+		readonly existing: Readonly<Partial<Record<LocationId, string>>>;
+		readonly now?: Date;
+		readonly stock: HetznerServerTypesResponse | undefined;
+	}
+): WakerNodeInputs[] =>
+	nodes.map((node) => {
+		if (context.configured.includes(node.location)) {
+			return node;
+		}
+		const existing = context.existing[node.location];
+		if (existing) {
+			return { ...node, serverType: existing };
+		}
+		if (!context.stock) {
+			return node;
+		}
+		return {
+			...node,
+			serverType: pickServerType(
+				WAKER_SERVER_TYPE_CANDIDATES[node.location],
+				node.location,
+				context.stock,
+				context.now
+			),
+		};
+	});
+
+interface ApiServer {
+	labels?: Record<string, string>;
+	server_type?: { name?: string };
+}
+
+/** Server types of the existing waker VMs in the platform project, by location. */
+export async function fetchExistingWakerTypes(
+	options: HetznerClientOptions
+): Promise<Partial<Record<LocationId, string>>> {
+	const servers = await hetznerList<ApiServer>("/servers", "servers", options, {
+		label_selector: labelSelector({ "alchemy-game-cloud/role": "waker" }),
+	});
+	const types: Partial<Record<LocationId, string>> = {};
+	for (const server of servers) {
+		const location = LocationIdSchema.safeParse(
+			server.labels?.["alchemy-game-cloud/location"]
+		);
+		const type = server.server_type?.name;
+		if (location.success && type) {
+			types[location.data] = type;
+		}
+	}
+	return types;
+}
+
+/** Live stock of every server type (`GET /v1/server_types`). */
+export async function fetchServerTypeStock(
+	options: HetznerClientOptions
+): Promise<HetznerServerTypesResponse> {
+	return HetznerServerTypesResponseSchema.parse(
+		await hetznerGet("/server_types", options, { per_page: 50 })
+	);
+}
 
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
 
@@ -391,6 +603,48 @@ export const platformWarnings = (
 	return warnings;
 };
 
+/** The locations of a network zone (for messages). */
+const zoneLocations = (zone: NetworkZone): string =>
+	LOCATION_LIST.filter((location) => location.networkZone === zone)
+		.map((location) => location.id)
+		.join(", ");
+
+/**
+ * v5 plan-time warnings (separate from {@link platformWarnings}): missing
+ * production wiring (B8) and wakers outside the launch zones (H5).
+ */
+export const launchWarnings = (
+	env: NodeJS.ProcessEnv,
+	inputs: { docsHost: string | undefined; wakers: WakerInputs }
+): string[] => {
+	const warnings: string[] = [];
+	if (!optional(env, "RESEND_API_KEY")) {
+		warnings.push(
+			"RESEND_API_KEY is not set: the production API requires email verification but can only write the verification links to its log, so nobody can finish signing up. Set RESEND_API_KEY and EMAIL_FROM."
+		);
+	} else if (!optional(env, "EMAIL_FROM")) {
+		warnings.push(
+			"EMAIL_FROM is not set: verification emails go out from the API's default sender. Set it to an address of a domain verified in Resend."
+		);
+	}
+	if (!(inputs.docsHost || optional(env, "NEXT_PUBLIC_DOCS_URL"))) {
+		warnings.push(
+			"PLATFORM_DOCS_HOST is not set: the docs site is not deployed and the web app's Docs links have no target. Set PLATFORM_DOCS_HOST (e.g. docs.<domain>) or NEXT_PUBLIC_DOCS_URL."
+		);
+	}
+	for (const node of inputs.wakers.nodes) {
+		const zone = networkZoneOf(node.location);
+		if (
+			!(LAUNCH_WAKER_NETWORK_ZONES as readonly NetworkZone[]).includes(zone)
+		) {
+			warnings.push(
+				`Waker in ${node.location}: network zone ${zone} (${zoneLocations(zone)}) is not a launch zone; its VM is a fixed monthly cost. Deploy it only once the zone has a paid static-IP server.`
+			);
+		}
+	}
+	return warnings;
+};
+
 export const readPlatformInputs = (
 	env: NodeJS.ProcessEnv = process.env
 ): PlatformInputs => {
@@ -403,6 +657,8 @@ export const readPlatformInputs = (
 	}
 	const apiEnv = collectApiEnv(env, { apiHost, appHost });
 	const backup = readBackupInputs(env);
+	const docsHost = optional(env, "PLATFORM_DOCS_HOST")?.toLowerCase();
+	const wakers = readWakerInputs(env);
 	return {
 		acmeEmail: optional(env, "PLATFORM_ACME_EMAIL"),
 		apiEnv,
@@ -412,6 +668,8 @@ export const readPlatformInputs = (
 		destroyState: env.PLATFORM_DESTROY_STATE === "true",
 		dnsZone: optional(env, "PLATFORM_DNS_ZONE"),
 		dnsZoneId: optional(env, "PLATFORM_DNS_ZONE_ID"),
+		docsEnv: docsHost ? collectDocsEnv(env, { docsHost }) : null,
+		docsHost,
 		domain,
 		gitToken: optional(env, "PLATFORM_GIT_TOKEN"),
 		location: optional(env, "PLATFORM_LOCATION") ?? "nbg1",
@@ -426,9 +684,13 @@ export const readPlatformInputs = (
 		sshKeys: splitList(env.PLATFORM_SSH_KEYS),
 		stateVolumeGb,
 		stopTimeoutSec: supervisorStopTimeoutSec(provisionerDrainMs(apiEnv)),
-		wakers: readWakerInputs(env),
-		warnings: platformWarnings(env, backup),
-		webEnv: collectWebEnv(env, { apiHost }),
+		wakers,
+		wakerTypeConfigured: configuredWakerTypeLocations(env),
+		warnings: [
+			...platformWarnings(env, backup),
+			...launchWarnings(env, { docsHost, wakers }),
+		],
+		webEnv: collectWebEnv(env, { apiHost, docsHost }),
 	};
 };
 
@@ -523,11 +785,98 @@ const deployWaker = (
 		return { ipv4: server.ipv4, serverId: server.id };
 	});
 
+/**
+ * v5 H5: waker types at plan time (existing type kept, in-stock candidate
+ * for a new one). A failed lookup is a warning, never a failed deploy: the
+ * configured/static types are used instead.
+ */
+const planWakerNodes = (inputs: PlatformInputs) =>
+	Effect.gen(function* () {
+		const token = process.env.HCLOUD_TOKEN?.trim();
+		const { nodes } = inputs.wakers;
+		if (!(token && inputs.wakers.token) || nodes.length === 0) {
+			return nodes;
+		}
+		const lookup = yield* Effect.tryPromise(() =>
+			Promise.all([
+				fetchExistingWakerTypes({ token }),
+				fetchServerTypeStock({ token }),
+			])
+		).pipe(
+			Effect.catch((error) =>
+				Effect.logWarning(
+					`Waker type lookup failed, using the configured/default types: ${String(error)}`
+				).pipe(Effect.as(undefined))
+			)
+		);
+		if (!lookup) {
+			return nodes;
+		}
+		const [existing, stock] = lookup;
+		return resolveWakerNodes(nodes, {
+			configured: inputs.wakerTypeConfigured,
+			existing,
+			stock,
+		});
+	});
+
+/**
+ * v5 H6: the game-server DNS zone (`GS_DNS_ZONE`) must exist in the
+ * customer project, because the provisioner looks it up with that token.
+ * Checked at plan time so a wrong project fails the platform deploy with a
+ * readable message instead of every game server deploy.
+ */
+const checkGameDnsZone = (apiEnv: Record<string, string>) =>
+	apiEnv.GS_DNS_ZONE
+		? lookupZone(apiEnv.GS_DNS_ZONE, {
+				token: apiEnv.HCLOUD_TOKEN,
+				zoneIdOverride: apiEnv.GS_DNS_ZONE_ID,
+			}).pipe(Effect.asVoid)
+		: Effect.void;
+
+/** A records of the platform hosts (app, api and docs) in PLATFORM_DNS_ZONE. */
+const declarePlatformDns = Effect.fn(function* (
+	inputs: PlatformInputs,
+	controlIpv4: Output<string>,
+	labels: Record<string, string>
+) {
+	if (!inputs.dnsZone) {
+		return;
+	}
+	const zone = yield* lookupZone(inputs.dnsZone, {
+		zoneIdOverride: inputs.dnsZoneId,
+	});
+	const hosts: [string, string][] = [
+		["AppDns", inputs.appHost],
+		["ApiDns", inputs.apiHost],
+	];
+	if (inputs.docsHost) {
+		hosts.push(["DocsDns", inputs.docsHost]);
+	}
+	for (const [id, host] of hosts) {
+		const suffix = `.${zone.name}`;
+		if (!(host === zone.name || host.endsWith(suffix))) {
+			throw new Error(`${host} is not inside DNS zone ${zone.name}`);
+		}
+		const name = host === zone.name ? "@" : host.slice(0, -suffix.length);
+		yield* RecordSet(id, {
+			labels,
+			name,
+			records: [{ value: controlIpv4 as unknown as string }],
+			ttl: 300,
+			type: "A",
+			zone: { zoneId: zone.zoneId },
+		});
+	}
+});
+
 const platformProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readPlatformInputs());
 	for (const warning of inputs.warnings) {
 		yield* Effect.logWarning(warning);
 	}
+	yield* checkGameDnsZone(inputs.apiEnv);
+	const wakerNodes = yield* planWakerNodes(inputs);
 	const labels = { "alchemy-game-cloud/role": "control-plane" };
 
 	const firewall = yield* Firewall("ControlFirewall", {
@@ -588,6 +937,11 @@ const platformProgram = Effect.gen(function* () {
 		server: control,
 	});
 
+	// v5 B8: the docs site next to the web app (Caddy serves docs.<domain>).
+	const docs = inputs.docsEnv
+		? yield* DocsSite("Docs", { env: inputs.docsEnv, server: control })
+		: undefined;
+
 	// Values that depend on resource outputs are folded in lazily.
 	const apiEnvB64 = mapOutput(controlIpv4, (ip) =>
 		toBase64Json({
@@ -605,6 +959,12 @@ const platformProgram = Effect.gen(function* () {
 				PLATFORM_API_HOST: inputs.apiHost,
 				PLATFORM_APP_HOST: inputs.appHost,
 				// Restic + Mongo credentials of the backup timers ("" = off).
+				...(inputs.docsHost
+					? {
+							PLATFORM_DOCS_HOST: inputs.docsHost,
+							PLATFORM_DOCS_PORT: String(DOCS_PORT),
+						}
+					: {}),
 				PLATFORM_BACKUP_ENV_B64: inputs.backup
 					? Buffer.from(
 							JSON.stringify({
@@ -628,7 +988,7 @@ const platformProgram = Effect.gen(function* () {
 	const wakers: Record<string, { ipv4: unknown; serverId: unknown }> = {};
 	const wakerToken = inputs.wakers.token;
 	if (wakerToken) {
-		for (const node of inputs.wakers.nodes) {
+		for (const node of wakerNodes) {
 			wakers[node.location] = yield* deployWaker(node, {
 				apiHost: inputs.apiHost,
 				sshAllowedCidrs: inputs.sshAllowedCidrs,
@@ -638,29 +998,7 @@ const platformProgram = Effect.gen(function* () {
 		}
 	}
 
-	if (inputs.dnsZone) {
-		const zone = yield* lookupZone(inputs.dnsZone, {
-			zoneIdOverride: inputs.dnsZoneId,
-		});
-		for (const [id, host] of [
-			["AppDns", inputs.appHost],
-			["ApiDns", inputs.apiHost],
-		] as const) {
-			const suffix = `.${zone.name}`;
-			if (!(host === zone.name || host.endsWith(suffix))) {
-				throw new Error(`${host} is not inside DNS zone ${zone.name}`);
-			}
-			const name = host === zone.name ? "@" : host.slice(0, -suffix.length);
-			yield* RecordSet(id, {
-				labels,
-				name,
-				records: [{ value: controlIpv4 as unknown as string }],
-				ttl: 300,
-				type: "A",
-				zone: { zoneId: zone.zoneId },
-			});
-		}
-	}
+	yield* declarePlatformDns(inputs, controlIpv4, labels);
 
 	return {
 		apiUrl: `https://${inputs.apiHost}`,
@@ -668,6 +1006,9 @@ const platformProgram = Effect.gen(function* () {
 		controlIpv4: control.ipv4,
 		controlIpv6: control.ipv6,
 		controlServerId: control.id,
+		/** v5 B8: the docs site, null when PLATFORM_DOCS_HOST is not set. */
+		docsUnit: docs?.service?.unitName ?? null,
+		docsUrl: inputs.docsHost ? `https://${inputs.docsHost}` : null,
 		stateVolumeId: stateVolume.id,
 		supervisorUnit: supervisor.unitName,
 		/** Waker VMs by location (wake-on-connect). */

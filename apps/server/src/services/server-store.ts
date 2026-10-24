@@ -9,6 +9,7 @@ import type { GameServerDto } from "@alchemy/shared/api";
 import type { ServerAccess } from "@alchemy/shared/permissions";
 import type { QueryFilter, UpdateQuery } from "mongoose";
 
+import { dtoForCurrentClient } from "../lib/client-capabilities";
 import type { ServerBus } from "../realtime/bus";
 
 /**
@@ -29,8 +30,21 @@ export class ServerStore {
 		this.agentBuildId = options.agentBuildId ?? null;
 	}
 
-	/** Public DTO as seen with `access` (default: the owner's). */
+	/**
+	 * Public DTO as seen with `access` (default: the owner's), mapped for
+	 * the calling client (v5: pre-v5 clients never see v5 plan ids).
+	 */
 	toDto(
+		server:
+			| GameServerDoc
+			| (GameServerFields & { _id: { toString: () => string } }),
+		access?: ServerAccess
+	): GameServerDto {
+		return dtoForCurrentClient(this.fullDto(server, access));
+	}
+
+	/** The unmapped DTO (bus frames; each socket maps it for its client). */
+	fullDto(
 		server:
 			| GameServerDoc
 			| (GameServerFields & { _id: { toString: () => string } }),
@@ -74,7 +88,7 @@ export class ServerStore {
 
 	publish(doc: GameServerDoc): void {
 		this.bus.publish(doc._id.toString(), {
-			server: this.toDto(doc),
+			server: this.fullDto(doc),
 			type: "server",
 		});
 	}

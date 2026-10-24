@@ -207,6 +207,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		onConfig: (next) => {
 			applySftp(next?.sftp);
 		},
+		pidFile: config.e2ePidFile,
 		stateDir: config.stateDir,
 	});
 	const players = new PlayerTracker({

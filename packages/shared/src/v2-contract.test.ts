@@ -238,13 +238,14 @@ describe("plan change", () => {
 	});
 
 	test("location and same-plan checks", () => {
+		// v5 B1: Titan is no longer sold, so even a same-location move to it is refused.
 		const unavailable = validatePlanChange({
 			current: PLANS.inferno,
 			game,
 			location: "ash",
 			target: PLANS.titan,
 		});
-		expect(unavailable.ok).toBe(true);
+		expect(unavailable.ok ? null : unavailable.code).toBe("not_sellable");
 		const cx = validatePlanChange({
 			current: PLANS.inferno,
 			game,

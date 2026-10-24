@@ -57,7 +57,7 @@ const driver: ProvisionDriver =
 				resolveWakerServerId: (location) =>
 					resolveWakerServerId(config, location),
 				sshKeys: config.sshKeys,
-				stableIp: process.env.GS_STABLE_IP !== "false",
+				stableIp: config.stableIp,
 			})
 		: new LocalDriver({
 				// Local agents run from source: report the build the API compares against.

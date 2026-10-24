@@ -5,6 +5,7 @@ import type { EvlogVariables } from "evlog/hono";
 import type { BillingService } from "./billing/service";
 import type { AppConfig } from "./config";
 import type { EmailTransport } from "./lib/email";
+import type { HetznerAvailability } from "./lib/hetzner-availability";
 import type { TokenBucketLimiter } from "./lib/rate-limit";
 import type { UploadSlots } from "./lib/upload-slots";
 import type { Notifier } from "./notifications/notifier";
@@ -12,6 +13,7 @@ import type { JobQueue } from "./provisioner/queue";
 import type { ServerBus } from "./realtime/bus";
 import type { Scheduler } from "./scheduler/scheduler";
 import type { ApiKeyService } from "./services/api-keys";
+import type { CapacityGauge } from "./services/capacity-gauge";
 import type { DomainService } from "./services/domains";
 import type { FleetService } from "./services/fleet";
 import type { MetricsService } from "./services/metrics";
@@ -49,8 +51,12 @@ export interface AppDeps {
 	/** v4 F3: personal API keys (Better Auth apiKey plugin). */
 	apiKeys: ApiKeyService;
 	auth: Auth;
+	/** v5 B3: live Hetzner stock per plan × location. */
+	availability: HetznerAvailability;
 	billing: BillingService;
 	bus: ServerBus;
+	/** v5 B5: Hetzner account limits gauge. */
+	capacity: CapacityGauge;
 	config: AppConfig;
 	/** v4 F5: custom domains. */
 	domains: DomainService;
