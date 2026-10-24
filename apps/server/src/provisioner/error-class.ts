@@ -33,7 +33,8 @@ export function classifyJobError(message: string): JobErrorClass {
 }
 
 /** v5 B3: an account limit was hit; retrying does not free it. */
-const ACCOUNT_LIMIT = /resource_limit_exceeded|limit (?:reached|exceeded)|quota/i;
+const ACCOUNT_LIMIT =
+	/resource_limit_exceeded|limit (?:reached|exceeded)|quota/i;
 /** v5 B3: Hetzner has no stock of the server type in the location. */
 const NO_STOCK =
 	/resource_unavailable|server type .*(?:unavailable|deprecated)|unavailable in (?:this )?location|placement|PreconditionFailed/i;

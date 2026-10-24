@@ -42,6 +42,7 @@ import {
 	createGameServer,
 	createTestApp,
 	createUser,
+	realAuth,
 	testConfig,
 } from "./helpers/app";
 import { startTestMongo, type TestMongo } from "./helpers/mongo";
@@ -923,5 +924,43 @@ describe("v5 capacity-delayed wakes (B3)", () => {
 		const done = await ProvisionJob.findOne({}).lean();
 		expect(done?.status).toBe("failed");
 		expect(done?.attempts).toBe(1);
+	});
+});
+
+describe("v5 sign-up consent (B6, real Better Auth)", () => {
+	itMongo("email sign-up needs the current terms and stores them", async () => {
+		const auth = realAuth(testConfig());
+		const signUp = (body: Record<string, unknown>) =>
+			auth.handler(
+				new Request("https://api.test/api/auth/sign-up/email", {
+					body: JSON.stringify({
+						email: "new@example.test",
+						name: "New",
+						password: "correct horse battery",
+						...body,
+					}),
+					headers: {
+						"content-type": "application/json",
+						origin: "https://app.test",
+					},
+					method: "POST",
+				})
+			);
+		const missing = await signUp({});
+		expect(missing.status).toBe(400);
+		expect(await missing.json()).toMatchObject({ code: "consent_required" });
+		const outdated = await signUp({
+			acceptTerms: true,
+			termsVersion: "2020-01-01",
+		});
+		expect(outdated.status).toBe(400);
+		const ok = await signUp({ acceptTerms: true, termsVersion: LEGAL_VERSION });
+		expect(ok.status).toBe(200);
+		const row = await mongoose.connection
+			.collection("user")
+			.findOne({ email: "new@example.test" });
+		expect(row?.termsVersion).toBe(LEGAL_VERSION);
+		expect(row?.termsAcceptedAt).toBeInstanceOf(Date);
+		expect(row?.acceptTerms).toBeUndefined();
 	});
 });

@@ -2,6 +2,11 @@ import { resolve } from "node:path";
 
 import { parsePolarProducts } from "@alchemy/auth/lib/payments";
 import {
+	type CapacityResource,
+	CapacityResourceSchema,
+	HETZNER_LIMIT_ENV,
+} from "@alchemy/shared/availability";
+import {
 	type BackupS3Config,
 	parseBackupS3Config,
 } from "@alchemy/shared/backups-offsite";
@@ -9,11 +14,6 @@ import {
 	DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
 	parseAdminEmails,
 } from "@alchemy/shared/fleet";
-import {
-	type CapacityResource,
-	CapacityResourceSchema,
-	HETZNER_LIMIT_ENV,
-} from "@alchemy/shared/availability";
 import { type LegalConfig, legalConfigFromEnv } from "@alchemy/shared/legal";
 import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
 
@@ -62,10 +62,17 @@ export interface AppConfig {
 	};
 	/** Sender of invitation emails (with `resendApiKey`). */
 	emailFrom: string | null;
+	/**
+	 * v5 B4: shared game Firewall ids (GS_GAME_FIREWALL_IDS, raw); null =
+	 * looked up by label.
+	 */
+	gameFirewallIds: string | null;
 	googleApiKey: string | null;
 	hcloudToken: string | null;
 	/** v5 B5: Hetzner account limits (HETZNER_LIMIT_*); absent = unknown. */
 	hetznerLimits: Partial<Record<CapacityResource, number>>;
+	/** v5 M3: see `provisionerMaxConcurrentJobs`. */
+	hetznerRateLimitReserve: number;
 	/** v5 B6: legal template placeholders (LEGAL_*). */
 	legal: LegalConfig;
 	maxServersPerUser: number;
@@ -89,13 +96,6 @@ export interface AppConfig {
 	 * requests (HETZNER_RATE_LIMIT_RESERVE) only wakes are started.
 	 */
 	provisionerMaxConcurrentJobs: number;
-	/** v5 M3: see `provisionerMaxConcurrentJobs`. */
-	hetznerRateLimitReserve: number;
-	/**
-	 * v5 B4: shared game Firewall ids (GS_GAME_FIREWALL_IDS, raw); null =
-	 * looked up by label.
-	 */
-	gameFirewallIds: string | null;
 	/** http(s) base URL agents dial. */
 	publicApiUrl: string;
 	/** Public base URL of the web app (invite links). */
@@ -184,7 +184,12 @@ export function parseHetznerLimits(
 	for (const resource of CapacityResourceSchema.options) {
 		const raw = env[HETZNER_LIMIT_ENV[resource]];
 		const value = typeof raw === "number" ? raw : Number(raw);
-		if (raw !== undefined && raw !== "" && Number.isInteger(value) && value > 0) {
+		if (
+			raw !== undefined &&
+			raw !== "" &&
+			Number.isInteger(value) &&
+			value > 0
+		) {
 			limits[resource] = value;
 		}
 	}
@@ -198,7 +203,10 @@ const truthy = (value: string | undefined | null): boolean =>
 export function parseE2eConfig(
 	env: Pick<
 		CoercedEnvSchema,
-		"E2E_MAIL_SINK_URL" | "E2E_TEST_ROUTES" | "NODE_ENV" | "NOTIFY_ALLOW_PRIVATE_HOSTS"
+		| "E2E_MAIL_SINK_URL"
+		| "E2E_TEST_ROUTES"
+		| "NODE_ENV"
+		| "NOTIFY_ALLOW_PRIVATE_HOSTS"
 	>
 ): AppConfig["e2e"] {
 	const e2e = {
@@ -250,13 +258,15 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		databaseUrl: env.DATABASE_URL,
 		dnsZone: blank(env.GS_DNS_ZONE),
 		e2e: parseE2eConfig(env),
-		gameFirewallIds: blank(env.GS_GAME_FIREWALL_IDS),
 		emailFrom: blank(env.EMAIL_FROM),
+		gameFirewallIds: blank(env.GS_GAME_FIREWALL_IDS),
 		googleApiKey: blank(env.GOOGLE_GENERATIVE_AI_API_KEY),
 		hcloudToken: blank(env.HCLOUD_TOKEN),
+		hetznerLimits: parseHetznerLimits(
+			env as unknown as Record<string, unknown>
+		),
 		hetznerRateLimitReserve:
 			env.HETZNER_RATE_LIMIT_RESERVE ?? DEFAULT_HETZNER_RATE_LIMIT_RESERVE,
-		hetznerLimits: parseHetznerLimits(env as unknown as Record<string, unknown>),
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
 		),

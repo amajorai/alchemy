@@ -273,6 +273,39 @@ function destroyedFields(now: Date): Record<string, unknown> {
 	};
 }
 
+/** Address and Hetzner fields a successful job reported. */
+function driverResultFields(result: DriverResult): Record<string, unknown> {
+	const set: Record<string, unknown> = {};
+	for (const key of ["ipv4", "ipv6", "hostname"] as const) {
+		if (result[key] !== undefined) {
+			set[key] = result[key];
+		}
+	}
+	for (const [key, value] of Object.entries(result.hetzner ?? {})) {
+		set[`hetzner.${key}`] = value;
+	}
+	return set;
+}
+
+/** v5 B3: a hit account limit does not free itself; never retry it. */
+function accountLimitHit(
+	job: Pick<ProvisionJobDoc, "action" | "serverId">,
+	jobLog: Pick<JobLog, "line">,
+	message: string
+): boolean {
+	if (!isAccountLimitError(message)) {
+		return false;
+	}
+	jobLog.line(
+		"Hetzner account limit reached: not retrying (raise the limit, then retry)"
+	);
+	log.error("hetzner account limit hit by a provision job", {
+		action: job.action,
+		serverId: job.serverId.toString(),
+	});
+	return true;
+}
+
 /**
  * v5 H3/B3: VM lifetime fields after a successful job. A VM-starting job
  * records `vmCreatedAt` (the job's start) when no VM was recorded; a job
@@ -282,10 +315,12 @@ function destroyedFields(now: Date): Record<string, unknown> {
  */
 export function vmLifetimeFields(
 	job: Pick<ProvisionJobDoc, "action" | "scope" | "startedAt">,
-	server: Pick<
-		GameServerFields,
-		"billing" | "planId" | "userId" | "vmCreatedAt"
-	> & { _id: { toString: () => string } } | null,
+	server:
+		| (Pick<
+				GameServerFields,
+				"billing" | "planId" | "userId" | "vmCreatedAt"
+		  > & { _id: { toString: () => string } })
+		| null,
 	now = new Date()
 ): { roundUp: VmRoundUp | null; set: Record<string, unknown> } {
 	if (!server || job.scope === "network") {
@@ -756,20 +791,10 @@ export class ProvisionerWorker {
 		const serverId = job.serverId.toString();
 		const jobId = job._id.toString();
 		const fresh = await GameServer.findById(serverId).exec();
-		const set: Record<string, unknown> = {};
-		if (result.ipv4 !== undefined) {
-			set.ipv4 = result.ipv4;
-		}
-		if (result.ipv6 !== undefined) {
-			set.ipv6 = result.ipv6;
-		}
-		if (result.hostname !== undefined) {
-			set.hostname = result.hostname;
-		}
-		Object.assign(set, v2SuccessFields(job, result));
-		for (const [key, value] of Object.entries(result.hetzner ?? {})) {
-			set[`hetzner.${key}`] = value;
-		}
+		const set: Record<string, unknown> = {
+			...driverResultFields(result),
+			...v2SuccessFields(job, result),
+		};
 		if (startsVm(action) && fresh?.agentTokenHashNext) {
 			set.agentTokenHash = fresh.agentTokenHashNext;
 			set.agentTokenHashNext = null;
@@ -831,7 +856,7 @@ export class ProvisionerWorker {
 		error: unknown,
 		aborted: boolean
 	): Promise<void> {
-		const { bus, store } = this.deps;
+		const { bus } = this.deps;
 		const { action } = job;
 		const serverId = job.serverId.toString();
 		const jobId = job._id.toString();
@@ -855,28 +880,12 @@ export class ProvisionerWorker {
 			return;
 		}
 		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
-		if (
-			!aborted &&
-			action === "wake" &&
-			job.scope !== "network" &&
-			isNoStockError(message) &&
-			(await this.waitForCapacity(job, jobLog, message))
-		) {
+		if (await this.handledAsCapacityWait(job, jobLog, message, aborted)) {
 			return;
 		}
-		// v5 B3: a hit account limit does not free itself; never retry it.
-		const accountLimit = isAccountLimitError(message);
-		if (accountLimit) {
-			jobLog.line(
-				"Hetzner account limit reached: not retrying (raise the limit, then retry)"
-			);
-			log.error("hetzner account limit hit by a provision job", {
-				action,
-				serverId,
-			});
-		}
 		const willRetry =
-			!(aborted || accountLimit) && job.attempts < job.maxAttempts;
+			!(aborted || accountLimitHit(job, jobLog, message)) &&
+			job.attempts < job.maxAttempts;
 		let delayMs = retryDelayMs(job.attempts);
 		if (classifyJobError(message) === "provider_rate_limited") {
 			// v4 F4: back off platform-wide, and retry this job after it.
@@ -888,34 +897,7 @@ export class ProvisionerWorker {
 				delayMs = Math.max(delayMs, until.getTime() - Date.now());
 			}
 		}
-		if (job.scope === "network") {
-			// The VM keeps running (or sleeping): only report the failure.
-			await store.update(serverId, {
-				$set: {
-					statusMessage: willRetry
-						? `Network update failed; retrying in ${Math.round(delayMs / 1000)}s`
-						: `Network update failed: ${message.slice(0, 300)}`,
-					...(willRetry ? {} : { agentTokenHashNext: null }),
-				},
-			});
-		} else {
-			const next = statusAfterFailure(action, message, {
-				attempt: job.attempts,
-				delayMs,
-				maxAttempts: job.maxAttempts,
-				willRetry,
-			});
-			await store.update(serverId, {
-				$set: {
-					...next,
-					// A job that failed for good ends any plan change in progress
-					// (planId already holds the target; the next VM start applies it).
-					...(willRetry
-						? {}
-						: { agentTokenHashNext: null, pendingPlanId: null }),
-				},
-			});
-		}
+		await this.recordFailureStatus(job, message, willRetry, delayMs);
 		if (willRetry) {
 			jobLog.line(`Retrying in ${Math.round(delayMs / 1000)}s`);
 			await jobLog.flush();
@@ -947,6 +929,64 @@ export class ProvisionerWorker {
 		}
 	}
 
+	/** Server status after a failed attempt (a network job keeps the VM state). */
+	private async recordFailureStatus(
+		job: ProvisionJobDoc,
+		message: string,
+		willRetry: boolean,
+		delayMs: number
+	): Promise<void> {
+		const { store } = this.deps;
+		const { action } = job;
+		const serverId = job.serverId.toString();
+		if (job.scope === "network") {
+			// The VM keeps running (or sleeping): only report the failure.
+			await store.update(serverId, {
+				$set: {
+					statusMessage: willRetry
+						? `Network update failed; retrying in ${Math.round(delayMs / 1000)}s`
+						: `Network update failed: ${message.slice(0, 300)}`,
+					...(willRetry ? {} : { agentTokenHashNext: null }),
+				},
+			});
+		} else {
+			const next = statusAfterFailure(action, message, {
+				attempt: job.attempts,
+				delayMs,
+				maxAttempts: job.maxAttempts,
+				willRetry,
+			});
+			await store.update(serverId, {
+				$set: {
+					...next,
+					// A job that failed for good ends any plan change in progress
+					// (planId already holds the target; the next VM start applies it).
+					...(willRetry
+						? {}
+						: { agentTokenHashNext: null, pendingPlanId: null }),
+				},
+			});
+		}
+	}
+
+	/** v5 B3: a wake without stock waits for capacity (see `waitForCapacity`). */
+	private async handledAsCapacityWait(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		message: string,
+		aborted: boolean
+	): Promise<boolean> {
+		if (
+			aborted ||
+			job.action !== "wake" ||
+			job.scope === "network" ||
+			!isNoStockError(message)
+		) {
+			return false;
+		}
+		return await this.waitForCapacity(job, jobLog, message);
+	}
+
 	/**
 	 * v5 B3: a wake found no stock of its server type. Requeue it after
 	 * 5, 15 and 60 minutes (attempts not counted, status stays `waking`,
@@ -964,7 +1004,7 @@ export class ProvisionerWorker {
 		const { bus, capacity, store } = this.deps;
 		const serverId = job.serverId.toString();
 		const server = await GameServer.findById(serverId).exec();
-		if (!server || server.desiredState !== "running") {
+		if (server?.desiredState !== "running") {
 			return false;
 		}
 		const now = new Date();

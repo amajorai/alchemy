@@ -9,10 +9,7 @@ import {
 	API_KEY_RATE_LIMIT_WINDOW_MS,
 	API_KEY_START_CHARS,
 } from "@alchemy/shared/api-keys";
-import {
-	LEGAL_VERSION,
-	SignUpConsentSchema,
-} from "@alchemy/shared/legal";
+import { LEGAL_VERSION, SignUpConsentSchema } from "@alchemy/shared/legal";
 import { apiKey } from "@better-auth/api-key";
 import { expo } from "@better-auth/expo";
 import {
@@ -75,17 +72,17 @@ export interface CreateAuthOptions {
 	 */
 	polarProducts?: Record<string, string>;
 	/**
+	 * v5 B6: email sign-ups must send `acceptTerms: true` and the current
+	 * `termsVersion` (`SignUpConsentSchema`); default true.
+	 */
+	requireTermsConsent?: boolean;
+	/**
 	 * Delivers email verification links. When set, sign-up sends one and
 	 * email/password sign-in requires a verified address. Required in
 	 * production; elsewhere, without it email verification is off (invites
 	 * still require a verified address).
 	 */
 	sendVerificationEmail?: (email: VerificationEmail) => Promise<void>;
-	/**
-	 * v5 B6: email sign-ups must send `acceptTerms: true` and the current
-	 * `termsVersion` (`SignUpConsentSchema`); default true.
-	 */
-	requireTermsConsent?: boolean;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
 }
@@ -123,24 +120,27 @@ export function signUpConsentProblem(body: unknown): string | null {
 
 /** v5 B6: the sign-up hook (refuses email sign-ups without consent). */
 function consentHook(required: boolean) {
-	return createAuthMiddleware(async (ctx) => {
+	return createAuthMiddleware((ctx) => {
+		type Result = { context: typeof ctx } | undefined;
 		if (!required || ctx.path !== SIGN_UP_EMAIL_PATH) {
-			return;
+			return Promise.resolve<Result>(undefined);
 		}
 		const problem = signUpConsentProblem(ctx.body);
 		if (problem) {
-			throw new APIError("BAD_REQUEST", {
-				code: CONSENT_REQUIRED_CODE,
-				message: problem,
-				version: LEGAL_VERSION,
-			});
+			return Promise.reject(
+				new APIError("BAD_REQUEST", {
+					code: CONSENT_REQUIRED_CODE,
+					message: problem,
+					version: LEGAL_VERSION,
+				})
+			);
 		}
 		// `acceptTerms` is not a user field: only the version is stored.
 		const { acceptTerms: _accepted, ...body } = ctx.body as Record<
 			string,
 			unknown
 		>;
-		return { context: { ...ctx, body } };
+		return Promise.resolve<Result>({ context: { ...ctx, body } });
 	});
 }
 

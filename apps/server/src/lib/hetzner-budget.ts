@@ -79,7 +79,9 @@ export class HetznerBudget {
 
 	/** Whether the reading is missing or older than {@link BUDGET_STALE_MS}. */
 	isStale(): boolean {
-		return this.reading === null || this.now() - this.reading.at > BUDGET_STALE_MS;
+		return (
+			this.reading === null || this.now() - this.reading.at > BUDGET_STALE_MS
+		);
 	}
 
 	/**
@@ -88,7 +90,7 @@ export class HetznerBudget {
 	 * reset time no longer limits.
 	 */
 	admittedActions(): readonly ProvisionAction[] | null {
-		const reading = this.reading;
+		const { reading } = this;
 		if (!reading || reading.remaining >= this.reserve) {
 			return null;
 		}

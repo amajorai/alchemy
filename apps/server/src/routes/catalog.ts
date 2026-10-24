@@ -1,9 +1,9 @@
 import {
-	CLIENT_CAPABILITIES_HEADER,
 	type CatalogFeatures,
+	CLIENT_CAPABILITIES_HEADER,
 } from "@alchemy/shared/api";
-import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import { GAME_LIST, type GameDefinition } from "@alchemy/shared/games";
+import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import {
 	LOCATION_LIST,
 	type LocationId,
@@ -94,22 +94,22 @@ export function staticIpAddonOffered(
 /** `CatalogResponse.features` (v4, v5 additions). */
 export function catalogFeatures(config: CatalogConfig): CatalogFeatures {
 	return {
+		curseforge: config.curseforgeApiKey !== null,
+		dnsZone: config.dnsZone,
 		legalVersion: LEGAL_VERSION,
+		offsiteBackups: config.backupS3 !== null,
+		publicStatus: config.dnsZone !== null,
+		sftp: true,
 		staticIpAddon: staticIpAddonOffered(config),
 		statusPageUrl: config.support.statusPageUrl,
 		supportDiscordUrl: config.support.discordUrl,
 		supportEmail: config.support.email,
-		waitlist: true,
-		curseforge: config.curseforgeApiKey !== null,
-		dnsZone: config.dnsZone,
-		offsiteBackups: config.backupS3 !== null,
-		publicStatus: config.dnsZone !== null,
-		sftp: true,
 		trial: config.trialEnabled,
 		turnstileSiteKey: config.turnstile.secretKey
 			? config.turnstile.siteKey
 			: null,
 		vanityDomains: config.dnsZone !== null,
+		waitlist: true,
 	};
 }
 

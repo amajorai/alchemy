@@ -11,6 +11,9 @@ const userSchema = new Schema(
 		emailVerified: { default: false, required: true, type: Boolean },
 		image: { type: String },
 		name: { required: true, type: String },
+		// v5 B6: legal consent (Better Auth additionalFields).
+		termsAcceptedAt: { default: null, type: Date },
+		termsVersion: { default: null, type: String },
 		updatedAt: { default: Date.now, required: true, type: Date },
 	},
 	{ collection: "user" }

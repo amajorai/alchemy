@@ -13,13 +13,13 @@ import {
 } from "../src/billing/usage-minimum";
 import { parseE2eConfig } from "../src/config";
 import { plansForClient } from "../src/lib/client-capabilities";
+import type { HetznerReader } from "../src/lib/hetzner-api";
+import { HetznerAvailability } from "../src/lib/hetzner-availability";
+import { HetznerBudget } from "../src/lib/hetzner-budget";
 import {
 	buildRuntimeConfig,
 	cs2PublicAddressArgs,
 } from "../src/lib/runtime-config";
-import type { HetznerReader } from "../src/lib/hetzner-api";
-import { HetznerAvailability } from "../src/lib/hetzner-availability";
-import { HetznerBudget } from "../src/lib/hetzner-budget";
 import {
 	AlchemyDriver,
 	isSshNotReady,
@@ -566,9 +566,9 @@ describe("v5 runtime config (B7 EULA, H1 CS2 address)", () => {
 			ipv4: "203.0.113.7",
 			planId: "blaze" as const,
 		};
-		expect(cs2PublicAddressArgs({ ...cs2, staticIp: true }, "-tickrate 128")).toBe(
-			"-tickrate 128 +net_public_adr 203.0.113.7"
-		);
+		expect(
+			cs2PublicAddressArgs({ ...cs2, staticIp: true }, "-tickrate 128")
+		).toBe("-tickrate 128 +net_public_adr 203.0.113.7");
 		expect(cs2PublicAddressArgs({ ...cs2, staticIp: false }, "")).toBeNull();
 		expect(
 			cs2PublicAddressArgs(

@@ -3,6 +3,7 @@ import {
 	GameServer,
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
+import type { ServerStatus } from "@alchemy/shared/api";
 import {
 	CAPACITY_ALERT_RATIO,
 	type CapacityGaugeDto,
@@ -12,7 +13,6 @@ import {
 	capacityGaugeEntry,
 	capacityNeededForServer,
 } from "@alchemy/shared/availability";
-import type { ServerStatus } from "@alchemy/shared/api";
 import { PLANS, type PlanId } from "@alchemy/shared/plans";
 
 import type { AppConfig } from "../config";

@@ -26,6 +26,7 @@ import {
 	getPlan,
 	isLocationOpen,
 	LOCATIONS,
+	type Plan,
 	planAvailableIn,
 	planSupportsGame,
 	STATIC_IP_ADDON,
@@ -151,57 +152,23 @@ export function createServerRoutes(deps: AppDeps) {
 			plan,
 			staticIp,
 		});
-		// v4 F10: a trial runs free (no checkout), auto-hibernates fast and
-		// is charged against the owner's free hours.
-		const paid = billing.enabled && !input.trial;
-		// v5 B2: in subscription mode the add-on is its own Polar product,
-		// bought once the plan is paid (PATCH staticIp); usage mode meters it.
-		const addonCheckoutLater = paid && staticIp && billing.mode === "subscription";
-		const now = new Date();
-		const server = await createServerDoc(deps, input, user, clientIp(c), {
-			autoHibernate: input.trial
-				? { enabled: true, idleMinutes: TRIAL.idleMinutes }
-				: undefined,
-			autoWake: { enabled: staticIp && !addonCheckoutLater },
-			billing: {
-				mode:
-					input.trial || billing.mode === "disabled" ? "free" : billing.mode,
-				...(addonCheckoutLater ? { staticIpRequested: true } : {}),
-			},
-			desiredState: "running",
-			// v5 B7: accepted with the create (validated above).
-			...(game.eula ? { eula: { acceptedAt: now, acceptedBy: user.id } } : {}),
-			gameId: game.id,
-			location: input.location,
-			name: input.name,
-			planId: plan.id,
-			staticIp: staticIp && !addonCheckoutLater,
-			status: paid ? "pending_payment" : "queued",
-			statusMessage: paid ? "Waiting for payment" : "Queued for provisioning",
-			userId: user.id,
-			// v3 H1: RCON passwords are generated unless the user chose one.
-			variables: fillGeneratedSecrets(
-				game,
-				mergeVariables(game.id, {}, input.variables)
-			).variables,
-		});
+		const { fields, paid } = newServerFields(
+			input,
+			game,
+			plan,
+			user.id,
+			billing
+		);
+		const server = await createServerDoc(
+			deps,
+			input,
+			user,
+			clientIp(c),
+			fields
+		);
 		deps.capacity.invalidate();
 		const serverId = server._id.toString();
-		await logActivity({
-			message: `Server "${server.name}" created (${game.shortName}, ${input.trial ? "free trial" : plan.name}, ${input.location}${staticIp ? ", Static IP" : ""})`,
-			serverId,
-			type: "server.created",
-			userId: user.id,
-		});
-		if (game.eula) {
-			await logActivity({
-				message: `${game.eula.name} accepted`,
-				metadata: { url: game.eula.url },
-				serverId,
-				type: "server.eula_accepted",
-				userId: user.id,
-			});
-		}
+		await logCreated(server, game, plan, input, user.id);
 		if (!paid) {
 			await queue.enqueue(serverId, "deploy");
 			return c.json({ checkoutUrl: null, server: store.toDto(server) }, 201);
@@ -268,57 +235,15 @@ export function createServerRoutes(deps: AppDeps) {
 			type: "server.updated",
 			userId: user.id,
 		});
-		if (addon.disabled) {
-			// The add-on's own subscription (subscription billing) ends with it.
-			await billing.cancelStaticIp(server);
-			await logActivity({
-				message:
-					"Static IP add-on turned off; the address may change when the server wakes",
-				serverId,
-				type: "server.static_ip_disabled",
-				userId: user.id,
-			});
-		} else if (addon.changes.length > 0) {
-			deps.capacity.invalidate();
-			await logActivity({
-				message: "Static IP add-on turned on",
-				serverId,
-				type: "server.static_ip_enabled",
-				userId: user.id,
-			});
-		}
-		if (variablesChanged && hub.isConnected(serverId)) {
-			await applyRuntimeConfig(deps, updated);
-		} else if (network.configChanged && hub.isConnected(serverId)) {
-			// Ports / SFTP: applied without a restart (ports on the next start).
-			await applyRuntimeConfig(deps, updated, { restart: false });
-		}
-		if (
-			input.publicStatus !== undefined ||
-			updated.subdomain !== server.subdomain
-		) {
-			bus.publishPublicStatusChange([server.subdomain, updated.subdomain]);
-		}
-		if (network.redeploy || addon.changes.length > 0) {
-			await queueNetworkRedeploy(
-				deps,
-				updated,
-				[...addon.changes, ...network.changes].join(", ")
-			);
-		}
-		const autoWakeFlipped =
-			(updated.autoWake?.enabled ?? false) !==
-			(server.autoWake?.enabled ?? false);
-		if (
-			autoWakeFlipped &&
-			addon.changes.length === 0 &&
-			(await needsAutoWakeReapply(queue, updated))
-		) {
-			// Re-apply the hibernated stack: moves the Floating IP to / from the waker.
-			await queue.enqueue(serverId, "hibernate", {
-				context: { reason: "auto_wake_changed" },
-			});
-		}
+		await applyServerUpdate(deps, {
+			addon,
+			input,
+			network,
+			previous: server,
+			updated,
+			userId: user.id,
+			variablesChanged,
+		});
 		return c.json(store.toDto(updated, access));
 	});
 
@@ -769,7 +694,9 @@ function resolveCreateInput(
 			billing.mode === "subscription" &&
 			!billing.staticIpProductId()
 		) {
-			throw badRequest("The Static IP add-on is not available for purchase right now");
+			throw badRequest(
+				"The Static IP add-on is not available for purchase right now"
+			);
 		}
 	}
 	const issues = validateVariables(game, input.variables);
@@ -782,6 +709,79 @@ function resolveCreateInput(
 		);
 	}
 	return { game, plan };
+}
+
+/**
+ * Fields of a new server (v4 F10 trials run free and auto-hibernate fast;
+ * v5 B2 the Static IP add-on is opt-in, bought after the plan in
+ * subscription mode; v5 B7 the EULA was accepted with the create).
+ */
+function newServerFields(
+	input: CreateInput,
+	game: GameDefinition,
+	plan: Plan,
+	userId: string,
+	billing: AppDeps["billing"]
+): { fields: NewServerFields; paid: boolean } {
+	const staticIp = !input.trial && input.staticIp === true;
+	const paid = billing.enabled && !input.trial;
+	const addonCheckoutLater =
+		paid && staticIp && billing.mode === "subscription";
+	const staticIpNow = staticIp && !addonCheckoutLater;
+	const fields: NewServerFields = {
+		autoHibernate: input.trial
+			? { enabled: true, idleMinutes: TRIAL.idleMinutes }
+			: undefined,
+		autoWake: { enabled: staticIpNow },
+		billing: {
+			mode: input.trial || billing.mode === "disabled" ? "free" : billing.mode,
+			...(addonCheckoutLater ? { staticIpRequested: true } : {}),
+		},
+		desiredState: "running",
+		...(game.eula
+			? { eula: { acceptedAt: new Date(), acceptedBy: userId } }
+			: {}),
+		gameId: game.id,
+		location: input.location,
+		name: input.name,
+		planId: plan.id,
+		staticIp: staticIpNow,
+		status: paid ? "pending_payment" : "queued",
+		statusMessage: paid ? "Waiting for payment" : "Queued for provisioning",
+		userId,
+		// v3 H1: RCON passwords are generated unless the user chose one.
+		variables: fillGeneratedSecrets(
+			game,
+			mergeVariables(game.id, {}, input.variables)
+		).variables,
+	};
+	return { fields, paid };
+}
+
+/** Activity of a create (and of the EULA accepted with it, v5 B7). */
+async function logCreated(
+	server: GameServerDoc,
+	game: GameDefinition,
+	plan: Plan,
+	input: CreateInput,
+	userId: string
+): Promise<void> {
+	const serverId = server._id.toString();
+	await logActivity({
+		message: `Server "${server.name}" created (${game.shortName}, ${input.trial ? "free trial" : plan.name}, ${input.location}${input.staticIp && !input.trial ? ", Static IP" : ""})`,
+		serverId,
+		type: "server.created",
+		userId,
+	});
+	if (game.eula) {
+		await logActivity({
+			message: `${game.eula.name} accepted`,
+			metadata: { url: game.eula.url },
+			serverId,
+			type: "server.eula_accepted",
+			userId,
+		});
+	}
 }
 
 type NewServerFields = Parameters<typeof insertWithUniqueSlug>[0];
@@ -846,6 +846,91 @@ async function insertWithUniqueSlug(
 		}
 	}
 	throw conflict("Could not allocate a unique server address, please retry");
+}
+
+/**
+ * Side effects of a saved PATCH: the add-on's subscription and activity
+ * (v5 B2), runtime config, public status, the network redeploy and the
+ * auto-wake re-apply of a hibernated stack.
+ */
+async function applyServerUpdate(
+	deps: AppDeps,
+	update: {
+		addon: StaticIpUpdate;
+		input: UpdateInput;
+		network: NetworkUpdate;
+		previous: GameServerDoc;
+		updated: GameServerDoc;
+		userId: string;
+		variablesChanged: boolean;
+	}
+): Promise<void> {
+	const { addon, input, network, previous: server, updated, userId } = update;
+	const serverId = server._id.toString();
+	await applyStaticIpChange(deps, addon, server, userId);
+	if (update.variablesChanged && deps.hub.isConnected(serverId)) {
+		await applyRuntimeConfig(deps, updated);
+	} else if (network.configChanged && deps.hub.isConnected(serverId)) {
+		// Ports / SFTP: applied without a restart (ports on the next start).
+		await applyRuntimeConfig(deps, updated, { restart: false });
+	}
+	if (
+		input.publicStatus !== undefined ||
+		updated.subdomain !== server.subdomain
+	) {
+		deps.bus.publishPublicStatusChange([server.subdomain, updated.subdomain]);
+	}
+	if (network.redeploy || addon.changes.length > 0) {
+		await queueNetworkRedeploy(
+			deps,
+			updated,
+			[...addon.changes, ...network.changes].join(", ")
+		);
+	}
+	const autoWakeFlipped =
+		(updated.autoWake?.enabled ?? false) !==
+		(server.autoWake?.enabled ?? false);
+	if (
+		autoWakeFlipped &&
+		addon.changes.length === 0 &&
+		(await needsAutoWakeReapply(deps.queue, updated))
+	) {
+		// Re-apply the hibernated stack: moves the Floating IP to / from the waker.
+		await deps.queue.enqueue(serverId, "hibernate", {
+			context: { reason: "auto_wake_changed" },
+		});
+	}
+}
+
+/** v5 B2: the add-on's subscription (off) and activity after a PATCH. */
+async function applyStaticIpChange(
+	deps: AppDeps,
+	addon: StaticIpUpdate,
+	server: GameServerDoc,
+	userId: string
+): Promise<void> {
+	const serverId = server._id.toString();
+	if (addon.disabled) {
+		// The add-on's own subscription (subscription billing) ends with it.
+		await deps.billing.cancelStaticIp(server);
+		await logActivity({
+			message:
+				"Static IP add-on turned off; the address may change when the server wakes",
+			serverId,
+			type: "server.static_ip_disabled",
+			userId,
+		});
+		return;
+	}
+	if (addon.changes.length > 0) {
+		deps.capacity.invalidate();
+		await logActivity({
+			message: "Static IP add-on turned on",
+			serverId,
+			type: "server.static_ip_enabled",
+			userId,
+		});
+	}
 }
 
 interface StaticIpUpdate {
@@ -914,6 +999,39 @@ async function planStaticIp(
 	return out;
 }
 
+/**
+ * Whether a PATCH flips auto-wake. v5 B2: turning it on needs the Static
+ * IP add-on (trials: never) and no operator quarantine (M4).
+ */
+function planAutoWake(
+	server: GameServerDoc,
+	input: UpdateInput,
+	staticIp: boolean
+): boolean {
+	if (
+		!input.autoWake ||
+		input.autoWake.enabled === (server.autoWake?.enabled ?? false)
+	) {
+		return false;
+	}
+	if (!input.autoWake.enabled) {
+		return true;
+	}
+	if (server.trial?.active) {
+		throw staticIpUnavailable("trial");
+	}
+	if (!staticIp) {
+		throw staticIpRequired();
+	}
+	if (server.quarantine) {
+		throw conflict(
+			"Wake-on-connect is paused for this server by the platform operator; contact support",
+			"quarantined"
+		);
+	}
+	return true;
+}
+
 /** Compute the `$set` for a PATCH (validating variables). */
 function planServerUpdate(
 	server: GameServerDoc,
@@ -932,25 +1050,8 @@ function planServerUpdate(
 		set.autoHibernate = input.autoHibernate;
 		changes.push("auto-hibernate");
 	}
-	if (
-		input.autoWake &&
-		input.autoWake.enabled !== (server.autoWake?.enabled ?? false)
-	) {
-		// v5 B2: wake-on-connect routes the Floating IP to the waker.
-		if (input.autoWake.enabled && server.trial?.active) {
-			throw staticIpUnavailable("trial");
-		}
-		if (input.autoWake.enabled && !staticIp) {
-			throw staticIpRequired();
-		}
-		// v5 M4: an operator quarantined the wake address.
-		if (input.autoWake.enabled && server.quarantine) {
-			throw conflict(
-				"Wake-on-connect is paused for this server by the platform operator; contact support",
-				"quarantined"
-			);
-		}
-		set["autoWake.enabled"] = input.autoWake.enabled;
+	if (planAutoWake(server, input, staticIp)) {
+		set["autoWake.enabled"] = input.autoWake?.enabled;
 		changes.push("auto-wake");
 	}
 	let variablesChanged = false;

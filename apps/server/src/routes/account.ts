@@ -1,13 +1,12 @@
+import { RequestAccountDeletionInputSchema } from "@alchemy/shared/account-deletion";
 import type { AccountDto } from "@alchemy/shared/api";
 import {
 	CreateApiKeyInputSchema,
 	UpdateApiKeyInputSchema,
 	WsTicketInputSchema,
 } from "@alchemy/shared/api-keys";
-import { Hono } from "hono";
-
-import { RequestAccountDeletionInputSchema } from "@alchemy/shared/account-deletion";
 import { AcceptTermsInputSchema } from "@alchemy/shared/legal";
+import { Hono } from "hono";
 
 import { tooManyRequests } from "../lib/errors";
 import { readJson } from "../lib/validate";

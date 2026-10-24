@@ -1,3 +1,4 @@
+import { capacityFallbackServerTypes } from "@alchemy/infra/server-types";
 import {
 	AVAILABILITY_CACHE_MS,
 	type HetznerServerTypesResponse,
@@ -7,8 +8,6 @@ import {
 	planAvailabilityFromServerTypes,
 } from "@alchemy/shared/availability";
 import { type LocationId, PLAN_LIST, type Plan } from "@alchemy/shared/plans";
-
-import { capacityFallbackServerTypes } from "@alchemy/infra/server-types";
 
 import type { HetznerReader } from "./hetzner-api";
 import { createLogger, errorMessage } from "./logger";

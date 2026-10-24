@@ -236,8 +236,6 @@ jobs:
         working-directory: apps/web
         env:
           NEXT_PUBLIC_SERVER_URL: http://localhost:3100
-          NEXT_PUBLIC_DOCS_URL: http://localhost:4000
-          ALLOW_LOCAL_DOCS_URL: "1"
         run: bun run build
       - name: Playwright (core + v5)
         working-directory: packages/e2e

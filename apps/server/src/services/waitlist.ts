@@ -27,7 +27,9 @@ const waitlistInvalid = (message: string) =>
 export function validateWaitlistInput(input: JoinWaitlistInput): void {
 	if (input.reason === "region_coming_soon") {
 		if (isLocationOpen(input.location)) {
-			throw waitlistInvalid(`${LOCATIONS[input.location].city} is already open`);
+			throw waitlistInvalid(
+				`${LOCATIONS[input.location].city} is already open`
+			);
 		}
 		return;
 	}
@@ -48,7 +50,8 @@ export function validateWaitlistInput(input: JoinWaitlistInput): void {
  * told again next time.
  */
 export async function joinWaitlist(input: JoinWaitlistInput): Promise<void> {
-	const planId = input.reason === "region_coming_soon" ? null : (input.planId ?? null);
+	const planId =
+		input.reason === "region_coming_soon" ? null : (input.planId ?? null);
 	await WaitlistEntry.updateOne(
 		{ email: input.email, location: input.location, planId },
 		{
@@ -72,7 +75,10 @@ export async function waitlistOverview(): Promise<WaitlistResponse> {
 			.lean<(WaitlistEntryFields & { _id: Types.ObjectId })[]>()
 			.exec(),
 		WaitlistEntry.aggregate<{
-			_id: { location: WaitlistEntryFields["location"]; planId: WaitlistEntryFields["planId"] };
+			_id: {
+				location: WaitlistEntryFields["location"];
+				planId: WaitlistEntryFields["planId"];
+			};
 			count: number;
 		}>([
 			{ $match: { notifiedAt: null } },
@@ -97,7 +103,9 @@ export async function waitlistOverview(): Promise<WaitlistResponse> {
 			gameId: entry.gameId ?? null,
 			id: entry._id.toString(),
 			location: entry.location,
-			notifiedAt: entry.notifiedAt ? new Date(entry.notifiedAt).toISOString() : null,
+			notifiedAt: entry.notifiedAt
+				? new Date(entry.notifiedAt).toISOString()
+				: null,
 			planId: entry.planId ?? null,
 			reason: entry.reason,
 		})),
@@ -107,7 +115,9 @@ export async function waitlistOverview(): Promise<WaitlistResponse> {
 /** Delete entries notified more than `WAITLIST_RETENTION_DAYS` ago. */
 export async function purgeNotifiedWaitlist(now = new Date()): Promise<number> {
 	const result = await WaitlistEntry.deleteMany({
-		notifiedAt: { $lte: new Date(now.getTime() - WAITLIST_RETENTION_DAYS * DAY_MS) },
+		notifiedAt: {
+			$lte: new Date(now.getTime() - WAITLIST_RETENTION_DAYS * DAY_MS),
+		},
 	}).exec();
 	return result.deletedCount;
 }

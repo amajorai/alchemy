@@ -24,9 +24,9 @@ import { TrialAccount } from "@alchemy/db/models/trial-account.model";
 import { WsTicket } from "@alchemy/db/models/ws-ticket.model";
 import type { AccountDto, GameServerDto } from "@alchemy/shared/api";
 import type { ApiKeyDto, CreateApiKeyResponse } from "@alchemy/shared/api-keys";
+import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import { API_ROUTES, toHonoPath } from "@alchemy/shared/openapi";
 import { TRIAL } from "@alchemy/shared/plans";
-import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import mongoose from "mongoose";
 
 import {

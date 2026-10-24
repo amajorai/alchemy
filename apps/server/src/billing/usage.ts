@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 
 import type { PolarClient } from "@alchemy/auth/lib/payments";
+import { serverStaticIp } from "@alchemy/db/dto";
 import {
 	GameServer,
 	type PendingUsageMeter,
@@ -14,7 +15,6 @@ import {
 	UsageRecord,
 	type UsageRecordFields,
 } from "@alchemy/db/models/usage-record.model";
-import { serverStaticIp } from "@alchemy/db/dto";
 import type { ServerStatus } from "@alchemy/shared/api";
 import {
 	billedRunningMinutes,
@@ -255,10 +255,10 @@ export class UsageMeter {
 					id: `${server._id.toString()}:${advance.to.getTime()}`,
 					minutes: advance.minutes,
 					planId: server.planId ?? null,
+					state,
 					// v5 B2: the add-on is billed in every state while on. Pre-v5
 					// servers (no stored flag) keep their Floating IP free.
 					staticIp: server.staticIp === true && serverStaticIp(server),
-					state,
 					userId: server.userId,
 				},
 				serverId: server._id,
@@ -534,9 +534,12 @@ function bucketOps({ pending, serverId }: PendingApply) {
  * whole billed hours (`billedRunningMinutes`); the lifetime itself was
  * metered minute by minute.
  */
-export function vmRoundUpMinutes(roundUp: Pick<VmRoundUp, "createdAt" | "endedAt">): number {
+export function vmRoundUpMinutes(
+	roundUp: Pick<VmRoundUp, "createdAt" | "endedAt">
+): number {
 	const lifetime = Math.floor(
-		(new Date(roundUp.endedAt).getTime() - new Date(roundUp.createdAt).getTime()) /
+		(new Date(roundUp.endedAt).getTime() -
+			new Date(roundUp.createdAt).getTime()) /
 			MINUTE_MS
 	);
 	if (lifetime < 0) {
@@ -683,7 +686,9 @@ function sentTotals(record: UsageRecordLean): {
 }
 
 /** Filter value matching a stored static IP total (absent on pre-v5 records = 0). */
-function staticIpTotalFilter(total: number): number | { $in: (number | null)[] } {
+function staticIpTotalFilter(
+	total: number
+): number | { $in: (number | null)[] } {
 	return total === 0 ? { $in: [0, null] } : total;
 }
 

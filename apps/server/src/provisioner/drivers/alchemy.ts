@@ -21,7 +21,8 @@ const log = createLogger("provisioner.alchemy");
 export const ALCHEMY_TIMEOUT_MS = 30 * 60_000;
 /** v5 H13: wait before rerunning a deploy whose SSH was not up yet. */
 export const SSH_RETRY_DELAY_MS = 30_000;
-const SSH_NOT_READY = /ssh exited (?:with code )?255|Connection refused|banner/i;
+const SSH_NOT_READY =
+	/ssh exited (?:with code )?255|Connection refused|banner/i;
 
 /** v5 H13: whether a failed deploy's output says SSH was not up yet. */
 export function isSshNotReady(output: string): boolean {
@@ -80,6 +81,11 @@ export interface AlchemyDriverOptions {
 	hcloudToken: string;
 	repoRoot: string;
 	/**
+	 * v5 B4: the shared Firewall of a game (`GS_FIREWALL_ID`), or null while
+	 * CustomerBase has none for it (the stage keeps its own Firewall).
+	 */
+	resolveGameFirewallId?: (gameId: string) => Promise<string | null>;
+	/**
 	 * Hetzner id of the waker VM of a location (F1), or null when there is
 	 * none. Used for hibernations of servers with auto-wake enabled.
 	 */
@@ -87,11 +93,6 @@ export interface AlchemyDriverOptions {
 	sshKeys: string | null;
 	/** v5 H13: delay before the SSH retry (tests); default 30 s. */
 	sshRetryDelayMs?: number;
-	/**
-	 * v5 B4: the shared Firewall of a game (`GS_FIREWALL_ID`), or null while
-	 * CustomerBase has none for it (the stage keeps its own Firewall).
-	 */
-	resolveGameFirewallId?: (gameId: string) => Promise<string | null>;
 	/** Platform-wide `GS_STABLE_IP` (false: no Floating IP, so no waker). */
 	stableIp?: boolean;
 	timeoutMs?: number;
@@ -213,10 +214,12 @@ export class AlchemyDriver implements ProvisionDriver {
 	async wakerFor(ctx: DriverContext): Promise<string | null> {
 		const { resolveWakerServerId, stableIp } = this.options;
 		if (
-			!keepsVmDown(ctx) ||
-			!stackHasStableIp(ctx.server, stableIp) ||
-			!ctx.server.autoWake?.enabled ||
-			!resolveWakerServerId
+			!(
+				keepsVmDown(ctx) &&
+				stackHasStableIp(ctx.server, stableIp) &&
+				ctx.server.autoWake?.enabled &&
+				resolveWakerServerId
+			)
 		) {
 			return null;
 		}
@@ -318,7 +321,10 @@ export class AlchemyDriver implements ProvisionDriver {
 			ctx.log(
 				`SSH was not ready on the new VM; retrying the deploy once in ${Math.round((this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS) / 1000)}s`
 			);
-			await abortableDelay(this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS, ctx.signal);
+			await abortableDelay(
+				this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS,
+				ctx.signal
+			);
 			if (ctx.signal.aborted) {
 				throw new Error(`alchemy ${cliAction} was aborted`);
 			}

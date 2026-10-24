@@ -96,7 +96,7 @@ const platformSecrets = [
 	config.adminToken,
 ];
 
-const hetzner = deps.hetzner;
+const { hetzner } = deps;
 const worker = new ProvisionerWorker({
 	// v5 M3: only wakes start while the Hetzner API budget is low.
 	budget: hetzner
@@ -116,7 +116,10 @@ const worker = new ProvisionerWorker({
 					fallbackServerType: async (server) => {
 						const plan = getPlan(server.planId);
 						return plan
-							? await deps.availability.fallbackServerType(plan, server.location)
+							? await deps.availability.fallbackServerType(
+									plan,
+									server.location
+								)
 							: null;
 					},
 					onFallback: async (info) => {

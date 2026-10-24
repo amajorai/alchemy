@@ -196,7 +196,7 @@ describe("waker routes (mongo)", () => {
 	);
 
 	itMongo(
-		"assignments: own location + waker, state mapping, node upsert",
+		"assignments: own network zone + waker, state mapping, node upsert",
 		async () => {
 			const t = createTestApp({ config: { wakerToken: TOKEN } });
 			await hibernated({ name: "Sleepy", variables: { MAX_PLAYERS: "8" } });
@@ -221,10 +221,12 @@ describe("waker routes (mongo)", () => {
 			expect(res.status).toBe(200);
 			const body = (await res.json()) as WakerAssignmentsResponse;
 			const byIp = Object.fromEntries(body.assignments.map((a) => [a.ip, a]));
+			// v5 H5: the waker also serves its zone's other locations (nbg1).
 			expect(Object.keys(byIp).sort()).toEqual([
 				"203.0.113.10",
 				"203.0.113.11",
 				"203.0.113.12",
+				"203.0.113.14",
 			]);
 			expect(byIp["203.0.113.10"]).toMatchObject({
 				gameId: "minecraft-java",

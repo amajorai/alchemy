@@ -59,11 +59,6 @@ export interface AppDeps {
 	bus: ServerBus;
 	/** v5 B5: Hetzner account limits gauge. */
 	capacity: CapacityGauge;
-	/**
-	 * v5 M3: the customer project's API reader and request budget; null
-	 * without a Hetzner token (local driver).
-	 */
-	hetzner: { budget: HetznerBudget; reader: HetznerReader } | null;
 	config: AppConfig;
 	/** v4 F5: custom domains. */
 	domains: DomainService;
@@ -71,6 +66,11 @@ export interface AppDeps {
 	email: EmailTransport | null;
 	/** v4 F4: fleet view and rollouts. */
 	fleet: FleetService;
+	/**
+	 * v5 M3: the customer project's API reader and request budget; null
+	 * without a Hetzner token (local driver).
+	 */
+	hetzner: { budget: HetznerBudget; reader: HetznerReader } | null;
 	hub: TunnelHub;
 	limits: {
 		/** Failed agent / waker authentications, per client IP (v3 H10). */

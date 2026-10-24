@@ -402,6 +402,11 @@ export class BillingService {
 			await this.markStaticIpPaid(input);
 			return;
 		}
+		await this.markPlanPaid(input);
+	}
+
+	/** The plan's own subscription was paid (`markPaid`). */
+	private async markPlanPaid(input: PaymentEvent): Promise<void> {
 		const server = await this.findServer(
 			input.serverId,
 			input.subscriptionId ?? null
@@ -526,7 +531,9 @@ export class BillingService {
 			: null;
 		const server =
 			bound ??
-			(input.serverId ? await this.options.store.findById(input.serverId) : null);
+			(input.serverId
+				? await this.options.store.findById(input.serverId)
+				: null);
 		if (!server) {
 			log.warn("static ip payment for unknown server", {
 				serverId: input.serverId,
@@ -539,7 +546,9 @@ export class BillingService {
 		const recordedCheckout = server.billing?.staticIpCheckoutId ?? null;
 		const mismatch =
 			input.externalCustomerId !== server.userId.toString() ||
-			(recordedSub && input.subscriptionId && recordedSub !== input.subscriptionId) ||
+			(recordedSub &&
+				input.subscriptionId &&
+				recordedSub !== input.subscriptionId) ||
 			(recordedCheckout &&
 				input.checkoutId &&
 				recordedCheckout !== input.checkoutId);
@@ -560,7 +569,8 @@ export class BillingService {
 			return;
 		}
 		const alreadyOn =
-			server.staticIp === true && recordedSub === (input.subscriptionId ?? null);
+			server.staticIp === true &&
+			recordedSub === (input.subscriptionId ?? null);
 		const updated = await this.options.store.update(serverId, {
 			$set: {
 				"billing.staticIpCheckoutId": null,

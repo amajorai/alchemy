@@ -1,3 +1,4 @@
+import { CLIENT_CAPABILITIES_HEADER } from "@alchemy/shared/api";
 import { API_KEY_HEADER } from "@alchemy/shared/api-keys";
 import type { BetterAuthInstance } from "evlog/better-auth";
 import { createAuthMiddleware } from "evlog/better-auth";
@@ -6,8 +7,6 @@ import { evlog } from "evlog/hono";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
-
-import { CLIENT_CAPABILITIES_HEADER } from "@alchemy/shared/api";
 import {
 	clientCapabilitiesFrom,
 	runWithClientCapabilities,
@@ -243,10 +242,7 @@ export function createApp(deps: AppDeps) {
 
 	app.get("/", (c) => c.text("OK"));
 
-	app.route(
-		"/api/catalog",
-		createCatalogRoutes(config, deps.versions)
-	);
+	app.route("/api/catalog", createCatalogRoutes(config, deps.versions));
 	// v5: plan stock, waitlist, legal index (public); e2e seams (tests only).
 	app.route("/", createPlatformRoutes(deps));
 	app.route("/", createE2eRoutes(deps));

@@ -195,7 +195,9 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		}
 		// v5 H3: Hetzner bills the started hour anyway, so a paid server
 		// sleeps just before its VM's hour ends (trials: right away).
-		if (!(trial || idleHibernateDue(server.vmCreatedAt, idleSeconds, idleMinutes))) {
+		if (
+			!(trial || idleHibernateDue(server.vmCreatedAt, idleSeconds, idleMinutes))
+		) {
 			return;
 		}
 		if (await queue.hasPendingJob(serverId)) {
@@ -244,7 +246,11 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		}
 		// v5 B7: the agent reports why a game stayed stopped (e.g. "Minecraft
 		// EULA not accepted"); show it until the next state change.
-		if (event.state === "stopped" && event.reason && server.status === "active") {
+		if (
+			event.state === "stopped" &&
+			event.reason &&
+			server.status === "active"
+		) {
 			set.statusMessage = event.reason;
 		} else if (
 			event.state === "running" &&

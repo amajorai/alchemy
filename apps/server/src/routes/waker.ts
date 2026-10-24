@@ -32,6 +32,7 @@ import { logActivity } from "../services/activity";
 import { effectiveVariables } from "../services/mods";
 import { queueWake } from "../services/power";
 import { isTrialExhausted } from "../services/trial";
+import { zoneLocations } from "../services/wakers";
 import type { AppDeps } from "../types";
 
 const log = createLogger("routes.waker");
@@ -167,7 +168,8 @@ export async function handleWakeRequest(
 	const byAddress = {
 		deletedAt: null,
 		ipv4: request.ip,
-		location,
+		// v5 H5: a waker serves every location of its network zone.
+		location: { $in: zoneLocations(location) },
 		status: { $ne: "deleted" as const },
 	};
 	// The server routed to this waker wins when an address is shared (the
@@ -393,7 +395,7 @@ export function createWakerRoutes(deps: AppDeps) {
 		const servers = await GameServer.find({
 			deletedAt: null,
 			ipv4: { $ne: null },
-			location: waker.location,
+			location: { $in: zoneLocations(waker.location) },
 			status: { $in: ASSIGNED_STATUSES },
 			wakerServerId: waker.serverId,
 		}).exec();

@@ -32,7 +32,9 @@ export function createE2eRoutes(deps: AppDeps) {
 	app.get("/api/_test/servers/:id/agent", async (c) => {
 		const { server, serverId } = await serverFor(c, null);
 		const local = deps.config.provisionerDriver === "local";
-		const state = local ? localStateDir(deps.config.repoRoot, server.slug) : null;
+		const state = local
+			? localStateDir(deps.config.repoRoot, server.slug)
+			: null;
 		return c.json({
 			agentPidFile: state ? join(state, "agent.pid") : null,
 			connected: deps.hub.isConnected(serverId),

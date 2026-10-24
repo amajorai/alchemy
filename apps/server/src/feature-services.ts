@@ -1,6 +1,6 @@
 import { createHetznerReader } from "./lib/hetzner-api";
-import { HetznerBudget } from "./lib/hetzner-budget";
 import { HetznerAvailability } from "./lib/hetzner-availability";
+import { HetznerBudget } from "./lib/hetzner-budget";
 import { CapacityGauge } from "./services/capacity-gauge";
 import { type DomainResolver, DomainService } from "./services/domains";
 import { FleetService } from "./services/fleet";
@@ -137,7 +137,6 @@ export function createFeatureServices(
 	});
 	return {
 		availability: new HetznerAvailability({ reader: hetzner }),
-		hetzner: hetzner ? { budget: hetznerBudget, reader: hetzner } : null,
 		capacity: new CapacityGauge({
 			config,
 			email: base.email,
@@ -149,6 +148,7 @@ export function createFeatureServices(
 			store,
 		}),
 		fleet: new FleetService({ config, queue }),
+		hetzner: hetzner ? { budget: hetznerBudget, reader: hetzner } : null,
 		metrics,
 		modpacks: new ModpackService({
 			curseforgeApiKey: config.curseforgeApiKey,
