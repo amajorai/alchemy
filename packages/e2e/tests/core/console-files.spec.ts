@@ -66,7 +66,10 @@ test("file manager: folder, editor save, upload, rename, download, delete", asyn
 		await page.locator(".monaco-editor .view-lines").first().click();
 		await page.keyboard.type("hello from e2e\nsecond line");
 		await page.getByRole("button", { name: /^Save/ }).click();
-		await expect(page.getByText(/saved/i).first()).toBeVisible();
+		// The success toast, not /saved/i: that also matches the "Unsaved"
+		// badge, and leaving while it shows opens the discard dialog.
+		await expect(page.getByText("Saved notes.txt").first()).toBeVisible();
+		await expect(page.getByText("Unsaved", { exact: true })).toHaveCount(0);
 		await page.getByLabel("Back to files").click();
 		await expect
 			.poll(

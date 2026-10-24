@@ -64,7 +64,10 @@ export interface LocalDriverOptions {
 	 * address "routed" to that waker, so `apps/waker` (or a direct call to
 	 * the waker API) can wake it locally.
 	 */
-	resolveWakerServerId?: (location: string) => Promise<string | null>;
+	resolveWakerServerId?: (
+		location: string,
+		serverId?: string
+	) => Promise<string | null>;
 }
 
 /**
@@ -181,7 +184,10 @@ export class LocalDriver implements ProvisionDriver {
 	private async hibernated(ctx: DriverContext): Promise<DriverResult> {
 		const wakerServerId =
 			ctx.server.autoWake?.enabled && this.options.resolveWakerServerId
-				? await this.options.resolveWakerServerId(ctx.server.location)
+				? await this.options.resolveWakerServerId(
+						ctx.server.location,
+						ctx.server._id.toString()
+					)
 				: null;
 		if (wakerServerId) {
 			const ipv4 = wakeLoopbackFor(ctx.server._id.toString());

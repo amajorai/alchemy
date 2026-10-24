@@ -240,7 +240,11 @@ export const HETZNER_LIMIT_ENV: Record<CapacityResource, string> = {
 	volumes: "HETZNER_LIMIT_VOLUMES",
 };
 
-/** Limits to request in the pre-launch ticket (B5), per project. */
+/**
+ * Limits to request in the pre-launch ticket (B5). Hetzner counts them
+ * across the whole account (every project), so the gauge adds the
+ * platform project's usage to the customer project's.
+ */
 export const HETZNER_REQUESTED_LIMITS: Record<CapacityResource, number> = {
 	firewalls: 20,
 	floating_ips: 150,
@@ -280,10 +284,28 @@ export const CapacityGaugeEntrySchema = z.object({
 	/** used / limit; null without a limit. */
 	ratio: z.number().min(0).nullable(),
 	resource: CapacityResourceSchema,
-	/** Counted by label `alchemy-game-cloud/*` in the customer project. */
+	/** Counted in the customer project plus the platform project (when its token is set). */
 	used: z.number().min(0),
 });
 export type CapacityGaugeEntry = z.infer<typeof CapacityGaugeEntrySchema>;
+
+/**
+ * Floating IPs routed to one live waker VM (v5 H5 sharding). Hetzner routes
+ * at most 20 to one server; the control plane stops at `max` and spreads
+ * hibernated servers over the zone's wakers (least loaded first).
+ */
+export const WakerLoadSchema = z.object({
+	/** Servers whose Floating IP is routed to this waker. */
+	assigned: z.number().int().min(0),
+	location: LocationIdSchema,
+	max: z.number().int().min(1),
+	/** The id comes from the operator's `WAKER_SERVER_IDS`. */
+	override: z.boolean(),
+	/** Hetzner server id of the waker VM. */
+	serverId: z.string(),
+	zone: z.string(),
+});
+export type WakerLoad = z.infer<typeof WakerLoadSchema>;
 
 /** `GET /api/admin/capacity` (operator). */
 export const CapacityGaugeDtoSchema = z.object({
@@ -291,6 +313,8 @@ export const CapacityGaugeDtoSchema = z.object({
 	/** Some resource is at "refuse": new creates get `capacity_unavailable`. */
 	refusingCreates: z.boolean(),
 	resources: z.array(CapacityGaugeEntrySchema),
+	/** Load per live waker (absent from older APIs and without wakers). */
+	wakers: z.array(WakerLoadSchema).optional(),
 });
 export type CapacityGaugeDto = z.infer<typeof CapacityGaugeDtoSchema>;
 

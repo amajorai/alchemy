@@ -263,6 +263,8 @@ export function createGameContentRoutes(deps: AppDeps) {
 	): Promise<WorldsResponse> => {
 		const { access, server, serverId } = await worldsServer(c, "files.write");
 		assertPermission(access, "power");
+		// v5 B7: a world change restarts the game (when it was running).
+		assertEulaAccepted(server);
 		extendRequestTimeout(c, CHANGE_TIMEOUT_MS);
 		if (options.backup) {
 			await createSafetyBackup(

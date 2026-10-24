@@ -26,6 +26,42 @@ export const STATIC_IP_DESCRIPTION =
 export const WITHOUT_STATIC_IP_NOTE =
 	"Without it the server's IP address may change each time it wakes from hibernation, and auto-wake on connect is unavailable.";
 
+/** Statuses in which turning the add-on on or off restarts the server. */
+const RESTART_STATUSES = new Set<GameServerDto["status"]>([
+	"provisioning",
+	"installing",
+	"active",
+	"waking",
+	"unreachable",
+	"error",
+]);
+
+/**
+ * Whether a Static IP change restarts the server: the Floating IP is part
+ * of the VM's boot config, so a running server is hibernated and woken
+ * again (the API queues it); a hibernated one only gets a network update.
+ */
+export function staticIpChangeRestarts(
+	server: Pick<GameServerDto, "status">
+): boolean {
+	return RESTART_STATUSES.has(server.status);
+}
+
+/** Confirmation text for turning the add-on on or off. */
+export function staticIpConfirmText(input: {
+	billingNote: string;
+	enable: boolean;
+	restarts: boolean;
+}): string {
+	const restart = input.restarts
+		? "The server restarts to apply this (players are disconnected for a few minutes). "
+		: "";
+	if (input.enable) {
+		return `${restart}A static IP is created and your server moves to it, so the address changes once, then stays the same across hibernation. ${input.billingNote}`;
+	}
+	return `${restart}The static IP is released and the server gets a new address. After that the address may change each time it wakes, and auto-wake on connect is turned off.`;
+}
+
 /** Connect card note for servers without the add-on. */
 export function addressMayChangeNote(
 	server: Pick<GameServerDto, "platformHostname">

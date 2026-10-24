@@ -11,7 +11,7 @@ import { ApiHttpError, conflict, serviceUnavailable } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import type { JobQueue } from "../provisioner/queue";
 import { logActivity } from "../services/activity";
-import { queueNetworkRedeploy } from "../services/network";
+import { applyStaticIpToStack } from "../services/network";
 import type { ServerStore } from "../services/server-store";
 
 const log = createLogger("billing");
@@ -604,23 +604,27 @@ export class BillingService {
 		if (alreadyOn || !updated) {
 			return;
 		}
-		await logActivity({
-			message: "Static IP add-on enabled",
-			metadata: { subscriptionId: input.subscriptionId ?? null },
-			serverId,
-			type: "server.static_ip_enabled",
-		});
-		await queueNetworkRedeploy(
-			{ queue: this.options.queue },
+		const applied = await applyStaticIpToStack(
+			{ queue: this.options.queue, store: this.options.store },
 			updated,
 			"static IP enabled"
 		);
+		const restart = applied.apply === "restart";
+		await logActivity({
+			message: restart
+				? "Static IP add-on enabled; the server restarts (hibernate + wake) to apply it"
+				: "Static IP add-on enabled",
+			metadata: { restart, subscriptionId: input.subscriptionId ?? null },
+			serverId,
+			type: "server.static_ip_enabled",
+		});
 	}
 
 	/**
 	 * v5 B2: the add-on subscription lapsed: turn the Static IP (and
-	 * auto-wake) off and queue the network redeploy. The server keeps
-	 * running. Returns false when `subscriptionId` is not an add-on's.
+	 * auto-wake) off and apply it (`applyStaticIpToStack`: a running server
+	 * restarts once to release the Floating IP, which is no longer paid).
+	 * Returns false when `subscriptionId` is not an add-on's.
 	 */
 	private async lapseStaticIp(
 		subscriptionId: string | null,
@@ -643,19 +647,22 @@ export class BillingService {
 				staticIp: false,
 			},
 		});
+		const applied = updated
+			? await applyStaticIpToStack(
+					{ queue: this.options.queue, store: this.options.store },
+					updated,
+					"static IP disabled"
+				)
+			: null;
+		const restart = applied?.apply === "restart";
 		await logActivity({
-			message: `Static IP add-on ended (${reason}); the address may change on the next wake`,
-			metadata: { subscriptionId },
+			message: restart
+				? `Static IP add-on ended (${reason}); the server restarts (hibernate + wake) to release it, and the address may change on every wake`
+				: `Static IP add-on ended (${reason}); the address may change on the next wake`,
+			metadata: { restart, subscriptionId },
 			serverId,
 			type: "server.static_ip_disabled",
 		});
-		if (updated) {
-			await queueNetworkRedeploy(
-				{ queue: this.options.queue },
-				updated,
-				"static IP disabled"
-			);
-		}
 		return true;
 	}
 

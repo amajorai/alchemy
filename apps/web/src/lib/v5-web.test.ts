@@ -65,7 +65,9 @@ import {
 	autoWakeBlockedReason,
 	monthlyTotalCents,
 	runningHourlyCents,
+	staticIpChangeRestarts,
 	staticIpCheckoutPending,
+	staticIpConfirmText,
 	staticIpOffered,
 	staticIpPriceLabel,
 } from "./static-ip";
@@ -203,6 +205,21 @@ describe("static IP add-on (B2)", () => {
 		expect(addressMayChangeNote({ platformHostname: "a.play.x" })).toContain(
 			"hostname"
 		);
+	});
+	test("the confirmation says when the change restarts the server", () => {
+		expect(staticIpChangeRestarts({ status: "active" })).toBe(true);
+		expect(staticIpChangeRestarts({ status: "waking" })).toBe(true);
+		expect(staticIpChangeRestarts({ status: "hibernated" })).toBe(false);
+		const running = staticIpConfirmText({
+			billingNote: "Billed monthly.",
+			enable: true,
+			restarts: true,
+		});
+		expect(running).toContain("restarts");
+		expect(running).toContain("Billed monthly.");
+		expect(
+			staticIpConfirmText({ billingNote: "", enable: false, restarts: false })
+		).not.toContain("restarts");
 	});
 	test("dashboard estimate counts an explicit add-on only", () => {
 		const server = {

@@ -293,6 +293,14 @@ export interface GameServerFields {
 	vmCreatedAt?: Date | null;
 	/** v5 B3: a wake waiting for capacity; null otherwise. */
 	wakeCapacity?: GameServerWakeCapacity | null;
+	/** When `wakerReservedId` was set (old reservations stop counting). */
+	wakerReservedAt?: Date | null;
+	/**
+	 * v5 H5: waker a hibernate in flight was routed to (set when the job
+	 * resolves its waker, cleared when the job ends), so concurrent
+	 * hibernates count it before `wakerServerId` is written.
+	 */
+	wakerReservedId?: string | null;
 	/**
 	 * Hetzner id of the waker VM the Floating IP was routed to by the last
 	 * successful hibernate (F1); null while running or without a waker.
@@ -421,6 +429,8 @@ const gameServerSchema = new Schema<GameServerFields>(
 		variables: { default: () => new Map(), of: String, type: Map },
 		vmCreatedAt: { default: null, type: Date },
 		wakeCapacity: { default: null, type: Schema.Types.Mixed },
+		wakerReservedAt: { default: null, type: Date },
+		wakerReservedId: { default: null, type: String },
 		wakerServerId: { default: null, type: String },
 	},
 	{ collection: "game_server", timestamps: true }

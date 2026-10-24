@@ -69,6 +69,9 @@ const ANYWHERE = ["0.0.0.0/0", "::/0"];
 /** Variables copied verbatim from the deploy environment into the API env. */
 const API_PASSTHROUGH = [
 	"DATABASE_URL",
+	// Platform-project token: the API's capacity gauge adds this project's
+	// usage to the customer project's (Hetzner limits are per account).
+	"PLATFORM_HCLOUD_TOKEN",
 	"BETTER_AUTH_SECRET",
 	"GOOGLE_GENERATIVE_AI_API_KEY",
 	"ALCHEMY_STATE",

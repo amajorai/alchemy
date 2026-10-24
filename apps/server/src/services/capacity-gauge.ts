@@ -12,6 +12,7 @@ import {
 	capacityBlockingResource,
 	capacityGaugeEntry,
 	capacityNeededForServer,
+	type WakerLoad,
 } from "@alchemy/shared/availability";
 import { PLANS, type PlanId } from "@alchemy/shared/plans";
 
@@ -43,18 +44,22 @@ const STACK_ABSENT: ServerStatus[] = ["pending_payment", "queued", "deleted"];
 type Counts = Record<CapacityResource, number>;
 
 /**
- * v5 B5: Hetzner account usage against the `HETZNER_LIMIT_*` limits of the
- * customer project. With a token it counts the project's servers,
- * Primary IPs, Floating IPs, Volumes (and their GB) and Firewalls through
- * the API (limits are per project, so everything in it counts); without
- * one (local driver) it estimates from the database. Creates are refused
- * at `CAPACITY_REFUSE_RATIO`; operators are alerted from
- * `CAPACITY_ALERT_RATIO` on.
+ * v5 B5: Hetzner account usage against the `HETZNER_LIMIT_*` limits. With
+ * a token it counts the customer project's servers, Primary IPs, Floating
+ * IPs, Volumes (and their GB) and Firewalls through the API, plus the
+ * same counts of the platform project when `PLATFORM_HCLOUD_TOKEN` is set
+ * (Hetzner limits span the whole account, so the control plane's Firewalls
+ * and VM count too); without one (local driver) it estimates from the
+ * database. Creates are refused at `CAPACITY_REFUSE_RATIO`; operators are
+ * alerted from `CAPACITY_ALERT_RATIO` on. The gauge also lists the load of
+ * every live waker (v5 H5).
  */
 export class CapacityGauge {
 	private readonly config: Pick<AppConfig, "adminEmails" | "hetznerLimits">;
 	private readonly email: EmailTransport | null;
 	private readonly reader: HetznerReader | null;
+	private readonly platformReader: HetznerReader | null;
+	private readonly wakers: (() => Promise<WakerLoad[]>) | null;
 	private readonly now: () => number;
 	private cached: { at: number; gauge: CapacityGaugeDto } | null = null;
 	private readonly alerted = new Map<string, number>();
@@ -63,11 +68,20 @@ export class CapacityGauge {
 		config: Pick<AppConfig, "adminEmails" | "hetznerLimits">;
 		email: EmailTransport | null;
 		now?: () => number;
+		/**
+		 * The platform project (`PLATFORM_HCLOUD_TOKEN`), when it is not the
+		 * customer project: its usage counts against the same account limits.
+		 */
+		platformReader?: HetznerReader | null;
 		reader: HetznerReader | null;
+		/** Load per live waker (v5 H5); a failure leaves the list out. */
+		wakers?: () => Promise<WakerLoad[]>;
 	}) {
 		this.config = options.config;
 		this.email = options.email;
 		this.reader = options.reader;
+		this.platformReader = options.platformReader ?? null;
+		this.wakers = options.wakers ?? null;
 		this.now = options.now ?? Date.now;
 	}
 
@@ -81,7 +95,10 @@ export class CapacityGauge {
 		) {
 			return this.cached.gauge;
 		}
-		const counts = await this.count();
+		const [counts, wakers] = await Promise.all([
+			this.count(),
+			this.wakerLoads(),
+		]);
 		const resources = CapacityResourceSchema.options.map((resource) =>
 			capacityGaugeEntry(
 				resource,
@@ -93,6 +110,7 @@ export class CapacityGauge {
 			checkedAt: new Date(now).toISOString(),
 			refusingCreates: resources.some((entry) => entry.level === "refuse"),
 			resources,
+			...(wakers ? { wakers } : {}),
 		};
 		this.cached = { at: now, gauge };
 		return gauge;
@@ -185,11 +203,36 @@ export class CapacityGauge {
 	}
 
 	private async count(): Promise<Counts> {
-		if (this.reader) {
-			return await countFromHetzner(this.reader);
+		if (!this.reader) {
+			return await countFromDatabase();
 		}
-		return await countFromDatabase();
+		const [customer, platform] = await Promise.all([
+			countFromHetzner(this.reader),
+			this.platformReader ? countFromHetzner(this.platformReader) : null,
+		]);
+		return platform ? sumCounts(customer, platform) : customer;
 	}
+
+	private async wakerLoads(): Promise<WakerLoad[] | null> {
+		if (!this.wakers) {
+			return null;
+		}
+		try {
+			return await this.wakers();
+		} catch (error) {
+			log.warn("waker load unavailable", { error: errorMessage(error) });
+			return null;
+		}
+	}
+}
+
+/** Usage of two projects of one Hetzner account. */
+export function sumCounts(a: Counts, b: Counts): Counts {
+	const out = { ...a };
+	for (const resource of CapacityResourceSchema.options) {
+		out[resource] = a[resource] + b[resource];
+	}
+	return out;
 }
 
 async function countFromHetzner(reader: HetznerReader): Promise<Counts> {
@@ -219,6 +262,8 @@ async function countFromHetzner(reader: HetznerReader): Promise<Counts> {
 async function countFromDatabase(): Promise<Counts> {
 	const servers = await GameServer.find({ status: { $nin: STACK_ABSENT } })
 		.select({
+			extraPorts: 1,
+			gameId: 1,
 			"hetzner.volumeGb": 1,
 			planId: 1,
 			staticIp: 1,
@@ -228,14 +273,28 @@ async function countFromDatabase(): Promise<Counts> {
 		.lean<
 			Pick<
 				GameServerFields,
-				"hetzner" | "planId" | "staticIp" | "status" | "trial"
+				| "extraPorts"
+				| "gameId"
+				| "hetzner"
+				| "planId"
+				| "staticIp"
+				| "status"
+				| "trial"
 			>[]
 		>()
 		.exec();
 	let vms = 0;
 	let floating = 0;
 	let volumeGb = 0;
+	// v5 B4: one shared Firewall per game, plus an "Extras" Firewall per
+	// server with extra ports (SFTP is on the shared ones).
+	const games = new Set<string>();
+	let extras = 0;
 	for (const server of servers) {
+		games.add(server.gameId);
+		if ((server.extraPorts?.length ?? 0) > 0) {
+			extras += 1;
+		}
 		if (VM_STATUSES.includes(server.status)) {
 			vms += 1;
 		}
@@ -246,7 +305,7 @@ async function countFromDatabase(): Promise<Counts> {
 			server.hetzner?.volumeGb ?? PLANS[server.planId as PlanId]?.volumeGb ?? 0;
 	}
 	return {
-		firewalls: servers.length,
+		firewalls: games.size + extras,
 		floating_ips: floating,
 		primary_ips: vms,
 		servers: vms,

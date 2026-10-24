@@ -157,7 +157,7 @@ How the numbers were set and what they mean:
 - **Email:** add `RESEND_API_KEY` and `EMAIL_FROM` to the API env passthrough, with a `collectApiEnv` test. Warn at plan time when email verification is required but no key is set.
 
 **B9. Repo-wide CI that fails closed.** Effort: M. Owner: the new e2e/CI lane.
-- Add `.github/workflows/ci.yml` with jobs: `lint` (`bunx ultracite check`), `typecheck`, `unit` (a matrix over every package), `agent-root` (an oven/bun container running as root) and `e2e`.
+- Add `.github/workflows/ci.yml` with jobs: `lint` (`bunx ultracite check`), `typecheck`, `unit` (a matrix over every package), `agent-root` (an oven/bun container running as root) and `build`. The Playwright e2e suite runs in `.github/workflows/e2e.yml` (nightly, on demand, and on PRs labelled `e2e`), kept apart so a `labeled` event cannot mark the ci.yml checks as Skipped.
 - Build setup:
   - Add a `test` task to turbo.
   - Add a `test` script to packages/shared.
@@ -166,7 +166,7 @@ How the numbers were set and what they mean:
   - `REQUIRE_MONGO=1` makes `startTestMongo` throw when mongod is missing.
   - `itMongo` becomes `test.skip` when Mongo is unavailable, so it shows as skipped, not passed.
   - `REQUIRE_ROOT_TESTS=1` makes the root-only tests throw when not run as root.
-- Make lint, typecheck, unit and e2e required checks.
+- Make lint, typecheck, unit, agent-root and build required checks (E2E / e2e is required on labelled PRs).
 
 **B10. CS2 GSLT correctness.** Effort: S. Owner: web + docs + shared. I moved this up from High because it is wrong advice we sell against.
 - Fix the landing FAQ and cs2.mdx: without a GSLT, CS2 is LAN-only and nobody can join over the internet.
@@ -755,7 +755,7 @@ Lane 0 is merged into `packages/shared`. Everything is additive or optional, so 
    - ARCHITECTURE "Unit economics" (the `economics.ts` definitions), and the `packages/shared` row listing the new modules.
 
 **Lane 6, e2e + CI** (`packages/testkit`, `apps/e2e`, `.github/workflows`, turbo)
-1. B9: `ci.yml` with lint, typecheck, unit (matrix over every package, including `packages/shared` with a `test` script), agent-root and e2e. Fail closed with `REQUIRE_MONGO=1` and `REQUIRE_ROOT_TESTS=1`.
+1. B9: `ci.yml` with lint, typecheck, unit (matrix over every package, including `packages/shared` with a `test` script), agent-root and build; e2e runs in `.github/workflows/e2e.yml`. Fail closed with `REQUIRE_MONGO=1` and `REQUIRE_ROOT_TESTS=1`.
 2. Weekly unit-economics job (`HCLOUD_TOKEN` read-only secret) and the daily `hetzner-preflight` job.
 3. H11: a route contract test that parses every route's response against its `API_ROUTES` schema (plus `V5_ROUTES` once mounted), an OpenAPI snapshot and the authorization matrix.
 4. e2e specs:

@@ -4,6 +4,9 @@ import { z } from "zod";
 import { test } from "../../src/fixtures";
 import { expectTerminal, sendConsoleCommand } from "../../src/lib/terminal";
 
+/** One agent player poll (30s) plus slack for the WebSocket push. */
+const PLAYER_LIST_TIMEOUT_MS = 45_000;
+
 const SchedulesSchema = z.object({
 	schedules: z.array(
 		z.object({
@@ -27,10 +30,16 @@ test("players: the list follows joins, op and kick reach the console", async ({
 	await expectTerminal(page, /Alex joined the game/);
 
 	await page.goto(`${serverUrl}/players`);
+	// The agent caches the list for 5s and re-polls every 30s
+	// (PLAYERS_POLL_INTERVAL_MS), pushing changes over the WebSocket. A poll
+	// that lands between the two joins shows Steve only, and Alex arrives
+	// with the next poll: wait longer than one poll interval for both.
 	await expect(page.getByRole("cell", { name: /Steve/ }).first()).toBeVisible({
-		timeout: 30_000,
+		timeout: PLAYER_LIST_TIMEOUT_MS,
 	});
-	await expect(page.getByRole("cell", { name: /Alex/ }).first()).toBeVisible();
+	await expect(page.getByRole("cell", { name: /Alex/ }).first()).toBeVisible({
+		timeout: PLAYER_LIST_TIMEOUT_MS,
+	});
 
 	await page.getByRole("button", { name: "Actions for Steve" }).click();
 	await page.getByRole("menuitem", { name: "Make operator" }).click();

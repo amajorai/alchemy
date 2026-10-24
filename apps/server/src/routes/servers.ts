@@ -59,7 +59,10 @@ import {
 import { assertConsent } from "../services/account-state";
 import { listActivity, logActivity } from "../services/activity";
 import { subdomainAvailability } from "../services/domains";
-import { queueNetworkRedeploy } from "../services/network";
+import {
+	applyStaticIpToStack,
+	queueNetworkRedeploy,
+} from "../services/network";
 import {
 	assertPlanChangeValid,
 	changeServerPlan,
@@ -219,6 +222,7 @@ export function createServerRoutes(deps: AppDeps) {
 		changes.unshift(...addon.changes);
 		Object.assign(set, addon.set);
 		const network = await planNetworkUpdate(server, game, input, config);
+		await assertExtraPortsCapacity(deps, server, network);
 		changes.push(...network.changes);
 		Object.assign(set, network.set);
 		if (changes.length === 0) {
@@ -238,7 +242,7 @@ export function createServerRoutes(deps: AppDeps) {
 			type: "server.updated",
 			userId: user.id,
 		});
-		await applyServerUpdate(deps, {
+		const applied = await applyServerUpdate(deps, {
 			addon,
 			input,
 			network,
@@ -247,7 +251,7 @@ export function createServerRoutes(deps: AppDeps) {
 			userId: user.id,
 			variablesChanged,
 		});
-		return c.json(store.toDto(updated, access));
+		return c.json(store.toDto(applied, access));
 	});
 
 	/** v5 B7: accept the game's EULA [power]; a running agent gets EULA=TRUE. */
@@ -870,10 +874,22 @@ async function applyServerUpdate(
 		userId: string;
 		variablesChanged: boolean;
 	}
-): Promise<void> {
-	const { addon, input, network, previous: server, updated, userId } = update;
+): Promise<GameServerDoc> {
+	const { addon, input, network, previous: server, userId } = update;
+	let { updated } = update;
 	const serverId = server._id.toString();
-	await applyStaticIpChange(deps, addon, server, userId);
+	const reason = [...addon.changes, ...network.changes].join(", ");
+	let restart = false;
+	if (addon.changes.length > 0) {
+		// v5 B2: a running server restarts (hibernate + wake) to move to or
+		// off its Floating IP; the wake applies the network changes too.
+		const applied = await applyStaticIpToStack(deps, updated, reason);
+		restart = applied.apply === "restart";
+		updated = applied.server;
+	} else if (network.redeploy) {
+		await queueNetworkRedeploy(deps, updated, reason);
+	}
+	await applyStaticIpChange(deps, addon, server, userId, restart);
 	if (update.variablesChanged && deps.hub.isConnected(serverId)) {
 		await applyRuntimeConfig(deps, updated);
 	} else if (network.configChanged && deps.hub.isConnected(serverId)) {
@@ -885,13 +901,6 @@ async function applyServerUpdate(
 		updated.subdomain !== server.subdomain
 	) {
 		deps.bus.publishPublicStatusChange([server.subdomain, updated.subdomain]);
-	}
-	if (network.redeploy || addon.changes.length > 0) {
-		await queueNetworkRedeploy(
-			deps,
-			updated,
-			[...addon.changes, ...network.changes].join(", ")
-		);
 	}
 	const autoWakeFlipped =
 		(updated.autoWake?.enabled ?? false) !==
@@ -906,6 +915,7 @@ async function applyServerUpdate(
 			context: { reason: "auto_wake_changed" },
 		});
 	}
+	return updated;
 }
 
 /** v5 B2: the add-on's subscription (off) and activity after a PATCH. */
@@ -913,15 +923,19 @@ async function applyStaticIpChange(
 	deps: AppDeps,
 	addon: StaticIpUpdate,
 	server: GameServerDoc,
-	userId: string
+	userId: string,
+	restart: boolean
 ): Promise<void> {
 	const serverId = server._id.toString();
+	const restartNote = restart
+		? "; the server restarts (hibernate + wake) to apply it"
+		: "";
 	if (addon.disabled) {
 		// The add-on's own subscription (subscription billing) ends with it.
 		await deps.billing.cancelStaticIp(server);
 		await logActivity({
-			message:
-				"Static IP add-on turned off; the address may change when the server wakes",
+			message: `Static IP add-on turned off${restartNote}; the address may change when the server wakes`,
+			metadata: { restart },
 			serverId,
 			type: "server.static_ip_disabled",
 			userId,
@@ -931,7 +945,8 @@ async function applyStaticIpChange(
 	if (addon.changes.length > 0) {
 		deps.capacity.invalidate();
 		await logActivity({
-			message: "Static IP add-on turned on",
+			message: `Static IP add-on turned on${restartNote}`,
+			metadata: { restart },
 			serverId,
 			type: "server.static_ip_enabled",
 			userId,
@@ -1187,6 +1202,29 @@ function planPublicStatus(
 	if (JSON.stringify(next) !== JSON.stringify(current)) {
 		out.set.publicStatus = next;
 		out.changes.push("public status");
+	}
+}
+
+/**
+ * v5 B4/B5: the first extra ports of a server create its "Extras"
+ * Firewall (games share one Firewall each, SFTP included), so turning them
+ * on is refused (409 `capacity_unavailable`) when one more Firewall would
+ * reach the refuse ratio. Changing an existing list adds none.
+ */
+async function assertExtraPortsCapacity(
+	deps: AppDeps,
+	server: GameServerDoc,
+	network: NetworkUpdate
+): Promise<void> {
+	const next = network.set.extraPorts as unknown[] | undefined;
+	const adds =
+		(server.extraPorts?.length ?? 0) === 0 && (next?.length ?? 0) > 0;
+	if (adds && (await deps.capacity.blockingNeeded({ firewalls: 1 }))) {
+		throw capacityUnavailable({
+			location: server.location,
+			planId: server.planId,
+			reason: "account_limit",
+		});
 	}
 }
 

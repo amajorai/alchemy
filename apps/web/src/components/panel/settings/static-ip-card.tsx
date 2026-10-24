@@ -1,6 +1,6 @@
 "use client";
 
-import { hasStaticIp } from "@alchemy/shared/api";
+import { hasStaticIp, staticIpRestartQueued } from "@alchemy/shared/api";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -37,21 +37,15 @@ import {
 	STATIC_IP_PENDING_NOTE,
 	STATIC_IP_TITLE,
 	staticIpBillingNote,
+	staticIpChangeRestarts,
 	staticIpCheckoutPending,
+	staticIpConfirmText,
 	staticIpPriceLabel,
 	WITHOUT_STATIC_IP_NOTE,
 } from "@/lib/static-ip";
 import { useFeatures } from "@/lib/use-billing";
 
 import { usePanel } from "../panel-context";
-
-/** Confirmation text for turning the add-on on or off. */
-function confirmText(enable: boolean, billingNote: string): string {
-	if (enable) {
-		return `A static IP is created and your server moves to it with a short network redeploy, so the address changes once, then stays the same across hibernation. ${billingNote}`;
-	}
-	return "The static IP is released and the server gets a new address now. After that the address may change each time it wakes, and auto-wake on connect is turned off.";
-}
 
 /**
  * Settings → Static IP (v5 B2): the add-on that keeps the address across
@@ -82,10 +76,13 @@ export function StaticIpCard() {
 				exact: true,
 				queryKey: queryKeys.servers,
 			});
+			const restart = staticIpRestartQueued(next)
+				? " It restarts to apply the change."
+				: "";
 			toast.success(
 				staticIp
-					? "Static IP added. The server is moving to its new address."
-					: "Static IP removed. The server is moving to a new address."
+					? `Static IP added. The server is moving to its new address.${restart}`
+					: `Static IP removed. The server is moving to a new address.${restart}`
 			);
 		},
 	});
@@ -169,7 +166,11 @@ export function StaticIpCard() {
 							{enabled ? "Remove the static IP?" : "Add a static IP?"}
 						</AlertDialogTitle>
 						<AlertDialogDescription>
-							{confirmText(!enabled, billingNote)}
+							{staticIpConfirmText({
+								billingNote,
+								enable: !enabled,
+								restarts: staticIpChangeRestarts(server),
+							})}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					<AlertDialogFooter>

@@ -21,6 +21,7 @@ import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
 import { PLAN_CHANGE_REASON } from "../services/plan-change";
 import type { ServerStore } from "../services/server-store";
+import { releaseWakerReservation } from "../services/wakers";
 import type { TunnelHub } from "../tunnel/hub";
 import {
 	acquireProvisionerSlot,
@@ -774,6 +775,14 @@ export class ProvisionerWorker {
 		} catch (error) {
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
+		// v5 H5: the waker slot reserved by this job is now either stored
+		// (`wakerServerId`) or free again.
+		await releaseWakerReservation(serverId).catch((error: unknown) =>
+			log.warn("could not release waker reservation", {
+				error: errorMessage(error),
+				serverId,
+			})
+		);
 	}
 
 	/** v4: a network job succeeded: keep the status, record the outputs. */

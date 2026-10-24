@@ -86,10 +86,15 @@ export interface AlchemyDriverOptions {
 	 */
 	resolveGameFirewallId?: (gameId: string) => Promise<string | null>;
 	/**
-	 * Hetzner id of the waker VM of a location (F1), or null when there is
-	 * none. Used for hibernations of servers with auto-wake enabled.
+	 * Hetzner id of the waker VM a hibernating server of `location` is
+	 * routed to (F1; v5 H5: the least-loaded live waker of its zone), or
+	 * null when there is none or every one is full. `serverId` is the
+	 * server itself (its own Floating IP does not add to the load).
 	 */
-	resolveWakerServerId?: (location: string) => Promise<string | null>;
+	resolveWakerServerId?: (
+		location: string,
+		serverId?: string
+	) => Promise<string | null>;
 	sshKeys: string | null;
 	/** v5 H13: delay before the SSH retry (tests); default 30 s. */
 	sshRetryDelayMs?: number;
@@ -143,6 +148,19 @@ export function stackHasStableIp(
 	platformStableIp: boolean | undefined
 ): boolean {
 	return platformStableIp !== false && serverStaticIp(server);
+}
+
+/**
+ * v5: a network-scope job (`redeploy`, DNS / firewall / ports) of a server
+ * whose VM keeps running. It must never replace the VM, so the stack gets
+ * `GS_NETWORK_ONLY=true` (it fails at plan time instead) and keeps the
+ * Static IP setting that is deployed (a Floating IP recorded or not); a
+ * Static IP change applies with a hibernate + wake.
+ */
+export function isRunningNetworkJob(
+	ctx: Pick<DriverContext, "action" | "scope" | "server">
+): boolean {
+	return ctx.scope === "network" && !keepsVmDown(ctx);
 }
 
 /** Parse the stack outputs Alchemy prints at the end of a deploy (best effort). */
@@ -223,7 +241,10 @@ export class AlchemyDriver implements ProvisionDriver {
 		) {
 			return null;
 		}
-		const id = await resolveWakerServerId(ctx.server.location);
+		const id = await resolveWakerServerId(
+			ctx.server.location,
+			ctx.server._id.toString()
+		);
 		return id && NUMERIC_ID.test(id) ? id : null;
 	}
 
@@ -284,12 +305,48 @@ export class AlchemyDriver implements ProvisionDriver {
 				: undefined,
 			GS_SLUG: server.slug,
 			GS_SSH_KEYS: this.options.sshKeys ?? undefined,
-			// v5 B2: per server (wins over the platform passthrough).
-			GS_STABLE_IP: stackHasStableIp(server, this.options.stableIp)
-				? "true"
-				: "false",
+			// v5 B2: per server (wins over the platform passthrough); a running
+			// network job keeps what is deployed (see isRunningNetworkJob).
+			GS_STABLE_IP: this.stableIpFor(ctx) ? "true" : "false",
 			GS_WAKER_SERVER_ID: down && wakerServerId ? wakerServerId : undefined,
 		};
+	}
+
+	/**
+	 * `GS_STABLE_IP` of a job: the server's Static IP setting, except for a
+	 * running network job, which keeps the deployed one (a Floating IP
+	 * recorded for the server).
+	 */
+	stableIpFor(
+		ctx: Pick<DriverContext, "action" | "scope" | "server">
+	): boolean {
+		if (isRunningNetworkJob(ctx)) {
+			return (
+				this.options.stableIp !== false &&
+				Boolean(ctx.server.hetzner?.floatingIpId)
+			);
+		}
+		return stackHasStableIp(ctx.server, this.options.stableIp);
+	}
+
+	/** The CLI invocation of a job (env included). */
+	command(
+		ctx: DriverContext,
+		wakerServerId: string | null = null,
+		firewallId: string | null = null
+	) {
+		const cliAction = ctx.action === "destroy" ? "destroy" : "deploy";
+		return buildGameServerCommand(cliAction, {
+			env: this.stackEnv(ctx, wakerServerId, firewallId),
+			// v5: the stack refuses a plan that would replace a running VM.
+			...(cliAction === "deploy" && isRunningNetworkJob(ctx)
+				? { extraEnv: { GS_NETWORK_ONLY: "true" } }
+				: {}),
+			hcloudToken: this.options.hcloudToken,
+			repoRoot: this.options.repoRoot,
+			stage: stageForSlug(ctx.server.slug),
+			volumeGbFloor: volumeFloorFor(ctx),
+		});
 	}
 
 	async run(ctx: DriverContext): Promise<DriverResult> {
@@ -299,13 +356,7 @@ export class AlchemyDriver implements ProvisionDriver {
 			cliAction === "deploy" ? await this.wakerFor(ctx) : null;
 		const firewallId =
 			cliAction === "deploy" ? await this.firewallFor(ctx) : null;
-		const command = buildGameServerCommand(cliAction, {
-			env: this.stackEnv(ctx, wakerServerId, firewallId),
-			hcloudToken: this.options.hcloudToken,
-			repoRoot: this.options.repoRoot,
-			stage,
-			volumeGbFloor: volumeFloorFor(ctx),
-		});
+		const command = this.command(ctx, wakerServerId, firewallId);
 		ctx.log(
 			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`
 		);
@@ -356,6 +407,11 @@ export class AlchemyDriver implements ProvisionDriver {
 			stage,
 		});
 		const result = deployResult(ctx, outputs, wakerServerId);
+		// v5 B2: a stack deployed without a stable IP has no Floating IP left
+		// (a stale id would make the next running network job keep one).
+		if (command.env.GS_STABLE_IP === "false" && result.hetzner) {
+			result.hetzner.floatingIpId = null;
+		}
 		if (startsVm(ctx.action) && !keepsVmDown(ctx)) {
 			await this.awaitAgent(ctx, result);
 		}

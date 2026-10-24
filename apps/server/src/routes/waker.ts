@@ -37,7 +37,12 @@ import { logActivity } from "../services/activity";
 import { effectiveVariables } from "../services/mods";
 import { queueWake } from "../services/power";
 import { isTrialExhausted } from "../services/trial";
-import { zoneLocations } from "../services/wakers";
+import {
+	MAX_IPS_PER_WAKER,
+	wakerAssignmentCounts,
+	wakerCandidates,
+	zoneLocations,
+} from "../services/wakers";
 import type { AppDeps } from "../types";
 
 const log = createLogger("routes.waker");
@@ -246,18 +251,23 @@ export async function handleWakeRequest(
 }
 
 /**
- * A zone's waker was replaced (new Hetzner id) or went away: Hetzner
- * unassigned the old VM's Floating IPs, so re-run hibernate for every
- * auto-wake server of the network zone (v5 H5) still pinned to a waker
- * that is not live. Servers pinned to another live waker of the zone
- * (v4 multi-waker deployments) are left alone. The alchemy driver resolves
- * the zone's waker and re-assigns the IP; the worker then stores the new
- * `wakerServerId`. `queueHibernate` would no-op (already hibernated),
- * hence the direct enqueue. `running` keeps concurrent waker calls from
- * starting two passes per zone.
+ * A zone's waker was replaced (new Hetzner id), went away, or the wakers
+ * moved projects (v5: CustomerBase declares them in the customer project,
+ * so every old Platform waker id is gone): Hetzner unassigned the old
+ * VM's Floating IPs, so re-run hibernate for every auto-wake server of the
+ * network zone (v5 H5) pinned to a waker that is not live (or to none,
+ * e.g. hibernated while every waker was full). Servers pinned to a live
+ * waker of the zone (a fresh node, or an effective `WAKER_SERVER_IDS`
+ * entry) are left alone. At most as many servers are queued as the live
+ * wakers have free slots ({@link MAX_IPS_PER_WAKER}), so a full zone does
+ * not churn hibernate jobs; old-id pins go first. The alchemy driver
+ * picks the least-loaded waker and re-assigns the IP; the worker then
+ * stores the new `wakerServerId`. `queueHibernate` would no-op (already
+ * hibernated), hence the direct enqueue. `running` keeps concurrent
+ * waker calls from starting two passes per zone.
  */
 export async function reassignHibernatedServers(
-	deps: Pick<AppDeps, "queue">,
+	deps: Pick<AppDeps, "config" | "queue">,
 	location: LocationId,
 	wakerServerId: string,
 	running: Set<string> = new Set(),
@@ -270,16 +280,21 @@ export async function reassignHibernatedServers(
 	}
 	running.add(key);
 	try {
-		const live = await WakerNode.find({
-			lastSeenAt: { $gt: new Date(now.getTime() - WAKER_STALE_AFTER_MS) },
-			location: { $in: zone },
-		})
-			.select({ hetznerServerId: 1 })
-			.lean<Pick<WakerNodeFields, "hetznerServerId">[]>()
-			.exec();
+		const candidates = await wakerCandidates(deps.config, location, now);
 		const keep = [
-			...new Set([wakerServerId, ...live.map((node) => node.hetznerServerId)]),
+			...new Set([
+				wakerServerId,
+				...candidates.map((candidate) => candidate.serverId),
+			]),
 		];
+		const counts = await wakerAssignmentCounts(keep);
+		let free = 0;
+		for (const count of counts.values()) {
+			free += Math.max(0, MAX_IPS_PER_WAKER - count);
+		}
+		if (free === 0) {
+			return 0;
+		}
 		const servers = await GameServer.find({
 			"autoWake.enabled": true,
 			deletedAt: null,
@@ -288,11 +303,17 @@ export async function reassignHibernatedServers(
 			status: "hibernated",
 			wakerServerId: { $nin: keep },
 		})
-			.select({ _id: 1 })
-			.lean<{ _id: unknown }[]>()
+			.select({ _id: 1, wakerServerId: 1 })
+			.sort({ updatedAt: 1 })
+			.lean<{ _id: unknown; wakerServerId?: string | null }[]>()
 			.exec();
+		// Servers pinned to an old waker id lost their routing just now.
+		servers.sort((a, b) => Number(!a.wakerServerId) - Number(!b.wakerServerId));
 		let queued = 0;
 		for (const server of servers) {
+			if (queued >= free) {
+				break;
+			}
 			const serverId = String(server._id);
 			if (await deps.queue.hasPendingJob(serverId)) {
 				continue;
@@ -302,7 +323,11 @@ export async function reassignHibernatedServers(
 			});
 			await logActivity({
 				message: "Re-pointing Floating IP to replaced waker",
-				metadata: { location, wakerServerId },
+				metadata: {
+					location,
+					previousWakerServerId: server.wakerServerId ?? null,
+					wakerServerId,
+				},
 				serverId,
 				type: "server.hibernate",
 				userId: null,
@@ -342,6 +367,69 @@ export function reassignmentDue(
 		previous.hetznerServerId !== serverId ||
 		now - new Date(previous.lastSeenAt).getTime() > WAKER_STALE_AFTER_MS;
 	return changed || now - lastPassAt >= WAKER_REASSIGN_INTERVAL_MS;
+}
+
+/** One log line per (location, ignored id, registered id). */
+const warnedConflicts = new Set<string>();
+
+/**
+ * Upsert the location's `WakerNode` from an authenticated call, unless
+ * another waker of the location is registered and fresh (v5 migration:
+ * the old Platform waker and the new CustomerBase one both run until the
+ * Platform stack is redeployed). The registered one keeps the node until
+ * it goes stale, so the node does not flip between the two ids on every
+ * heartbeat and each flip does not start a reassignment pass. The other
+ * waker is still served (its own assignments), just not registered.
+ */
+export async function registerWakerNode(
+	location: LocationId,
+	serverId: string,
+	remoteIp: string,
+	version: string,
+	now = new Date()
+): Promise<{
+	conflict: boolean;
+	previous: WakerNodeFields | null;
+}> {
+	const $set = {
+		hetznerServerId: serverId,
+		lastSeenAt: now,
+		remoteIp: remoteIp.slice(0, 64),
+		version,
+	};
+	const staleBefore = new Date(now.getTime() - WAKER_STALE_AFTER_MS);
+	const previous = await WakerNode.findOneAndUpdate(
+		{
+			$or: [
+				{ hetznerServerId: serverId },
+				{ lastSeenAt: { $lte: staleBefore } },
+			],
+			location,
+		},
+		{ $set },
+		{ returnDocument: "before" }
+	)
+		.lean<WakerNodeFields>()
+		.exec();
+	if (previous) {
+		return { conflict: false, previous };
+	}
+	const existing = await WakerNode.findOne({ location })
+		.lean<WakerNodeFields>()
+		.exec();
+	if (existing) {
+		const key = `${location}:${serverId}:${existing.hetznerServerId}`;
+		if (!warnedConflicts.has(key)) {
+			warnedConflicts.add(key);
+			log.warn(
+				"another fresh waker is registered for this location; not replacing it until it goes stale",
+				{ location, registered: existing.hetznerServerId, serverId }
+			);
+		}
+		return { conflict: true, previous: existing };
+	}
+	await WakerNode.updateOne({ location }, { $set }, { upsert: true }).exec();
+	return { conflict: false, previous: null };
 }
 
 /**
@@ -401,28 +489,23 @@ export function createWakerRoutes(deps: AppDeps) {
 			return c.json(errorBody("unauthorized", "Invalid waker token"), 401);
 		}
 		c.set("waker", identity.data);
-		const previous = await WakerNode.findOneAndUpdate(
-			{ location },
-			{
-				$set: {
-					hetznerServerId: serverId,
-					lastSeenAt: new Date(),
-					remoteIp: ip.slice(0, 64),
-					version: identity.data.version,
-				},
-			},
-			{ returnDocument: "before", upsert: true }
-		)
-			.lean<WakerNodeFields>()
-			.exec()
-			.catch((error: unknown) => {
-				log.warn("waker node upsert failed", { error: errorMessage(error) });
-				return null;
-			});
+		const registered = await registerWakerNode(
+			location,
+			serverId,
+			ip,
+			identity.data.version
+		).catch((error: unknown) => {
+			log.warn("waker node upsert failed", { error: errorMessage(error) });
+			return { conflict: false, previous: null };
+		});
 		const zoneKey = networkZoneOf(location);
+		// v5: also with a WAKER_SERVER_IDS entry for the location; a stale
+		// one (another id registered in the zone) is ignored by the lookup.
+		// A waker that lost the registry to a fresh one (migration overlap)
+		// starts no pass: its view of the zone is not the registered one.
 		if (
-			!config.wakerServerIds[location] &&
-			reassignmentDue(previous, serverId, lastPass.get(zoneKey) ?? 0)
+			!registered.conflict &&
+			reassignmentDue(registered.previous, serverId, lastPass.get(zoneKey) ?? 0)
 		) {
 			lastPass.set(zoneKey, Date.now());
 			reassignHibernatedServers(deps, location, serverId, reassigning).catch(

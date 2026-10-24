@@ -13,6 +13,7 @@ import { SftpService } from "./services/sftp";
 import { TrialService } from "./services/trial";
 import { TurnstileVerifier } from "./services/turnstile";
 import { VersionCatalog } from "./services/versions";
+import { wakerLoads } from "./services/wakers";
 import type { AgentHookObservers } from "./tunnel/agent-hooks";
 import type { AppDeps } from "./types";
 
@@ -86,6 +87,15 @@ export function createFeatureServices(
 					token: config.hcloudToken,
 				})
 			: null;
+	// v5 B5: the platform project's usage counts against the same account
+	// limits (its own rate limit, so no shared budget).
+	const platformHetzner =
+		hetzner && config.platformHcloudToken
+			? createHetznerReader({
+					fetch: options.hetznerFetch,
+					token: config.platformHcloudToken,
+				})
+			: null;
 	const metrics = new MetricsService();
 	observers.onBackup = (serverId, backup) =>
 		offsite.onBackupEvent(serverId, backup);
@@ -131,7 +141,9 @@ export function createFeatureServices(
 		capacity: new CapacityGauge({
 			config,
 			email: base.email,
+			platformReader: platformHetzner,
 			reader: hetzner,
+			wakers: () => wakerLoads(config),
 		}),
 		domains: new DomainService({
 			dnsZone: config.dnsZone,

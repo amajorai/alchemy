@@ -67,6 +67,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		nativeAppOrigins: ["alchemy://"],
 		// "production" keeps the evlog fs drain off in tests.
 		nodeEnv: "production",
+		platformHcloudToken: null,
 		polarAccessToken: null,
 		polarProducts: {},
 		polarServer: "sandbox",

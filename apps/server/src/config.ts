@@ -81,6 +81,11 @@ export interface AppConfig {
 	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
 	nativeAppOrigins: string[];
 	nodeEnv: "development" | "production" | "test";
+	/**
+	 * v5 B5: read token of the platform project; null when unset or equal
+	 * to `hcloudToken` (one project, already counted).
+	 */
+	platformHcloudToken: string | null;
 	polarAccessToken: string | null;
 	polarProducts: Record<string, string>;
 	polarServer: "sandbox" | "production";
@@ -160,6 +165,12 @@ export function parseWakerServerIds(
 
 const blank = (value: string | undefined | null): string | null =>
 	value && value.trim() !== "" ? value.trim() : null;
+
+/** A second project's token, or null when it is the same project's. */
+const separateToken = (
+	token: string | null,
+	primary: string | null
+): string | null => (token && token !== primary ? token : null);
 
 /** Default of PROVISIONER_DRAIN_MS: 20 minutes (v3 H12). */
 export const DEFAULT_PROVISIONER_DRAIN_MS = 20 * 60_000;
@@ -282,6 +293,10 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 				? nativeAppOrigins
 				: DEFAULT_NATIVE_APP_ORIGINS,
 		nodeEnv: env.NODE_ENV,
+		platformHcloudToken: separateToken(
+			blank(env.PLATFORM_HCLOUD_TOKEN),
+			blank(env.HCLOUD_TOKEN)
+		),
 		polarAccessToken: blank(env.POLAR_ACCESS_TOKEN),
 		polarProducts: parsePolarProducts(env.POLAR_PRODUCTS),
 		polarServer: env.POLAR_SERVER,

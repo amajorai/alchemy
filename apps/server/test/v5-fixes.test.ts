@@ -19,7 +19,11 @@ import { TrialClaim } from "@alchemy/db/models/trial-claim.model";
 import { WaitlistEntry } from "@alchemy/db/models/waitlist-entry.model";
 import { WakerNode } from "@alchemy/db/models/waker-node.model";
 import { WAITLIST_MAX_AGE_DAYS } from "@alchemy/shared/availability";
-import { WAKER_API_PREFIX, WAKER_HEADERS } from "@alchemy/shared/waker";
+import {
+	WAKER_API_PREFIX,
+	WAKER_HEADERS,
+	WAKER_STALE_AFTER_MS,
+} from "@alchemy/shared/waker";
 import { wakerNodeToken } from "@alchemy/shared/waker-token";
 import mongoose from "mongoose";
 
@@ -612,7 +616,12 @@ describe("v5 fixes: EULA and wakers", () => {
 			wakerServerId: "7777",
 		});
 		await WakerNode.create([
-			{ hetznerServerId: "4242", lastSeenAt: new Date(), location: "nbg1" },
+			// The replaced VM stopped calling in (a fresh one keeps the node).
+			{
+				hetznerServerId: "4242",
+				lastSeenAt: new Date(Date.now() - WAKER_STALE_AFTER_MS - 1000),
+				location: "nbg1",
+			},
 			{ hetznerServerId: "7777", lastSeenAt: new Date(), location: "fsn1" },
 		]);
 		const headers = {

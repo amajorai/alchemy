@@ -22,7 +22,7 @@ import { createServices } from "./services";
 import { GameFirewallResolver } from "./services/game-firewalls";
 import { MaintenanceLoop } from "./services/maintenance";
 import { releaseDeletedServerNames } from "./services/server-delete";
-import { resolveWakerServerId } from "./services/wakers";
+import { MAX_IPS_PER_WAKER, resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
 
 initLogger({ env: { service: "alchemy-server" } });
@@ -55,6 +55,23 @@ const gameFirewalls = GameFirewallResolver.forToken(
 	config.gameFirewallIds,
 	config.provisionerDriver === "alchemy" ? config.hcloudToken : null
 );
+/**
+ * v5 H5: the least-loaded live waker of the server's zone; when every one
+ * is full the hibernate goes ahead without wake-on-connect and operators
+ * get an email (at most hourly per zone).
+ */
+const wakerFor = (location: string, serverId?: string) =>
+	resolveWakerServerId(config, location, new Date(), {
+		onFull: (info) => {
+			deps.capacity
+				.emailOperators(
+					`Wakers full in ${info.zone}`,
+					`Every waker of ${info.zone} routes ${MAX_IPS_PER_WAKER} Floating IPs (${info.wakers.map((waker) => `${waker.serverId}: ${waker.assigned}`).join(", ")}). Servers hibernating in ${info.location} have no wake-on-connect until a waker frees up. Add a waker: PLATFORM_WAKER_LOCATIONS=${info.zone}:<n> on the CustomerBase stack.`
+				)
+				.catch(() => undefined);
+		},
+		serverId: serverId ?? null,
+	});
 const driver: ProvisionDriver =
 	config.provisionerDriver === "alchemy"
 		? new AlchemyDriver({
@@ -63,8 +80,7 @@ const driver: ProvisionDriver =
 				hcloudToken: config.hcloudToken ?? "",
 				repoRoot: config.repoRoot,
 				resolveGameFirewallId: (gameId) => gameFirewalls.idFor(gameId),
-				resolveWakerServerId: (location) =>
-					resolveWakerServerId(config, location),
+				resolveWakerServerId: wakerFor,
 				sshKeys: config.sshKeys,
 				stableIp: config.stableIp,
 			})
@@ -75,8 +91,7 @@ const driver: ProvisionDriver =
 				dataRoot: config.localDataRoot,
 				e2ePidFile: config.e2e.testRoutes,
 				repoRoot: config.repoRoot,
-				resolveWakerServerId: (location) =>
-					resolveWakerServerId(config, location),
+				resolveWakerServerId: wakerFor,
 			});
 
 /** v3 H7: never stream or store these in job logs. */

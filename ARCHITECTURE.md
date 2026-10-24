@@ -56,9 +56,11 @@ acceptance, and account deletion and data export.
                          └─ SFTP server :2022 (ssh2, sftp subsystem only; logins checked
                             by the control plane over the tunnel via `sftp.auth`)
                                                     │
- packages/infra/src/customer-base.ts  (CustomerBase stack, customer project: one Firewall per game)
- packages/infra/src/platform.ts  (Platform stack: control VM, web, API supervisor, docs, wakers)
-   per PLATFORM_WAKER_LOCATIONS entry (at most one per network zone; launch: eu-central only):
+ packages/infra/src/platform.ts  (Platform stack: control VM, web, API supervisor, docs;
+                                  wakers only while platform and customers share one project)
+ packages/infra/src/customer-base.ts  (CustomerBase stack, customer project: one Firewall per game, wakers)
+   per PLATFORM_WAKER_LOCATIONS entry (<loc>, <zone> or <zone>:<n> = n wakers on n
+   locations of the zone; launch: eu-central only):
    Hetzner.Firewall "WakerFirewall-<loc>" (every catalog game port)
    Hetzner.Server   "Waker-<loc>" (cx23 / cpx11)    │
    Hetzner.Service  ── apps/waker ──────────────────┘
@@ -72,7 +74,7 @@ acceptance, and account deletion and data export.
 | --- | --- |
 | `packages/shared` | **The contract.** `games.ts` (catalog, variable groups, generated secrets, container limits, digest-pinned images, `recommendedPlan`), `plans.ts` (plans → Hetzner server types sorted by price, locations, `validatePlanChange`), `protocol.ts` (agent tunnel frames + RPC methods, `hello.features` + `hasAgentFeature`, tunnel limits, disk events), `api.ts` (REST/WS DTOs, job summary/detail, health, notification DTOs, statuses, every route with its permission, provisioner⇄stack env contract), `permissions.ts` (sub-user permissions), `schedules.ts`, `players.ts`, `mods.ts` (Modrinth targets), `notifications.ts` (events, channel inputs, webhook signing), `waker.ts` (internal waker API); v4 adds `backups-offsite.ts`, `api-keys.ts`, `domains.ts`, `modpacks.ts`, `versions.ts`, `worlds.ts`, `sftp.ts`, `ports.ts`, `metrics.ts`, `public-status.ts`, `turnstile.ts`, `fleet.ts` and `openapi.ts` (route registry behind `/api/openapi.json`); v5 adds `economics.ts` (cost model, margins, live-pricing conversion), `availability.ts` (Hetzner stock, availability DTO, waitlist, capacity gauge), `legal.ts` (documents, placeholders, banner rule, consent versions) and `account-deletion.ts` (deletion flow and DTOs), and extends `plans.ts` (`sellable`, `SELLABLE_PLAN_LIST`, Colossus, `STATIC_IP_ADDON`, launch and coming-soon locations, network zones, v5 `TRIAL`, whole-hour metering), `games.ts` (`eula`, `requiredForPublicPlay`, `firstBootMinutes`) and `api.ts` (`staticIp`, `eula`, client capabilities and `dtoForClient`, export DTO, new stack env). Import via subpaths: `@alchemy/shared/games`, etc. Do not change shapes without updating every consumer; new fields are optional or defaulted so older agents and clients keep parsing. |
 | `scripts` | Operator and CI scripts: `resolve-image-digests.ts` (weekly digest bumps), `platform-backup.ts` / `platform-restore-drill.ts`, `migrate-state.ts`, `generate-api-reference.ts` (writes the docs' API reference from `@alchemy/shared/openapi`; `--check` runs in `.github/workflows/docs.yml`); v5 adds `check-unit-economics.ts` (live Hetzner prices vs plan prices, fails below the margin gate), `hetzner-preflight.ts` (stock per sellable plan × launch location, waker candidates) and `launch-smoke.ts` + `game-probes.ts` (runbook stage 3 against real servers, never in CI). |
-| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/customer-base.ts` — v5 shared resources of the customer project (one Firewall per catalog game). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including the docs site and one waker VM per network zone listed in `PLATFORM_WAKER_LOCATIONS`. |
+| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/customer-base.ts` — v5 shared resources of the customer project (one Firewall per catalog game, and the waker VMs of `PLATFORM_WAKER_LOCATIONS`: `<loc>`, `<zone>` or `<zone>:<n>`). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including the docs site (and the wakers only while platform and customers share one project). |
 | `apps/agent` | Daemon on every game VM. `src/main.ts` exports `runAgent(config)` and `loadAgentConfigFromEnv()`. `src/service.ts` is the `Hetzner.Service` wrapper that Alchemy bundles and runs under systemd. Runtimes: `docker` (production) and `process` (local dev/tests: runs a command directly, no Docker). Also reports players (RCON/console `list`, A2S_PLAYER), guards archive extraction against zip bombs, sweeps stale upload temp files and grows the filesystem after a Volume resize. |
 | `apps/waker` | Daemon on the per-network-zone waker VM (Bun, launched by `src/service.ts` like the agent). Polls `GET /internal/waker/v1/assignments`, adds the assigned Floating IPs to `eth0` (label `eth0:wk`), answers Minecraft Java Server List Ping / Login, Bedrock RakNet ping and Source A2S as a sleeping server, and calls `POST /internal/waker/v1/wake` on a real join attempt. TCP binds `0.0.0.0` (destination = `localAddress`); UDP binds per Floating IP (`ip_nonlocal_bind`). |
 | `apps/server` | Hono API: auth, REST + browser WS, tunnel hub, access control (owner/member permissions on every route, WS frame and AI tool), provisioner (`alchemy` driver for Hetzner, `local` driver that spawns the agent as a child process for development; redacted job logs, graceful drain), scheduler, notifier, health probes, waker API, Modrinth proxy, streaming multipart uploads, Polar webhooks + plan changes + lease-guarded usage metering outbox, AI server-admin assistant. |
@@ -106,9 +108,12 @@ acceptance, and account deletion and data export.
 6. Hibernate (manual, auto after `idle` events, a schedule step, or
    subscription lapse): `ProvisionJob{action:"hibernate"}` → deploy with
    `GS_RUNNING=false` (Server + Service removed, Volume/IP/Firewall kept). When
-   the server has auto-wake and its location has a fresh `WakerNode` (or a
-   `WAKER_SERVER_IDS` override), the provisioner also passes
-   `GS_WAKER_SERVER_ID` and the Floating IP is assigned to the waker.
+   the server has auto-wake and its network zone has a live waker (a fresh
+   `WakerNode` or a `WAKER_SERVER_IDS` override) with fewer than
+   `MAX_IPS_PER_WAKER` (18) Floating IPs, the provisioner passes the
+   least-loaded one as `GS_WAKER_SERVER_ID` and the Floating IP is assigned
+   to it; with every waker full the hibernate goes ahead without
+   wake-on-connect and operators are alerted.
 7. Wake (manual, a schedule step, or a player joining through the waker:
    `POST /internal/waker/v1/wake` → hibernated && autoWake && billing ok →
    `queueWake`) → deploy with `GS_RUNNING=true`; the same `IpAssignment` moves
@@ -237,7 +242,14 @@ never shrinks an existing Volume).
 for new ones and always for trials) becomes `GS_STABLE_IP`. Without it the stack
 has no Floating IP, DNS follows the VM's IPv4 and the address may change on
 wake; auto-wake requires it. Billing: a second Polar product (`static-ip`) in
-subscription mode, the `static_ip` meter state in usage mode.
+subscription mode, the `static_ip` meter state in usage mode. The Floating IP
+is part of the VM's boot config, so turning the add-on on or off (PATCH, the
+add-on checkout, a lapsed add-on) restarts a running server: hibernate, then
+wake (`applyStaticIpToStack`; the DTO's `statusMessage` is
+`STATIC_IP_RESTART_MESSAGE` and the activity says so). A hibernated stack only
+gets a network redeploy. Network jobs of a running VM run with
+`GS_NETWORK_ONLY=true` and keep the deployed setting (`GS_STABLE_IP` from a
+recorded `floatingIpId`), so they never replace the VM.
 
 **Availability and capacity (B3, B5, M5).** `GET /api/plans/availability` from
 Hetzner's `GET /v1/server_types` (10-minute cache); checkout and create answer
@@ -245,12 +257,17 @@ Hetzner's `GET /v1/server_types` (10-minute cache); checkout and create answer
 Polar call. Wakes retry 5/15/60 minutes, then may use a same-memory CPX type
 (`GS_SERVER_TYPE`) for existing servers only. Launch locations are fsn1, nbg1
 and hel1; ash, hil and sin are coming soon with a waitlist. The capacity gauge
-counts labelled resources against `HETZNER_LIMIT_*`: alert at 80%, refuse
-creates at 90%.
+counts resources against `HETZNER_LIMIT_*`: alert at 80%, refuse creates at
+90%. Hetzner limits span the whole account, so the gauge adds the platform
+project's usage (`PLATFORM_HCLOUD_TOKEN` on the API, read-only is enough) to
+the customer project's; it also lists the Floating IPs routed to each live
+waker.
 
 **Shared firewalls (B4).** The CustomerBase stack declares one Firewall per
-game; stages reference it by `GS_FIREWALL_ID`, keeping the account far below
-Hetzner's 50-Firewall limit.
+game (SFTP included); stages reference it by `GS_FIREWALL_ID`, keeping the
+account far below Hetzner's Firewall limit. Only a server's first extra ports
+add a per-server Firewall, so that PATCH is refused (`capacity_unavailable`)
+when one more Firewall would reach 90%.
 
 **Legal and EULA (B6, B7, H7).** Versioned consent (`LEGAL_VERSION`) at sign-up
 and on change; templates with `{{COMPANY_NAME}}`-style placeholders and a
@@ -344,9 +361,18 @@ bus / lifecycle hooks ─► Notifier ─► notification_outbox (one entry per 
 **Tenancy.** Every game server is its own Hetzner VM. Customer VMs live in a
 separate Hetzner project (`PROVISIONER_HCLOUD_TOKEN`), so an abuse lock on one
 tenant can't take down the control plane; the Platform stack warns when the
-provisioner and platform tokens are missing or equal. (Floating IPs only move
-within one project, so wakers must live in the customer project to route
-customer IPs.)
+provisioner and platform tokens are missing or equal. Floating IPs only move
+within one project, so the wakers are declared by the **CustomerBase** stack
+in the customer project (the Platform stack declares them only while both
+share one project). `PLATFORM_WAKER_LOCATIONS` takes `<zone>:<n>` to shard a
+zone over n wakers (one per location of the zone, e.g. `eu-central:2` = nbg1 +
+fsn1), because Hetzner routes at most 20 Floating IPs to one server; the
+control plane picks the least-loaded live waker of the zone for every
+hibernate. Migrating from Platform-declared wakers: once the CustomerBase
+wakers register, every server pinned to an old waker id is re-hibernated onto
+a live one (the zone pass of the waker API, at most as many as there are free
+slots), and a `WAKER_SERVER_IDS` entry contradicted by a registered waker of
+its location is ignored (logged; remove it).
 
 **Agent ⇄ control plane.**
 - Agents never accept inbound management connections; they authenticate to the

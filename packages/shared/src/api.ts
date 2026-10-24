@@ -264,6 +264,21 @@ export function hasStaticIp(dto: { staticIp?: boolean }): boolean {
 	return dto.staticIp !== false;
 }
 
+/**
+ * v5 B2: `statusMessage` of a running server whose Static IP add-on was
+ * turned on or off. The Floating IP is part of the VM's boot config, so
+ * the change applies with a hibernate + wake (the server restarts).
+ */
+export const STATIC_IP_RESTART_MESSAGE =
+	"Restarting to apply the Static IP change";
+
+/** Whether a PATCH / add-on change restarts the server (see above). */
+export function staticIpRestartQueued(dto: {
+	statusMessage?: string | null;
+}): boolean {
+	return dto.statusMessage === STATIC_IP_RESTART_MESSAGE;
+}
+
 export const GameServerDtoSchema = z.object({
 	/**
 	 * What the calling user may do (F5). Always set by v2 APIs; absent from

@@ -138,6 +138,8 @@ jobs:
       ALCHEMY_STATE: postgres
       ALCHEMY_STATE_URL: ${{ secrets.ALCHEMY_STATE_URL }}
       HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+      # Forwarded to the API for the capacity gauge (platform-project usage).
+      PLATFORM_HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       POLAR_ACCESS_TOKEN: ${{ secrets.POLAR_ACCESS_TOKEN }}

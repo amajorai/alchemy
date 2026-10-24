@@ -252,9 +252,12 @@ describe("v5 static IP add-on (B2)", () => {
 		async () => {
 			const { request } = createTestApp();
 			const owner = await createUser("toggle");
+			// Hibernated: a running server restarts instead (v5-followups).
 			const server = await createGameServer(owner.id, {
 				autoWake: { enabled: false },
+				desiredState: "hibernated",
 				staticIp: false,
+				status: "hibernated",
 			});
 			const id = server._id.toString();
 			const wake = await request(owner, "PATCH", `/api/servers/${id}`, {
