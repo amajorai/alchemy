@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import {
 	CLIENT_CAPABILITIES_HEADER,
 	formatClientCapabilities,
@@ -23,9 +25,17 @@ type Method = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
  */
 export class Api {
 	readonly request: APIRequestContext;
+	/**
+	 * This client's own address (X-Forwarded-For, as the production proxy
+	 * sends): Better Auth rate-limits per IP, and parallel specs must look
+	 * like different users rather than one client on 127.0.0.1.
+	 */
+	readonly clientIp: string;
 
 	constructor(request: APIRequestContext) {
 		this.request = request;
+		const [a = 0, b = 0] = randomBytes(2);
+		this.clientIp = `198.18.${a}.${b}`;
 	}
 
 	async call<T = unknown>(
@@ -40,6 +50,7 @@ export class Api {
 			headers: {
 				[CLIENT_CAPABILITIES_HEADER]: formatClientCapabilities(),
 				Origin: WEB_URL,
+				"X-Forwarded-For": this.clientIp,
 				...headers,
 			},
 			maxRedirects: 0,

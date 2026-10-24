@@ -11,7 +11,7 @@ import { z } from "zod";
  * In-memory mail sink for the API's `E2E_MAIL_SINK_URL` seam: the API POSTs
  * every email as JSON (`{ to, subject, text, html }`); specs read them back
  * with `GET /messages?to=<address>`. `GET /ready` reports whether the whole
- * stack is up (Playwright's `webServer.url`); `GET /stack` hands workers the
+ * stack is up (Playwright's `webServer.url`); `GET /hooks` lists webhook deliveries; `GET /stack` hands workers the
  * per-run details they need (the database URL for fixtures that seed state).
  */
 
@@ -60,33 +60,42 @@ export interface StackInfo {
 	databaseUrl: string;
 }
 
+export interface SinkOptions {
+	/** Webhook deliveries of the stack's HTTPS receiver (`GET /hooks`). */
+	hooks: () => unknown[];
+	info: StackInfo;
+	isReady: () => boolean;
+}
+
 export function startMailSink(
 	port: number,
-	isReady: () => boolean,
-	info: StackInfo
+	{ hooks, info, isReady }: SinkOptions
 ): Promise<MailSink> {
 	const messages: SinkMessage[] = [];
+
+	/** GET routes: path -> [status, body]. */
+	const reads: Record<string, (url: URL) => [number, unknown]> = {
+		"/hooks": () => [200, hooks()],
+		"/messages": (url) => {
+			const to = url.searchParams.get("to")?.toLowerCase();
+			return [
+				200,
+				to ? messages.filter((m) => m.to.toLowerCase() === to) : messages,
+			];
+		},
+		"/ready": () => [isReady() ? 200 : 503, { ready: isReady() }],
+		"/stack": () => [200, info],
+	};
 
 	const handle = async (
 		request: IncomingMessage,
 		response: ServerResponse
 	): Promise<void> => {
 		const url = new URL(request.url ?? "/", "http://sink");
-		if (request.method === "GET" && url.pathname === "/ready") {
-			json(response, isReady() ? 200 : 503, { ready: isReady() });
-			return;
-		}
-		if (request.method === "GET" && url.pathname === "/stack") {
-			json(response, 200, info);
-			return;
-		}
-		if (request.method === "GET" && url.pathname === "/messages") {
-			const to = url.searchParams.get("to")?.toLowerCase();
-			json(
-				response,
-				200,
-				to ? messages.filter((m) => m.to.toLowerCase() === to) : messages
-			);
+		const read = request.method === "GET" ? reads[url.pathname] : undefined;
+		if (read) {
+			const [status, body] = read(url);
+			json(response, status, body);
 			return;
 		}
 		if (request.method === "POST" && url.pathname === "/") {

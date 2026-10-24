@@ -58,6 +58,7 @@ function secret(): string {
 
 /** API env: local provisioner, billing off, e2e seams on, fresh secrets per run. */
 export function apiValues(input: {
+	caBundlePath: string;
 	databaseUrl: string;
 	repoRoot: string;
 }): Record<string, string> {
@@ -74,6 +75,8 @@ export function apiValues(input: {
 		E2E_TEST_ROUTES: "1",
 		MAX_SERVERS_PER_USER: "20",
 		NODE_ENV: "development",
+		// Trusts the stack's self-signed webhook receiver (plus the host's CAs).
+		NODE_EXTRA_CA_CERTS: input.caBundlePath,
 		NOTIFY_ALLOW_PRIVATE_HOSTS: "1",
 		POLAR_PRODUCTS: "{}",
 		POLAR_SUCCESS_URL: `${WEB_URL}/success`,
@@ -92,6 +95,7 @@ export function apiValues(input: {
 export function webValues(): Record<string, string> {
 	return {
 		NEXT_PUBLIC_SERVER_URL: API_URL,
+		NEXT_PUBLIC_SITE_URL: WEB_URL,
 		NEXT_TELEMETRY_DISABLED: "1",
 		NODE_ENV: WEB_MODE === "start" ? "production" : "development",
 		PORT: String(webPort),

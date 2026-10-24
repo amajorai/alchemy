@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 const DEFAULT_API_PORT = 3100;
 const DEFAULT_WEB_PORT = 3101;
 const DEFAULT_MAIL_SINK_PORT = 3102;
+const DEFAULT_HOOK_PORT = 3103;
 
 function port(name: string, fallback: number): number {
 	const raw = process.env[name];
@@ -44,9 +45,12 @@ export const REPO_ROOT = resolve(E2E_PACKAGE_ROOT, "..", "..");
 export const apiPort = port("E2E_API_PORT", DEFAULT_API_PORT);
 export const webPort = port("E2E_WEB_PORT", DEFAULT_WEB_PORT);
 export const mailSinkPort = port("E2E_MAIL_SINK_PORT", DEFAULT_MAIL_SINK_PORT);
+export const hookPort = port("E2E_HOOK_PORT", DEFAULT_HOOK_PORT);
 
 export const API_URL = `http://localhost:${apiPort}`;
 export const WEB_URL = `http://localhost:${webPort}`;
 export const MAIL_SINK_URL = `http://127.0.0.1:${mailSinkPort}`;
+/** HTTPS webhook receiver (self-signed; trusted by the API only). */
+export const HOOK_URL = `https://localhost:${hookPort}`;
 
 export const WEB_MODE = webMode();

@@ -236,6 +236,11 @@ jobs:
         working-directory: apps/web
         env:
           NEXT_PUBLIC_SERVER_URL: http://localhost:3100
+          NEXT_PUBLIC_SITE_URL: http://localhost:3101
+          # NEXT_PUBLIC_DOCS_URL stays unset (docs links hidden): a localhost
+          # docs URL needs ALLOW_LOCAL_DOCS_URL=1, which apps/web/.env.schema
+          # currently rejects (enum(0, 1) does not match the string "1").
+          # LEGAL_* stay unset on purpose: the suite asserts the template banner.
         run: bun run build
       - name: Playwright (core + v5)
         working-directory: packages/e2e

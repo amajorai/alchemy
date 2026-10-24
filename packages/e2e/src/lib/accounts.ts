@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
-import { LEGAL_VERSION } from "@alchemy/shared/legal";
+import { LegalIndexDtoSchema } from "@alchemy/shared/legal";
 import { expect } from "@playwright/test";
 import { z } from "zod";
 
@@ -9,15 +9,10 @@ import { VERIFY_LINK, waitForLink } from "./mail";
 
 export const E2E_PASSWORD = "correct-horse-battery-staple";
 
-/**
- * Better Auth rate-limits sign-up / sign-in per client IP (taken from
- * X-Forwarded-For, as behind the production proxy). Parallel specs all come
- * from 127.0.0.1, so each auth call presents its own address from the
- * benchmarking range 198.18.0.0/15 instead of tripping the limiter.
- */
+/** A fresh client address, for auth calls that must not share a rate-limit bucket. */
 export function clientIpHeaders(): Record<string, string> {
 	const [a = 0, b = 0] = randomBytes(2);
-	return { "X-Forwarded-For": `198.18.${a}.${b}` };
+	return { "X-Forwarded-For": `198.19.${a}.${b}` };
 }
 
 export interface Account {
@@ -44,6 +39,7 @@ export async function currentSession(
 	api: Api
 ): Promise<z.infer<typeof SessionSchema>> {
 	const response = await api.get("/api/auth/get-session");
+	expect(response.status, JSON.stringify(response.json)).toBe(200);
 	return SessionSchema.parse(response.json);
 }
 
@@ -53,7 +49,10 @@ export async function currentSession(
  */
 export async function verifyEmail(api: Api, email: string): Promise<void> {
 	const link = await waitForLink(email, VERIFY_LINK);
-	await api.request.get(link, { failOnStatusCode: false });
+	await api.request.get(link, {
+		failOnStatusCode: false,
+		headers: { "X-Forwarded-For": api.clientIp },
+	});
 	const session = await currentSession(api);
 	expect(session?.user.email, "signed in after verification").toBe(email);
 }
@@ -64,6 +63,10 @@ export async function verifyEmail(api: Api, email: string): Promise<void> {
  * is the browser context's, so pages opened afterwards are signed in.
  */
 export async function signUp(api: Api, account: Account): Promise<void> {
+	// The version the server asks for (GET /api/legal), not a bundled constant.
+	const { version } = LegalIndexDtoSchema.parse(
+		await api.ok("GET", "/api/legal")
+	);
 	const response = await api.call(
 		"POST",
 		"/api/auth/sign-up/email",
@@ -72,7 +75,7 @@ export async function signUp(api: Api, account: Account): Promise<void> {
 			email: account.email,
 			name: account.name,
 			password: account.password,
-			termsVersion: LEGAL_VERSION,
+			termsVersion: version,
 		},
 		clientIpHeaders()
 	);

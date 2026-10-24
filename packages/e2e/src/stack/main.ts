@@ -24,6 +24,7 @@ import {
 	API_URL,
 	apiPort,
 	E2E_PACKAGE_ROOT,
+	hookPort,
 	MAIL_SINK_URL,
 	mailSinkPort,
 	REPO_ROOT,
@@ -32,6 +33,7 @@ import {
 	webPort,
 } from "./config";
 import { apiValues, isolatedEnv, webValues } from "./env";
+import { type HookReceiver, startHookReceiver } from "./hook-receiver";
 import { type MailSink, startMailSink } from "./mail-sink";
 import { type RunningMongo, startMongo } from "./mongo";
 import { isListening, waitForHttp } from "./net";
@@ -58,6 +60,7 @@ const webDir = join(REPO_ROOT, "apps", "web");
 
 let mongo: RunningMongo | null = null;
 let sink: MailSink | null = null;
+let hooks: HookReceiver | null = null;
 let dataRoot: string | null = null;
 const children: ManagedProcess[] = [];
 let ready = false;
@@ -77,6 +80,7 @@ async function shutdown(code: number): Promise<never> {
 		await child.stop().catch(() => undefined);
 	}
 	await sink?.close().catch(() => undefined);
+	await hooks?.close().catch(() => undefined);
 	await mongo?.stop().catch(() => undefined);
 	if (dataRoot && process.env.E2E_KEEP_DATA !== "1") {
 		await rm(dataRoot, { force: true, recursive: true }).catch(() => undefined);
@@ -114,6 +118,7 @@ async function assertPortsFree(): Promise<void> {
 		["E2E_API_PORT", apiPort],
 		["E2E_WEB_PORT", webPort],
 		["E2E_MAIL_SINK_PORT", mailSinkPort],
+		["E2E_HOOK_PORT", hookPort],
 	] as const) {
 		if (await isListening(port)) {
 			throw new Error(
@@ -128,7 +133,11 @@ function nextBin(): string {
 	return require.resolve("next/dist/bin/next");
 }
 
-async function startApi(databaseUrl: string, repoRoot: string): Promise<void> {
+async function startApi(
+	databaseUrl: string,
+	repoRoot: string,
+	caBundlePath: string
+): Promise<void> {
 	const api = startProcess({
 		args: ["run", "src/index.ts"],
 		command: "bun",
@@ -136,7 +145,7 @@ async function startApi(databaseUrl: string, repoRoot: string): Promise<void> {
 		env: isolatedEnv({
 			dotEnvPath: join(serverDir, ".env"),
 			schemaPath: join(serverDir, ".env.schema"),
-			values: apiValues({ databaseUrl, repoRoot }),
+			values: apiValues({ caBundlePath, databaseUrl, repoRoot }),
 		}),
 		logPath: join(logDir, "api.log"),
 		name: "api",
@@ -205,12 +214,16 @@ async function main(): Promise<void> {
 		createWriteStream(join(logDir, "mongod.log"), { flags: "a" })
 	);
 	say(`mongod ready (${mongo.uri})`);
-	sink = await startMailSink(mailSinkPort, () => ready, {
-		databaseUrl: mongo.uri,
+	hooks = await startHookReceiver(hookPort, dataRoot);
+	const receiver = hooks;
+	sink = await startMailSink(mailSinkPort, {
+		hooks: () => receiver.deliveries,
+		info: { databaseUrl: mongo.uri },
+		isReady: () => ready,
 	});
 	say(`mail sink on ${MAIL_SINK_URL}`);
 
-	await startApi(mongo.uri, repoRoot);
+	await startApi(mongo.uri, repoRoot, hooks.caBundlePath);
 	await startWeb();
 	ready = true;
 	say(`ready (data root ${dataRoot})`);

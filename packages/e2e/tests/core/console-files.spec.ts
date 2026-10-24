@@ -56,12 +56,11 @@ test("file manager: folder, editor save, upload, rename, download, delete", asyn
 			.getByRole("button", { name: "Create" })
 			.click();
 		const editor = page.locator(".monaco-editor").first();
+		const row = page.getByRole("row", { name: /notes\.txt/ }).first();
+		// Depending on the build the editor opens directly or the new row shows first.
+		await expect(editor.or(row)).toBeVisible({ timeout: 30_000 });
 		if (!(await editor.isVisible())) {
-			await page
-				.getByRole("row", { name: /notes\.txt/ })
-				.first()
-				.getByText("notes.txt")
-				.click();
+			await row.getByText("notes.txt").click();
 		}
 		await expect(editor).toBeVisible({ timeout: 30_000 });
 		await page.locator(".monaco-editor .view-lines").first().click();

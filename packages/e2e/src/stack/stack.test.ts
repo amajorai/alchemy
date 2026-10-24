@@ -37,8 +37,13 @@ describe("env isolation", () => {
 	});
 
 	test("the API runs locally with billing off and fresh secrets per run", () => {
-		const a = apiValues({ databaseUrl: "mongodb://x/db", repoRoot: "/r" });
-		const b = apiValues({ databaseUrl: "mongodb://x/db", repoRoot: "/r" });
+		const input = {
+			caBundlePath: "/ca.pem",
+			databaseUrl: "mongodb://x/db",
+			repoRoot: "/r",
+		};
+		const a = apiValues(input);
+		const b = apiValues(input);
 		expect(a.PROVISIONER_DRIVER).toBe("local");
 		expect(a.BILLING_MODE).toBe("disabled");
 		expect(a.NODE_ENV).not.toBe("production");
@@ -51,8 +56,10 @@ describe("mail sink", () => {
 	test("stores posted emails and filters them by recipient", async () => {
 		const port = await freePort();
 		let ready = false;
-		const sink = await startMailSink(port, () => ready, {
-			databaseUrl: "mongodb://127.0.0.1:1/x",
+		const sink = await startMailSink(port, {
+			hooks: () => [],
+			info: { databaseUrl: "mongodb://127.0.0.1:1/x" },
+			isReady: () => ready,
 		});
 		try {
 			const base = `http://127.0.0.1:${port}`;
