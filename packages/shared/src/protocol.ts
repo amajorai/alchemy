@@ -61,8 +61,54 @@ export const AGENT_FEATURES = [
 	 * non-public ports to 127.0.0.1.
 	 */
 	"hardened-runtime",
+	/**
+	 * v4 F2: `backup.upload` (PUT a local backup to presigned S3 multipart
+	 * part URLs) and `backup.fetch` (download a remote backup into the local
+	 * backups dir so `backup.restore` can unpack it).
+	 */
+	"offsite-backups",
+	/** v4 F8: `world.list` / `world.activate` / `world.reset` / `world.import`. */
+	"worlds",
+	/**
+	 * v4 F9: the agent runs the SFTP server on `GameRuntimeConfig.sftp.port`
+	 * (default SFTP_PORT 2022) when `sftp.enabled`, authenticates through the
+	 * `sftp.auth` agent request and answers `sftp.status` / `sftp.revoke`.
+	 */
+	"sftp",
+	/**
+	 * v4 F4: the agent reports host health (`hello.egress`, `health` events
+	 * on change): whether the alchemy-egress rules are installed and the
+	 * SFTP listener state.
+	 */
+	"agent-health",
+	/**
+	 * v4: the agent may send `request` frames (agent -> control RPC, see
+	 * {@link AgentRequestMethods}). It only does so when the control plane
+	 * listed "agent-requests" in `welcome.controlFeatures`.
+	 */
+	"agent-requests",
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
+
+/**
+ * Capabilities of the control plane, sent in `welcome.controlFeatures`
+ * (v4). Absent on pre-v4 control planes: agents must then not send
+ * `request` frames (an old control plane closes the tunnel on an unknown
+ * frame type).
+ */
+export const CONTROL_FEATURES = [
+	/** The control plane answers agent `request` frames with `response` frames. */
+	"agent-requests",
+] as const;
+export type ControlFeature = (typeof CONTROL_FEATURES)[number];
+
+/** Whether a `welcome.controlFeatures` list (absent before v4) includes `feature`. */
+export function hasControlFeature(
+	features: readonly string[] | null | undefined,
+	feature: ControlFeature
+): boolean {
+	return features?.includes(feature) ?? false;
+}
 
 /** Whether a `hello.features` list (absent on pre-v2 agents) includes `feature`. */
 export function hasAgentFeature(

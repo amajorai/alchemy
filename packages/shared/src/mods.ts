@@ -23,8 +23,57 @@ export const MAX_MOD_FILE_BYTES = 512 * 1024 * 1024;
 const DISABLED_SUFFIX = /\.disabled$/;
 const JAR_FILE = /^[\w.+-]{1,200}\.jar$/;
 
-/** Whether a URL may be passed to `fs.pull` for a mod install. */
-export function isAllowedModDownloadUrl(url: string): boolean {
+/**
+ * Plugin/mod sources (v4 F6). Modrinth serves mods and plugins; Hangar
+ * (PaperMC) and Spiget (SpigotMC mirror) serve Bukkit-family plugins only,
+ * so they are offered for `kind: "plugin"` targets ({@link pluginSourcesFor}).
+ *
+ * - hangar: {@link HANGAR_API_BASE}. Search `GET /projects?q=&limit=&offset=&platform=PAPER&sort=-downloads`
+ *   -> `{pagination{count,limit,offset}, result[{id, name, namespace{owner, slug},
+ *   stats{downloads}, description, lastUpdated, avatarUrl}]}`; versions
+ *   `GET /projects/<owner>/<slug>/versions?platform=PAPER&platformVersion=<mc>&limit=`
+ *   -> `result[{name, createdAt, platformDependencies{PAPER: string[]},
+ *   downloads{PAPER{downloadUrl, externalUrl, fileInfo{name, sizeBytes, sha256Hash}}}}]`.
+ *   `projectId` = `<owner>/<slug>`. Versions with only an `externalUrl` are not installable.
+ * - spiget: {@link SPIGET_API_BASE} (send a descriptive `User-Agent`).
+ *   Search `GET /search/resources/<q>?size=&page=&sort=-downloads&fields=id,name,tag,downloads,premium,external,file,testedVersions,updateDate,icon`;
+ *   versions `GET /resources/<id>/versions?size=&sort=-releaseDate`;
+ *   download `GET /resources/<id>/download` answers 302 to
+ *   `https://cdn.spiget.org/file/spiget-resources/<id>.jar` (the control
+ *   plane resolves the redirect itself and passes the CDN URL to `fs.pull`).
+ *   Spiget only serves the latest file; `premium` or `external` resources
+ *   are not installable. No hashes are published (sha fields are "").
+ */
+export const PluginSourceSchema = z.enum(["modrinth", "hangar", "spiget"]);
+export type PluginSource = z.infer<typeof PluginSourceSchema>;
+
+export const HANGAR_API_BASE = "https://hangar.papermc.io/api/v1";
+export const SPIGET_API_BASE = "https://api.spiget.org/v2";
+
+/** `fs.pull` download hosts per source (exact hostname, https, default port). */
+export const PLUGIN_DOWNLOAD_HOSTS: Record<PluginSource, readonly string[]> = {
+	hangar: ["hangarcdn.papermc.io"],
+	modrinth: MODRINTH_DOWNLOAD_HOSTS,
+	spiget: ["cdn.spiget.org"],
+};
+
+/** Sources offered for a target (Hangar/Spiget only for plugin servers). */
+export function pluginSourcesFor(
+	target: Pick<ModTarget, "kind">
+): PluginSource[] {
+	return target.kind === "plugin"
+		? ["modrinth", "hangar", "spiget"]
+		: ["modrinth"];
+}
+
+/**
+ * Whether a URL may be passed to `fs.pull` for a mod/plugin install from
+ * `source` (default modrinth, the only pre-v4 source).
+ */
+export function isAllowedModDownloadUrl(
+	url: string,
+	source: PluginSource = "modrinth"
+): boolean {
 	try {
 		const parsed = new URL(url);
 		return (
@@ -32,7 +81,7 @@ export function isAllowedModDownloadUrl(url: string): boolean {
 			parsed.port === "" &&
 			parsed.username === "" &&
 			parsed.password === "" &&
-			(MODRINTH_DOWNLOAD_HOSTS as readonly string[]).includes(parsed.hostname)
+			PLUGIN_DOWNLOAD_HOSTS[source].includes(parsed.hostname)
 		);
 	} catch {
 		return false;
@@ -145,6 +194,8 @@ export const ModSearchQuerySchema = z.object({
 	offset: z.coerce.number().int().min(0).max(10_000).default(0),
 	query: z.string().trim().max(100).default(""),
 	sort: ModSortSchema.default("relevance"),
+	/** v4 F6: plugin source (default modrinth). Hangar/Spiget need a plugin target (else 400). */
+	source: PluginSourceSchema.default("modrinth"),
 });
 export type ModSearchQuery = z.input<typeof ModSearchQuerySchema>;
 
@@ -159,6 +210,8 @@ export const ModSearchHitSchema = z.object({
 	projectId: z.string(),
 	projectType: z.string(),
 	slug: z.string(),
+	/** v4: where the hit comes from (absent = modrinth). `projectId` is `<owner>/<slug>` for hangar, the numeric id for spiget. */
+	source: PluginSourceSchema.optional(),
 	title: z.string(),
 });
 export type ModSearchHit = z.infer<typeof ModSearchHitSchema>;
@@ -175,7 +228,11 @@ export type ModSearchResponse = z.infer<typeof ModSearchResponseSchema>;
 export const ModFileSchema = z.object({
 	filename: z.string(),
 	primary: z.boolean(),
+	/** "" when the source publishes no sha1 (hangar, spiget). */
 	sha1: z.string(),
+	/** v4: hangar publishes sha256 only. */
+	sha256: z.string().optional(),
+	/** "" when the source publishes no sha512 (hangar, spiget). */
 	sha512: z.string(),
 	size: z.number(),
 	url: z.string(),
@@ -219,7 +276,9 @@ export function primaryModFile(version: ModVersion): ModFile | null {
 }
 
 export const InstallModInputSchema = z.object({
-	projectId: z.string().trim().min(1).max(64),
+	projectId: z.string().trim().min(1).max(128),
+	/** v4 F6: default modrinth. */
+	source: PluginSourceSchema.default("modrinth"),
 	/** Omit to install the newest version compatible with the target. */
 	versionId: z.string().trim().min(1).max(64).optional(),
 });
@@ -242,6 +301,17 @@ export const InstalledModSchema = z.object({
 	/** Relative to the data root, e.g. "plugins/worldedit-bukkit-7.4.6.jar". */
 	path: z.string(),
 	sizeBytes: z.number(),
+	/** v4 F6: install record of any source (modrinth installs fill `modrinth` too). */
+	source: z
+		.object({
+			kind: PluginSourceSchema,
+			projectId: z.string(),
+			title: z.string(),
+			versionId: z.string(),
+			versionNumber: z.string(),
+		})
+		.nullable()
+		.optional(),
 });
 export type InstalledMod = z.infer<typeof InstalledModSchema>;
 
