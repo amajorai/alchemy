@@ -1,0 +1,19 @@
+{
+  "title": "Self-hosting",
+  "pages": [
+    "index",
+    "local-development",
+    "hetzner-and-alchemy",
+    "game-server-stack",
+    "shared-firewalls",
+    "platform-stack",
+    "wakers",
+    "hetzner-limits",
+    "unit-economics",
+    "configuration",
+    "offsite-backups",
+    "operations",
+    "disaster-recovery",
+    "launch-runbook"
+  ]
+}

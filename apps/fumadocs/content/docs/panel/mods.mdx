@@ -1,0 +1,157 @@
+---
+title: Mods, plugins & Workshop
+description: Install plugins and mods from Modrinth, Hangar and Spigot on Minecraft Java, one-click modpacks from Modrinth, CurseForge and FTB, and Steam Workshop maps on CS2 and TF2.
+icon: Puzzle
+---
+
+The **Mods** tab is where you add content to a server: plugins and mods for
+Minecraft Java, whole modpacks, and Steam Workshop maps for CS2 and TF2. You need the **Mods** permission (it includes
+viewing files). Owners always have it; see [Team members](/docs/panel/members).
+
+## Plugins vs mods (Minecraft Java)
+
+What the server can load depends on its **Server type** startup variable (`TYPE`).
+The Mods tab picks the right Modrinth category and install folder for you:
+
+| Server type | Installs | Modrinth loaders searched | Folder |
+| --- | --- | --- | --- |
+| `PAPER` | Plugins | paper, spigot, bukkit | `plugins/` |
+| `PURPUR` | Plugins | purpur, paper, spigot, bukkit | `plugins/` |
+| `FABRIC` | Mods | fabric | `mods/` |
+| `QUILT` | Mods | quilt, fabric | `mods/` |
+| `FORGE` | Mods | forge | `mods/` |
+| `NEOFORGE` | Mods | neoforge | `mods/` |
+| `VANILLA` | — | Vanilla can't load plugins. Switch the server type to Paper or Fabric | |
+| `MODRINTH`, `AUTO_CURSEFORGE`, `FTBA` | — | Mods come from the modpack (see below) | |
+
+Results are also filtered to your Minecraft version: the exact `VERSION` (for
+example `1.21.4`), or the newest release when `VERSION` is `LATEST`. With
+`SNAPSHOT` there's no version filter, so check compatibility yourself. Only
+projects that run on the server side are listed.
+
+## Sources
+
+Plugin servers (Paper, Purpur) can search three sources with the switcher above the
+results. Mod servers search Modrinth.
+
+| Source | What it has | Downloads from |
+| --- | --- | --- |
+| [Modrinth](https://modrinth.com) | Plugins and mods | `cdn.modrinth.com` |
+| [Hangar](https://hangar.papermc.io) | PaperMC's plugin repository | `hangarcdn.papermc.io` |
+| [Spigot](https://www.spigotmc.org/resources/) (through Spiget) | SpigotMC resources | `cdn.spiget.org` |
+
+Premium Spigot resources and resources hosted on another website can't be
+installed; download them yourself and upload the jar in the file manager. The same
+goes for Hangar versions that only link to an external download.
+
+## Installing
+
+1. Search, then sort by relevance, downloads, follows, newest or recently updated.
+2. Click **Install** for the newest compatible version, or pick a specific version.
+3. The agent downloads the jar straight from the source's CDN onto the server.
+4. **Restart** the server to load it. The panel shows a restart banner.
+
+Dependencies are not installed automatically. When a project needs other projects,
+the panel lists them with an **Install dependency** button.
+
+The **Installed** list shows every `.jar` (and `.jar.disabled`) in the folder,
+including ones you uploaded yourself, which are identified through Modrinth when
+possible. An **Update available** badge appears when a newer compatible version
+exists. **Remove** deletes the jar; restart to unload it.
+
+<Callout type="info" title="Safety">
+  The control plane only installs files from the source's own download host (see
+  the table above), over HTTPS, with a plain `.jar` name and at most 512 MB. Spigot
+  download links are resolved on the control plane first. The search runs through
+  the control plane, so your browser never talks to the sources directly.
+</Callout>
+
+## Modpacks
+
+The **Modpacks** section installs a whole pack in one go. Pick a source, search,
+choose a pack and a version (or the newest), and click **Install**.
+
+| Source | Notes |
+| --- | --- |
+| [Modrinth](https://modrinth.com/modpacks) | Always available |
+| [CurseForge](https://www.curseforge.com/minecraft/modpacks) | Shown when the platform has a CurseForge API key |
+| [Feed The Beast](https://www.feed-the-beast.com/modpacks) | FTB's own packs, with their stated memory needs |
+
+### Preflight
+
+Before installing, the panel checks the pack against your plan:
+
+- **Memory**: the pack's minimum (FTB states it; 4 GB is assumed for the others)
+  against the memory your plan gives the game. When it doesn't fit, the dialog
+  names the cheapest plan in your region that does. You can still install
+  anyway, but expect crashes.
+- **Disk**: three times the pack's download size, when known, against the free
+  space on the server. Not enough disk always blocks the install.
+
+### What installing does
+
+1. A local [backup](/docs/panel/backups) named after the pack is taken (on by
+   default).
+2. The pack's startup variables are set and any previous pack's are cleared:
+
+   | Source | Server type (`TYPE`) | Variables |
+   | --- | --- | --- |
+   | Modrinth | `MODRINTH` | `MODRINTH_MODPACK`, `MODRINTH_VERSION` |
+   | CurseForge | `AUTO_CURSEFORGE` | `CF_SLUG`, `CF_FILE_ID` |
+   | FTB | `FTBA` | `FTB_MODPACK_ID`, `FTB_MODPACK_VERSION_ID` |
+
+3. The game container is reinstalled. With **Wipe data** on, the data directory
+   (worlds included) is deleted first; the backup is kept.
+4. On start, the game image downloads the pack, its loader and every mod. The first
+   start takes a few minutes longer.
+
+Installing needs the **Mods** and **Power** permissions.
+
+<Callout type="info" title="CurseForge">
+  The platform's CurseForge key is only used for searching, on the control plane.
+  It is never put into your server, where mod code could read it; the game image
+  downloads CurseForge packs with its own key.
+</Callout>
+
+You can also set the variables yourself in **Settings → Startup variables**, for
+example to pin a Modrinth pack by slug, project id or page URL.
+
+<Callout type="warn">
+  Switching the server type rebuilds the server's software files. Your world stays
+  unless you wipe data, but mods you installed by hand in `mods/` may conflict
+  with the pack.
+</Callout>
+
+## Steam Workshop
+
+<Tabs items={["CS2", "TF2"]}>
+<Tab value="CS2">
+
+| Variable | Description |
+| --- | --- |
+| Workshop map ID (`CS2_HOST_WORKSHOP_MAP`) | A [Workshop](https://steamcommunity.com/app/730/workshop/) map id loaded on start. It overrides the start map and map group |
+| Workshop collection ID (`CS2_HOST_WORKSHOP_COLLECTION`) | A collection id to download. Switch maps with `ds_workshop_listmaps` and `ds_workshop_changelevel <map>` on the console |
+
+The id is the number at the end of the Workshop page URL
+(`…/filedetails/?id=3070284539`). Workshop support in the CS2 image is marked
+experimental.
+
+</Tab>
+<Tab value="TF2">
+
+| Variable | Description |
+| --- | --- |
+| Workshop API key (`SRCDS_WORKSHOP_AUTHKEY`) | A Steam Web API key from [steamcommunity.com/dev/apikey](https://steamcommunity.com/dev/apikey), required to download [Workshop](https://steamcommunity.com/app/440/workshop/) maps |
+
+Then set **Start map** to `workshop/<id>`, for example `workshop/454139147`, or
+change level on the console with `changelevel workshop/<id>`.
+
+</Tab>
+</Tabs>
+
+Workshop and modpack variables are edited on the Mods tab rather than in
+**Settings → Startup variables**. Members with the **Mods** permission can change
+these variables (and only these) without the **Settings** permission. Like every
+startup variable, they apply on the next restart.
+
+See the [Mods API](/docs/api/mods) for the endpoints.

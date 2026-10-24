@@ -1,0 +1,69 @@
+---
+title: Players
+description: See who is online and kick, ban, op or whitelist players without typing console commands.
+icon: Users
+---
+
+The **Players** tab lists who is online right now and turns common moderation into
+buttons. Every action is sent as an ordinary console command, so it shows up in
+the console and works exactly as if you had typed it. Actions are also recorded in
+the Activity log with who ran them.
+
+You need the **Players** permission (it includes viewing the console). Owners
+always have it; see [Team members](/docs/panel/members).
+
+## Online players
+
+The list refreshes live while the tab is open, and at least every 30 seconds.
+
+| Game | Source of the list | Extra columns |
+| --- | --- | --- |
+| Minecraft Java | `list uuids` through RCON | Avatar, UUID |
+| Minecraft Bedrock | `list` on the console | — |
+| TF2, CS2 | Steam A2S player query, enriched with the console's `status` output | Score, time connected, ping, SteamID |
+
+The list is only available while the game is running. Servers deployed before
+player lists existed answer "Redeploy the server to update its agent"; a
+**Redeploy** (or the next wake) fixes that.
+
+## Actions
+
+| Action | Minecraft Java | Minecraft Bedrock | TF2 / CS2 |
+| --- | --- | --- | --- |
+| Kick (optional reason) | `kick <name> [reason]` | `kick "<name>" [reason]` | `kickid <userid> [reason]` |
+| Ban | `ban <name> [reason]` | — | `banid 0 <SteamID> kick`, then `writeid` |
+| Pardon | `pardon <name>` | — | `removeid <SteamID>`, then `writeid` |
+| Op / Deop | `op <name>` / `deop <name>` | `op "<name>"` / `deop "<name>"` | — |
+| Whitelist add / remove | `whitelist add <name>` / `whitelist remove <name>` | `allowlist add "<name>"` / `allowlist remove "<name>"` | — |
+
+Kick and ban ask for a reason first. You can also add a player who isn't online to
+the whitelist or the operators by name.
+
+<Callout type="info">
+  Names and SteamIDs are checked against strict patterns, and reasons are stripped of
+  quotes and control characters, so an action can never smuggle in a second
+  command. Source bans are permanent (`banid 0`); use **Pardon** to lift them.
+</Callout>
+
+## Lists
+
+Below the online players, tabs show the game's list files from the server's data
+directory, each entry with its reverse action (pardon, deop, whitelist remove):
+
+| Game | Files |
+| --- | --- |
+| Minecraft Java | `ops.json` (with op level), `whitelist.json`, `banned-players.json` (with reason and expiry), `banned-ips.json` |
+| Minecraft Bedrock | `allowlist.json`, `permissions.json` |
+| TF2 | `tf/cfg/banned_user.cfg` |
+| CS2 | `game/csgo/cfg/banned_user.cfg` |
+
+A missing file shows as an empty list. You can still edit these files by hand in
+the [file manager](/docs/panel/files); Minecraft reloads them on the next
+`whitelist reload` or restart.
+
+## Mobile app
+
+The mobile app has a **Players** tab with the online list and a **Kick** button per
+player.
+
+See the [Players API](/docs/api/players) for the endpoints.

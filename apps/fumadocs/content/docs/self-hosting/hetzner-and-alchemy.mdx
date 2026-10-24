@@ -1,0 +1,120 @@
+---
+title: Hetzner & Alchemy setup
+description: Create the platform and customer Hetzner Cloud projects and tokens, and give them to Alchemy with an Alchemy profile or with CI=true.
+icon: KeyRound
+---
+
+All infrastructure is managed with [Alchemy v2](https://alchemy.run/hetzner/)
+(`alchemy@2.0.0-beta.83`, `import * as Hetzner from "alchemy/Hetzner"`), an
+Effect-based infrastructure-as-code library. Stacks are plain TypeScript files in
+`packages/infra`.
+
+## 1. Create two Hetzner Cloud projects and tokens
+
+Production needs **two** projects:
+
+| Project | Holds | Token |
+| --- | --- | --- |
+| Platform, e.g. `alchemy-platform` | The control VM, its State Volume and the waker VMs | `HCLOUD_TOKEN` of the platform deploy |
+| Customers, e.g. `alchemy-customers` | Every customer game server: VMs, Volumes, Floating IPs, Firewalls | `PROVISIONER_HCLOUD_TOKEN` |
+
+<Callout type="warn" title="A separate customer project is required">
+  Hetzner handles abuse reports per project. If one customer's server sends spam
+  or attacks someone and the project gets locked, everything in it stops, including
+  your control plane. Keeping customers in their own project limits the damage to
+  customer servers. The Platform stack warns when `PROVISIONER_HCLOUD_TOKEN` is
+  missing or equal to `HCLOUD_TOKEN`. Game containers also have
+  [egress limits](/docs/security#outbound-traffic) that make abuse less likely.
+</Callout>
+
+Floating IPs can only move between servers of one project, which affects
+[wake-on-connect](/docs/self-hosting/wakers#enabling-wakers): see the note on
+projects there.
+
+<Steps>
+<Step>
+In the [Hetzner Cloud Console](https://console.hetzner.cloud), create both
+projects.
+</Step>
+<Step>
+In each project, go to **Security → API tokens → Generate API token** with **Read &
+Write** permission. Copy them; you won't see them again.
+</Step>
+<Step>
+Optional: create a DNS zone for game addresses, such as `play.example.com` or its
+parent `example.com`, **in the customer project**, and point your registrar's NS
+records at Hetzner. The stacks look the zone up; they never create or delete zones.
+The `app` and `api` records of `PLATFORM_DNS_ZONE` live in the platform project.
+</Step>
+<Step>
+Check the customer project's **limits** (Project → Limits). Every game server uses
+one server and primary IP while running, one Volume, and one Floating IP with the
+Static IP add-on. Ask Hetzner to raise the limits at least 14 days before you
+launch: see [Hetzner limits and capacity](/docs/self-hosting/hetzner-limits).
+</Step>
+</Steps>
+
+## 2. Give the token to Alchemy
+
+Alchemy's Hetzner provider reads its credentials in one of two ways:
+
+<Tabs items={["Alchemy profile (laptops)", "CI=true (servers, CI)"]}>
+<Tab value="Alchemy profile (laptops)">
+
+Store the token in an Alchemy profile, under `~/.alchemy/profiles`:
+
+```bash
+bun packages/infra/node_modules/alchemy/bin/cli.js profile
+```
+
+The interactive hub lets you create or edit a profile and add **Hetzner**
+credentials (the API token, plus an optional API endpoint). Other useful commands:
+
+```bash
+alchemy profile list
+alchemy profile show
+ALCHEMY_PROFILE=staging alchemy deploy …   # or --profile staging
+```
+
+</Tab>
+<Tab value="CI=true (servers, CI)">
+
+With `CI=true`, Alchemy skips profiles and reads the credentials **from the
+environment**:
+
+```bash
+export CI=true
+export HCLOUD_TOKEN=…            # required
+# export HCLOUD_ENDPOINT=…        # optional API root override
+```
+
+This is how the API server's provisioner runs every game-server deploy: its
+`buildGameServerCommand` always passes `CI=true` and `HCLOUD_TOKEN`, which the
+Platform stack sets to `PROVISIONER_HCLOUD_TOKEN` (the customer project). The
+GitHub workflow uses the same mode.
+
+</Tab>
+</Tabs>
+
+<Callout type="warn" title="Always run the pinned CLI with Bun">
+  The Alchemy CLI is pinned in `packages/infra`. Run it as
+  `bun packages/infra/node_modules/alchemy/bin/cli.js …`. Don't use `bunx alchemy`
+  from the repo root: the root has no `alchemy` dependency, so `bunx` would download
+  whatever version npm serves. The agent bundle is built with `Bun.build` at plan
+  time, so the CLI must run under Bun.
+</Callout>
+
+## 3. Choose a state store
+
+Alchemy records what it deployed in a state store:
+
+| `ALCHEMY_STATE` | Storage | When to use |
+| --- | --- | --- |
+| `postgres` (**production**) | `ALCHEMY_STATE_URL=postgres://…` (tables `alchemy_resource_state`, `alchemy_stack_output`, advisory lock per stack and stage) | Production, CI, several operators, a stateless control plane |
+| `local` (default) | `<cwd>/.alchemy/state/`, on the control VM's State Volume | Development, or a single control VM with [platform backups](/docs/self-hosting/disaster-recovery#platform-backups) |
+
+The provisioner and the platform deploy must use the **same** state store, or Alchemy
+will try to create resources that already exist. Losing the state orphans every
+customer server, so use Postgres on a managed database with backups in production.
+To move existing local state, see
+[Moving local state to Postgres](/docs/self-hosting/disaster-recovery#moving-local-state-to-postgres).

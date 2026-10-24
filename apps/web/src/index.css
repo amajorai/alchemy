@@ -1,2 +1,124 @@
 @import "@alchemy/ui/globals.css";
 @source "../node_modules/streamdown/dist/*.js";
+
+@theme inline {
+	--font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+	--font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+@layer base {
+	html {
+		scroll-behavior: smooth;
+		color-scheme: light;
+	}
+	html.dark {
+		color-scheme: dark;
+	}
+	/* Keep focused / scrolled-to elements clear of sticky bars (WCAG 2.4.11):
+	   the 56px header, plus the sticky PanelNav on server panel pages. */
+	html {
+		scroll-padding-top: 4rem;
+	}
+	html:has([data-panel-nav]) {
+		scroll-padding-top: 7rem;
+	}
+	/* Below lg the deploy wizard has a fixed bottom bar; toasts sit above it. */
+	@media (width < 64rem) {
+		html:has([data-mobile-deploy-bar]) {
+			--toast-offset-bottom: calc(
+				max(env(safe-area-inset-bottom), 0.75rem) +
+				76px
+			);
+			scroll-padding-bottom: 6rem;
+		}
+	}
+	/* Below md the upload queue spans the bottom edge; toasts sit above it. */
+	@media (width < 48rem) {
+		html:has([data-upload-queue]) {
+			--toast-offset-bottom: calc(var(--upload-queue-height, 0px) + 32px);
+		}
+	}
+	body {
+		font-feature-settings:
+			"rlig" 1,
+			"calt" 1;
+	}
+	h1,
+	h2,
+	h3 {
+		letter-spacing: -0.02em;
+	}
+	::selection {
+		background: color-mix(in oklch, var(--foreground) 20%, transparent);
+	}
+}
+
+/* Small uppercase label in muted gray (Vercel-style section/field labels). */
+@utility label-caps {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	line-height: 1rem;
+	color: var(--muted-foreground);
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+}
+
+/* Radial fade for decorative backgrounds (use with bg-grid). */
+@utility mask-radial-fade {
+	mask-image: radial-gradient(ellipse at top, black 10%, transparent 70%);
+}
+
+/* Subtle surface: the faintest raise on a black canvas. */
+@utility bg-subtle {
+	background-color: color-mix(in oklch, var(--foreground) 3%, transparent);
+}
+
+@utility bg-grid {
+	background-image:
+		linear-gradient(
+			to right,
+			color-mix(in oklch, var(--foreground) 5%, transparent) 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			color-mix(in oklch, var(--foreground) 5%, transparent) 1px,
+			transparent 1px
+		);
+	background-size: 64px 64px;
+}
+
+@keyframes caret-blink {
+	0%,
+	50% {
+		opacity: 1;
+	}
+	50.01%,
+	100% {
+		opacity: 0;
+	}
+}
+
+@utility animate-caret {
+	animation: caret-blink 1.1s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html {
+		scroll-behavior: auto;
+	}
+}
+
+@keyframes status-pulse {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@utility animate-status {
+	animation: status-pulse 1.6s ease-in-out infinite;
+}

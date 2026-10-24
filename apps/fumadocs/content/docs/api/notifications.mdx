@@ -1,0 +1,225 @@
+---
+title: Notifications
+description: Manage notification channels, and receive and verify signed webhook deliveries.
+icon: Bell
+---
+
+All routes need the **Settings** permission (owners always have it). See
+[Notifications](/docs/panel/notifications) for the event list and how delivery works.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/notifications` | | `{ channels: NotificationChannelDto[] }` |
+| POST | `/api/servers/:id/notifications` | `NotificationChannelInput` | `201 { channel, signingSecret }` |
+| PATCH | `/api/servers/:id/notifications/:nid` | `UpdateNotificationChannelInput` | `NotificationChannelDto` |
+| DELETE | `/api/servers/:id/notifications/:nid` | | `{ ok: true }` |
+| POST | `/api/servers/:id/notifications/:nid/test` | | `{ ok: boolean, error: string \| null }` |
+
+```ts
+type NotificationEvent =
+  | "server.crashed" | "server.crash_loop" | "server.woke" | "server.hibernated"
+  | "backup.failed" | "schedule.failed" | "disk.low" | "billing.payment_failed";
+
+interface NotificationChannelInput {
+  kind: "discord" | "webhook" | "email";  // "slack" is reserved, not yet accepted
+  target: string;          // Discord webhook URL, public https URL, or email address
+  events: NotificationEvent[];            // at least one; duplicates are removed
+  enabled?: boolean;       // default true
+  name?: string;           // 1..64, a label such as "#alerts"
+}
+
+// PATCH: every field optional; a new target is checked against the channel's kind.
+// Setting enabled: true again resets failCount and disabledReason.
+interface UpdateNotificationChannelInput {
+  enabled?: boolean;
+  events?: NotificationEvent[];
+  name?: string | null;
+  target?: string;
+}
+
+interface NotificationChannelDto {
+  id: string;
+  serverId: string;
+  kind: "discord" | "slack" | "webhook" | "email";
+  name: string | null;
+  targetPreview: string;   // masked, e.g. "https://discord.com/••••"; the target is never returned
+  events: NotificationEvent[];
+  enabled: boolean;
+  disabledReason: "too_many_failures" | null;
+  failCount: number;       // consecutive failed deliveries
+  lastError: string | null;
+  lastDeliveredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+- `signingSecret` is returned **only** by `POST` for webhook channels (it starts
+  with `whsec_`) and is `null` for other kinds. It can't be read again.
+- A server can have at most 10 channels. A destination that resolves to a private
+  or loopback address is rejected with `400`.
+- Tests are rate limited per user (`429` with `Retry-After`). A test reports the
+  receiver's error instead of failing the request.
+- Input types and helpers live in `@alchemy/shared/notifications`, DTOs in
+  `@alchemy/shared/api`.
+
+## Webhook deliveries
+
+Each event is sent as `POST <your URL>` with a JSON body:
+
+```ts
+interface NotificationPayload {
+  version: 1;
+  id: string;              // delivery id, also in X-Alchemy-Delivery
+  event: NotificationEvent;
+  severity: "info" | "warning" | "critical";
+  title: string;           // "Server crashed: My server"
+  message: string;
+  occurredAt: string;      // ISO time of the event
+  server: { id: string; name: string };
+  data: Record<string, unknown>;  // event details, e.g. { usedPct, level } for disk.low
+  test: boolean;           // true for "Send test"
+}
+```
+
+| Header | Value |
+| --- | --- |
+| `Content-Type` | `application/json` |
+| `X-Alchemy-Event` | The event name, e.g. `disk.low` |
+| `X-Alchemy-Delivery` | The delivery id. It stays the same when a delivery is retried, so use it to ignore duplicates |
+| `X-Alchemy-Signature` | `t=<unix seconds>,v1=<hex signature>` |
+
+Answer with any `2xx` within 10 seconds. Other answers, timeouts and redirects
+count as failures and are retried. A `429` is retried after its `Retry-After`.
+
+### Verifying the signature
+
+The signature is `hex(HMAC_SHA256(signingSecret, "<t>.<raw body>"))`, where `t` is
+the timestamp from the header and the raw body is the exact bytes you received.
+To verify a delivery:
+
+1. Split the header on `,` and read `t` and every `v1` value. More than one `v1` is
+   allowed, so receivers keep working while a secret is rotated.
+2. Reject the delivery if `t` is more than **300 seconds** away from your clock.
+   That stops replays of old deliveries.
+3. Compute the HMAC over `` `${t}.${rawBody}` `` with your secret, and compare it
+   with each `v1` in constant time.
+
+Always verify the raw body. Parsing the JSON and serialising it again changes the
+bytes and breaks the signature.
+
+<Tabs items={["TypeScript (Bun / Node)", "Python", "Monorepo helper"]}>
+<Tab value="TypeScript (Bun / Node)">
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+const TOLERANCE_SECONDS = 300;
+
+export function verifyAlchemySignature(
+  secret: string,
+  header: string | null,
+  rawBody: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): boolean {
+  if (!header) return false;
+  let timestamp: number | null = null;
+  const signatures: string[] = [];
+  for (const part of header.split(",")) {
+    const [key = "", value = ""] = part.split("=", 2).map((s) => s.trim());
+    if (key === "t" && /^\d+$/.test(value)) timestamp = Number(value);
+    if (key === "v1" && /^[a-f0-9]{64}$/.test(value)) signatures.push(value);
+  }
+  if (timestamp === null || signatures.length === 0) return false;
+  if (Math.abs(nowSeconds - timestamp) > TOLERANCE_SECONDS) return false;
+
+  const expected = createHmac("sha256", secret)
+    .update(`${timestamp}.${rawBody}`)
+    .digest();
+  return signatures.some((signature) =>
+    timingSafeEqual(expected, Buffer.from(signature, "hex")),
+  );
+}
+
+// Example: a Bun server
+Bun.serve({
+  port: 8080,
+  async fetch(request) {
+    const body = await request.text(); // the raw body, before JSON.parse
+    const ok = verifyAlchemySignature(
+      process.env.ALCHEMY_WEBHOOK_SECRET ?? "",
+      request.headers.get("X-Alchemy-Signature"),
+      body,
+    );
+    if (!ok) return new Response("invalid signature", { status: 401 });
+
+    const delivery = JSON.parse(body);
+    console.log(delivery.event, delivery.server.name, delivery.message);
+    return new Response(null, { status: 204 });
+  },
+});
+```
+
+</Tab>
+<Tab value="Python">
+
+```python
+import hashlib
+import hmac
+import re
+import time
+
+TOLERANCE_SECONDS = 300
+HEX_SIGNATURE = re.compile(r"^[a-f0-9]{64}$")
+
+
+def verify_alchemy_signature(secret: str, header: str | None, raw_body: bytes) -> bool:
+    if not header:
+        return False
+    timestamp = None
+    signatures = []
+    for part in header.split(","):
+        key, _, value = part.strip().partition("=")
+        if key == "t" and value.isdigit():
+            timestamp = int(value)
+        elif key == "v1" and HEX_SIGNATURE.match(value):
+            signatures.append(value)
+    if timestamp is None or not signatures:
+        return False
+    if abs(time.time() - timestamp) > TOLERANCE_SECONDS:
+        return False
+    signed = f"{timestamp}.".encode() + raw_body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, s) for s in signatures)
+
+
+# Flask: verify_alchemy_signature(SECRET, request.headers.get("X-Alchemy-Signature"), request.get_data())
+```
+
+</Tab>
+<Tab value="Monorepo helper">
+
+Code inside this repository can use the shared helper. It runs on Web Crypto, so
+it works in Bun, Node, Workers and browsers:
+
+```ts
+import {
+  SIGNATURE_HEADER,
+  verifyWebhookSignature,
+} from "@alchemy/shared/notifications";
+
+const body = await request.text();
+const ok = await verifyWebhookSignature({
+  body,
+  header: request.headers.get(SIGNATURE_HEADER) ?? "",
+  secret: process.env.ALCHEMY_WEBHOOK_SECRET ?? "",
+});
+```
+
+</Tab>
+</Tabs>
+
+<Callout type="warn" title="Keep the secret on the server">
+  Anyone with the signing secret can forge deliveries. Keep it out of client-side
+  code and logs. If it leaks, delete the channel and create a new one.
+</Callout>

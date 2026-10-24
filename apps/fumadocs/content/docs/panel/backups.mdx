@@ -1,0 +1,130 @@
+---
+title: Backups
+description: Create, restore, download and delete snapshots of your server's data, on the server's disk and offsite.
+icon: Archive
+---
+
+A backup is a `tar.gz` snapshot of your whole data directory. Every backup is first
+written to your server's own Hetzner Volume (`/mnt/gamevol/backups`), next to the
+data and outside the game's reach. When the platform has offsite storage, the
+backup can also be copied to an S3-compatible bucket in another system, so it
+survives even if the Volume is lost.
+
+Each backup in the list carries a location badge:
+
+| Badge | Where the backup lives |
+| --- | --- |
+| **Local** | Only on the server's Volume |
+| **Offsite** | Only in the offsite bucket (the local copy was deleted, or the server is asleep) |
+| **Both** | On the Volume and in the bucket |
+
+## Creating a backup
+
+Open **Backups → Create backup** and give it a name. The backup shows up as
+_Creating_ and turns _Ready_ when it's done; the panel updates live. With offsite
+storage available, the **Copy offsite** toggle is on by default: once the local
+archive is ready it shows _Uploading_ and then the **Both** badge.
+
+- You can back up while the game is running. For **Minecraft**, the agent sends
+  `save-off` and `save-all flush` first, so the world on disk is consistent, and
+  then turns saving back on.
+- Temporary upload and extract files are excluded.
+- Each server keeps up to **20 local backups**. Delete old ones to make room, or
+  let a [schedule](/docs/panel/schedules#steps) rotate its backups with **Keep last**.
+- Local backups count towards your Volume size. Check the **Disk** stat.
+- A backup only starts when there is enough free space: at least 1.2 times the size
+  of the last backup, or 10% of the Volume, whichever is more. That way a backup
+  never fills the disk and crashes the game.
+- Backup archives don't keep extended attributes, ACLs, device files or FIFOs, and
+  restores don't bring back stored owners or setuid bits. See
+  [Security](/docs/security#file-manager-and-backups).
+
+## Offsite copies
+
+Offsite copies are stored in the platform's S3-compatible bucket (Hetzner Object
+Storage, Cloudflare R2 or MinIO, chosen by the operator). The server uploads its
+archive straight to the bucket over short-lived signed URLs; it never sees the
+bucket's credentials. Each archive's SHA-256 checksum is recorded and checked again
+when it comes back.
+
+How many offsite copies a server keeps, and for how long, depends on its plan. The
+**slots meter** above the list shows how many are used.
+
+<BackupSlotsTable />
+
+- A manual copy when every slot is used is refused (`backup_slots_full`). Delete an
+  older offsite copy first.
+- Backups made by a [schedule](/docs/panel/schedules#steps) with **Offsite** turned
+  on replace that schedule's oldest offsite copy instead, so a nightly schedule
+  never runs out of slots.
+- A nightly job removes offsite copies that are past their retention.
+- **Copy offsite** on a local backup uploads it later, for example one taken before
+  the platform had offsite storage.
+
+Offsite options only appear when the platform has a bucket configured and your
+server's agent supports it. A server whose agent is too old shows a hint to
+**Redeploy**; the next wake updates it too.
+
+### While the server is asleep
+
+The Backups tab works while the server is hibernated. It shows "Server asleep:
+offsite backups only": you can see, download and delete offsite copies, but
+creating or restoring needs the server to be awake.
+
+## Downloading
+
+**Download** on an offsite copy starts a direct download from the bucket through a
+link that is valid for 15 minutes. It works while the server is asleep. To download
+a local-only backup, use **Copy offsite** first, or **Compress** the folders you
+need in the [file manager](/docs/panel/files) and download the archive.
+
+## Restoring
+
+**Restore** replaces the contents of the data directory with the snapshot:
+
+1. For an offsite-only backup, the server first downloads the archive from the
+   bucket and checks its size and checksum.
+2. The game is stopped gracefully.
+3. The current data directory is moved aside and the backup is unpacked in its place.
+   If unpacking fails, the original data is put back.
+4. If the game was running before, it starts again automatically.
+
+The backup itself is not used up. You can restore the same backup as many times as you like.
+
+<Callout type="warn">
+  Restoring overwrites everything changed since the backup was taken. If you're not
+  sure, create a fresh backup first.
+</Callout>
+
+## Deleting
+
+**Delete** asks which copy to remove: the local archive, the offsite copy, or both.
+Deleting the local copy of a **Both** backup frees disk space and keeps it offsite.
+
+## When the disk fills up
+
+The panel shows a banner when the disk reaches **85%**, **95%** and **98%**, and
+you can get a `disk.low` [notification](/docs/panel/notifications). At 98% uploads,
+extracts and new backups are refused until you free up space. Delete old local
+backups first (keep an offsite copy if you want it); they are usually the biggest
+files. Moving to a bigger plan grows the Volume.
+
+## Hibernation and deletion
+
+- Local backups live on the Volume, so they **survive hibernation**. On their own
+  they don't protect against losing the Volume, and Hetzner has no Volume
+  snapshots. Offsite copies do.
+- **Deleting a server deletes its Volume, including all local backups.** Offsite
+  copies of a deleted server are kept for 7 days and then removed. Download what
+  you want to keep before you delete.
+
+## Automatic backups before risky changes
+
+The panel takes a local backup automatically before it:
+
+- [changes the Minecraft version or software](/docs/panel/versions),
+- installs a [modpack](/docs/panel/mods#modpacks),
+- activates, resets or imports a [world](/docs/panel/worlds).
+
+You can turn the automatic backup off in each of those dialogs. Take one yourself
+before a **Reinstall** with "wipe data".

@@ -1,107 +1,157 @@
+import type { GameServerDto } from "@alchemy/shared/api";
 import { Ionicons } from "@expo/vector-icons";
-import * as Linking from "expo-linking";
-import * as WebBrowser from "expo-web-browser";
-import { Card, Chip, useThemeColor } from "heroui-native";
-import { Text, View, Pressable, Alert } from "react-native";
+import { router } from "expo-router";
+import { Button, Spinner, Surface, useThemeColor } from "heroui-native";
+import { useCallback } from "react";
+import {
+	FlatList,
+	type ListRenderItem,
+	RefreshControl,
+	Text,
+	View,
+} from "react-native";
 
 import { Container } from "@/components/container";
+import { RecommendedPlans } from "@/components/recommended-plans";
+import { ServerCard } from "@/components/server-card";
 import { SignIn } from "@/components/sign-in";
 import { SignUp } from "@/components/sign-up";
+import { useServers } from "@/hooks/use-servers";
 import { authClient } from "@/lib/auth-client";
 
-import { ENV } from "../../src/env";
+const listContentStyle = { flexGrow: 1, gap: 12, padding: 16 };
+const keyExtractor = (server: GameServerDto) => server.id;
 
-export default function Home() {
-  const { data: session } = authClient.useSession();
+function ServerRow({ server }: { server: GameServerDto }) {
+	const open = useCallback(() => {
+		router.push({
+			params: { id: server.id, name: server.name },
+			pathname: "/servers/[id]",
+		});
+	}, [server.id, server.name]);
+	return <ServerCard onPress={open} server={server} />;
+}
 
-  const openPolarLink = async (url: string, returnUrl: string) => {
-    await WebBrowser.openAuthSessionAsync(url, returnUrl);
-  };
+const renderServer: ListRenderItem<GameServerDto> = ({ item }) => (
+	<ServerRow server={item} />
+);
 
-  const getPolarReturnUrl = (returnUrl: string) => {
-    const url = new URL("/polar/success", ENV.EXPO_PUBLIC_SERVER_URL);
-    url.searchParams.set("returnUrl", returnUrl);
-    return url.toString();
-  };
+function Centered({ children }: { children: React.ReactNode }) {
+	return (
+		<View className="flex-1 items-center justify-center gap-3 p-8">
+			{children}
+		</View>
+	);
+}
 
-  const handlePolarCheckout = async () => {
-    const returnUrl = Linking.createURL("/");
-    const polarReturnUrl = getPolarReturnUrl(returnUrl);
-    const { data, error } = await authClient.checkout({
-      slug: "pro",
-      redirect: false,
-      successUrl: polarReturnUrl,
-      returnUrl: polarReturnUrl,
-    });
+function SignedOut() {
+	return (
+		<Container className="p-6">
+			<View className="mb-6 py-4">
+				<Text className="mb-2 font-bold text-3xl text-foreground">
+					Alchemy Game Cloud
+				</Text>
+				<Text className="text-base text-muted">
+					Minecraft, TF2 and CS2 servers on dedicated Hetzner VMs. Sign in to
+					manage your servers, watch the console and control power on the go.
+				</Text>
+			</View>
+			<View className="gap-4">
+				<SignIn />
+				<SignUp />
+			</View>
+		</Container>
+	);
+}
 
-    if (error || !data?.url) {
-      Alert.alert("Checkout unavailable", error?.message ?? "Unable to create a checkout session.");
-      return;
-    }
+function ServerList() {
+	const { error, loading, refresh, refreshing, reload, servers } =
+		useServers(true);
+	const accent = useThemeColor("accent");
+	const muted = useThemeColor("muted");
 
-    await openPolarLink(data.url, returnUrl);
-  };
+	if (loading) {
+		return (
+			<Centered>
+				<Spinner />
+				<Text className="text-muted text-sm">Loading servers…</Text>
+			</Centered>
+		);
+	}
 
-  const handlePolarPortal = async () => {
-    const returnUrl = Linking.createURL("/");
-    const { data, error } = await authClient.customer.portal({ redirect: false });
+	if (error && servers.length === 0) {
+		return (
+			<Centered>
+				<Ionicons color={muted} name="cloud-offline-outline" size={40} />
+				<Text className="text-center font-medium text-foreground">
+					Couldn't load your servers
+				</Text>
+				<Text className="text-center text-muted text-sm">{error}</Text>
+				<Button onPress={reload} size="sm" variant="secondary">
+					<Button.Label>Try again</Button.Label>
+				</Button>
+			</Centered>
+		);
+	}
 
-    if (error || !data?.url) {
-      Alert.alert("Portal unavailable", error?.message ?? "Unable to open the customer portal.");
-      return;
-    }
+	return (
+		<FlatList
+			contentContainerStyle={listContentStyle}
+			data={servers}
+			keyExtractor={keyExtractor}
+			ListEmptyComponent={
+				<Centered>
+					<Ionicons color={muted} name="server-outline" size={40} />
+					<Text className="text-center font-medium text-foreground">
+						No servers yet
+					</Text>
+					<Text className="text-center text-muted text-sm">
+						Deploy a Minecraft, TF2 or CS2 server from the web dashboard and it
+						will show up here.
+					</Text>
+					<RecommendedPlans />
+				</Centered>
+			}
+			ListHeaderComponent={
+				error ? (
+					<Surface className="rounded-lg p-3" variant="secondary">
+						<Text className="text-danger text-sm">{error}</Text>
+					</Surface>
+				) : null
+			}
+			refreshControl={
+				<RefreshControl
+					colors={[accent]}
+					onRefresh={refresh}
+					refreshing={refreshing}
+					tintColor={accent}
+				/>
+			}
+			renderItem={renderServer}
+		/>
+	);
+}
 
-    await openPolarLink(data.url, returnUrl);
-  };
+export default function ServersScreen() {
+	const { data: session, isPending } = authClient.useSession();
 
-  const mutedColor = useThemeColor("muted");
-  const successColor = useThemeColor("success");
-  const dangerColor = useThemeColor("danger");
-  const foregroundColor = useThemeColor("foreground");
+	if (isPending && !session) {
+		return (
+			<Container isScrollable={false}>
+				<Centered>
+					<Spinner />
+				</Centered>
+			</Container>
+		);
+	}
 
-  return (
-    <Container className="p-6">
-      <View className="py-4 mb-6">
-        <Text className="text-4xl font-bold text-foreground mb-2">BETTER T STACK</Text>
-      </View>
+	if (!session?.user) {
+		return <SignedOut />;
+	}
 
-      {session?.user ? (
-        <Card variant="secondary" className="mb-6 p-4">
-          <Text className="text-foreground text-base mb-2">
-            Welcome, <Text className="font-medium">{session.user.name}</Text>
-          </Text>
-          <Text className="text-muted text-sm mb-4">{session.user.email}</Text>
-          <Pressable
-            className="bg-danger py-3 px-4 rounded-lg self-start active:opacity-70"
-            onPress={() => {
-              authClient.signOut();
-            }}
-          >
-            <Text className="text-foreground font-medium">Sign Out</Text>
-          </Pressable>
-          <View className="mt-4 gap-3">
-            <Pressable
-              className="bg-primary py-3 px-4 rounded-lg self-start active:opacity-70"
-              onPress={handlePolarCheckout}
-            >
-              <Text className="text-foreground font-medium">Upgrade to Pro</Text>
-            </Pressable>
-            <Pressable
-              className="border border-border py-3 px-4 rounded-lg self-start active:opacity-70"
-              onPress={handlePolarPortal}
-            >
-              <Text className="text-foreground font-medium">Manage Subscription</Text>
-            </Pressable>
-          </View>
-        </Card>
-      ) : null}
-
-      {!session?.user && (
-        <>
-          <SignIn />
-          <SignUp />
-        </>
-      )}
-    </Container>
-  );
+	return (
+		<Container isScrollable={false}>
+			<ServerList />
+		</Container>
+	);
 }

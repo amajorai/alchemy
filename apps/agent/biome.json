@@ -1,0 +1,41 @@
+{
+  "$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+  "root": false,
+  "extends": "//",
+  "linter": {
+    "rules": {
+      "performance": {
+        "noAwaitInLoops": "off"
+      },
+      "suspicious": {
+        "noUnnecessaryConditions": "off"
+      },
+      "style": {
+        "useErrorCause": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "src/query/**",
+        "src/pull.ts",
+        "src/runtime/procfs.ts",
+        "src/dev/fake-game.ts",
+        "src/fs.ts",
+        "src/archive.ts",
+        "src/game.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noBitwiseOperators": "off"
+          }
+        }
+      }
+    }
+  ],
+  "javascript": {
+    "globals": ["Bun"]
+  }
+}

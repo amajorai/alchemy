@@ -1,131 +1,139 @@
+"use client";
+
 import { Button } from "@alchemy/ui/components/button";
-import { Input } from "@alchemy/ui/components/input";
-import { Label } from "@alchemy/ui/components/label";
 import { useForm } from "@tanstack/react-form";
+import type { Route } from "next";
 import { useRouter } from "next/navigation";
+import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
+import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
+import { routes } from "@/lib/routes";
 
+import { AuthField, FormError } from "./auth-field";
 import Loader from "./loader";
+import { LogoMark } from "./logo";
 
-export default function SignInForm({ onSwitchToSignUp }: { onSwitchToSignUp: () => void }) {
-  const router = useRouter();
-  const { isPending } = authClient.useSession();
+const submitSelector = (state: {
+	canSubmit: boolean;
+	isSubmitting: boolean;
+}) => ({
+	canSubmit: state.canSubmit,
+	isSubmitting: state.isSubmitting,
+});
 
-  const form = useForm({
-    defaultValues: {
-      email: "",
-      password: "",
-    },
-    onSubmit: async ({ value }) => {
-      await authClient.signIn.email(
-        {
-          email: value.email,
-          password: value.password,
-        },
-        {
-          onSuccess: () => {
-            router.push("/dashboard");
-            toast.success("Sign in successful");
-          },
-          onError: (error) => {
-            toast.error(error.error.message || error.error.statusText);
-          },
-        },
-      );
-    },
-    validators: {
-      onSubmit: z.object({
-        email: z.email("Invalid email address"),
-        password: z.string().min(8, "Password must be at least 8 characters"),
-      }),
-    },
-  });
+const FIELD_ORDER = ["email", "password"] as const;
 
-  if (isPending) {
-    return <Loader />;
-  }
+const schema = z.object({
+	email: z.email("Invalid email address"),
+	password: z.string().min(8, "Password must be at least 8 characters"),
+});
 
-  return (
-    <div className="mx-auto w-full mt-10 max-w-md p-6">
-      <h1 className="mb-6 text-center text-3xl font-bold">Welcome Back</h1>
+export default function SignInForm({
+	onSwitchToSignUp,
+	redirectTo = routes.dashboard,
+}: {
+	onSwitchToSignUp: () => void;
+	redirectTo?: Route;
+}) {
+	const router = useRouter();
+	const { isPending } = authClient.useSession();
+	/** Server-side failure shown inline above the submit button (v3 U6). */
+	const [formError, setFormError] = useState<string | null>(null);
 
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          form.handleSubmit();
-        }}
-        className="space-y-4"
-      >
-        <div>
-          <form.Field name="email">
-            {(field) => (
-              <div className="space-y-2">
-                <Label htmlFor={field.name}>Email</Label>
-                <Input
-                  id={field.name}
-                  name={field.name}
-                  type="email"
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                />
-                {field.state.meta.errors.map((error) => (
-                  <p key={error?.message} className="text-red-500">
-                    {error?.message}
-                  </p>
-                ))}
-              </div>
-            )}
-          </form.Field>
-        </div>
+	const form = useForm({
+		defaultValues: { email: "", password: "" },
+		onSubmit: async ({ value }) => {
+			await authClient.signIn.email(
+				{ email: value.email, password: value.password },
+				{
+					onError: (error) => {
+						setFormError(authErrorMessage(error.error));
+					},
+					onSuccess: () => {
+						router.push(redirectTo);
+						toast.success("Signed in");
+					},
+				}
+			);
+		},
+		validators: { onSubmit: schema },
+	});
 
-        <div>
-          <form.Field name="password">
-            {(field) => (
-              <div className="space-y-2">
-                <Label htmlFor={field.name}>Password</Label>
-                <Input
-                  id={field.name}
-                  name={field.name}
-                  type="password"
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                />
-                {field.state.meta.errors.map((error) => (
-                  <p key={error?.message} className="text-red-500">
-                    {error?.message}
-                  </p>
-                ))}
-              </div>
-            )}
-          </form.Field>
-        </div>
+	const onSubmit = useCallback(
+		async (event: React.FormEvent<HTMLFormElement>) => {
+			event.preventDefault();
+			event.stopPropagation();
+			setFormError(null);
+			await form.handleSubmit();
+			// Move focus to the first field that failed validation.
+			const invalid = firstInvalidField(FIELD_ORDER, form.state.fieldMeta);
+			if (invalid) {
+				document.getElementById(invalid)?.focus();
+			}
+		},
+		[form]
+	);
 
-        <form.Subscribe
-          selector={(state) => ({ canSubmit: state.canSubmit, isSubmitting: state.isSubmitting })}
-        >
-          {({ canSubmit, isSubmitting }) => (
-            <Button type="submit" className="w-full" disabled={!canSubmit || isSubmitting}>
-              {isSubmitting ? "Submitting..." : "Sign In"}
-            </Button>
-          )}
-        </form.Subscribe>
-      </form>
+	if (isPending) {
+		return <Loader />;
+	}
 
-      <div className="mt-4 text-center">
-        <Button
-          variant="link"
-          onClick={onSwitchToSignUp}
-          className="text-indigo-600 hover:text-indigo-800"
-        >
-          Need an account? Sign Up
-        </Button>
-      </div>
-    </div>
-  );
+	return (
+		<div className="mx-auto mt-16 w-full max-w-sm">
+			<LogoMark className="mx-auto mb-8 size-7" />
+			<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.04em]">
+				Welcome back
+			</h1>
+			<p className="mb-8 text-center text-muted-foreground text-sm">
+				Sign in to manage your servers.
+			</p>
+			<form className="space-y-4" noValidate onSubmit={onSubmit}>
+				<form.Field name="email">
+					{(field) => (
+						<AuthField
+							autoComplete="email"
+							field={field}
+							label="Email"
+							type="email"
+						/>
+					)}
+				</form.Field>
+				<form.Field name="password">
+					{(field) => (
+						<AuthField
+							autoComplete="current-password"
+							field={field}
+							label="Password"
+							type="password"
+						/>
+					)}
+				</form.Field>
+				<FormError message={formError} />
+				<form.Subscribe selector={submitSelector}>
+					{({ canSubmit, isSubmitting }) => (
+						<Button
+							className="w-full"
+							disabled={!canSubmit || isSubmitting}
+							size="lg"
+							type="submit"
+						>
+							{isSubmitting ? "Signing in…" : "Sign in"}
+						</Button>
+					)}
+				</form.Subscribe>
+			</form>
+			<div className="mt-6 border-t pt-4 text-center">
+				<Button
+					className="text-muted-foreground hover:text-foreground"
+					onClick={onSwitchToSignUp}
+					variant="link"
+				>
+					Need an account? Sign up
+				</Button>
+			</div>
+		</div>
+	);
 }

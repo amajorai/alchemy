@@ -1,0 +1,53 @@
+---
+title: Minecraft EULA
+description: Why Minecraft servers ask you to accept Mojang's EULA, what happens before you do, and what the license means for your server.
+icon: FileCheck
+---
+
+Minecraft server software may only be run by someone who accepts the
+[Minecraft End User License Agreement](https://aka.ms/MinecraftEULA) (EULA). Mojang
+requires the person running the server to accept it, so the platform asks **you**,
+the server's operator, instead of accepting it on your behalf.
+
+## When you are asked
+
+| Situation | What happens |
+| --- | --- |
+| Creating a Minecraft Java or Bedrock server | The deploy wizard's summary step has a required checkbox linking the EULA. Without it, the server can't be created (`eula_required`) |
+| A server created before the checkbox existed | It keeps running. Before its next **start, restart, redeploy, reinstall or version change** the panel shows a prompt to accept; until then those actions answer `eula_required` |
+| Mobile app or browser extension | They show a notice and open the server in the web panel, where you accept |
+
+The panel records who accepted and when. The game container receives `EULA=TRUE`
+only after acceptance. Before that, a Minecraft server never starts.
+
+Anyone with the **Power** permission on the server can accept for it.
+
+## What the EULA means for your server
+
+Read the EULA itself; it is the binding text. Points server operators often ask
+about:
+
+- You may charge players for access to your server only in the ways Mojang's
+  commercial usage rules allow. Selling gameplay advantages is restricted.
+- You must not suggest that your server is official or endorsed by Mojang or
+  Microsoft.
+- Mods and plugins are allowed, but you may not distribute the game itself.
+
+Mojang also publishes [Minecraft Usage Guidelines](https://www.minecraft.net/usage-guidelines)
+for using the name, logos and screenshots.
+
+## Disclaimer
+
+Alchemy Game Cloud hosts servers that run Minecraft server software you license
+from Mojang under the EULA.
+
+> NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR
+> MICROSOFT.
+
+## API
+
+- `POST /api/servers` needs `acceptEula: true` for Minecraft games.
+- `POST /api/servers/:id/eula` with `{ "accept": true }` accepts for an existing
+  server (Power permission).
+- `GameServerDto.eula` reports `{ required, acceptedAt, acceptedBy, url }` for
+  Minecraft servers.

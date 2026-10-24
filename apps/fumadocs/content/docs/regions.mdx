@@ -1,0 +1,56 @@
+---
+title: Regions and availability
+description: Where servers can be created, what "sold out" and "coming soon" mean, and how the waitlist works.
+icon: MapPin
+---
+
+Every server is a Hetzner Cloud VM in one location. Its Volume (your data) lives in
+that location too, so a server never moves to another location.
+
+## Locations
+
+<LocationList />
+
+- **Open:** new servers can be created there.
+- **Coming soon:** the US and Singapore are not open for new servers yet, because
+  the plans can't be offered there at a sustainable price. Picking one in the
+  deploy wizard offers the **waitlist** instead of a checkout.
+- Servers that already run in a location keep working there.
+
+Pick the open location closest to your players. Within the EU the difference is
+small: all three are in the same network zone.
+
+## Sold out
+
+Hetzner sometimes runs out of a server type in a location. The platform checks
+Hetzner's live stock (cached for about 10 minutes) before every checkout and every
+create:
+
+- In the deploy wizard and on the pricing page, a plan that is out of stock in the
+  chosen location is marked **Sold out**. Try another EU location, or join the
+  waitlist for that plan and location.
+- If stock runs out between choosing and paying, the API answers
+  `capacity_unavailable` **before** any payment is taken.
+- When the platform is close to its Hetzner account limits, new servers are refused
+  with the same error (reason `account_limit`) until capacity is added.
+
+## Waking when capacity is short
+
+A wake creates a new VM, so it needs stock too. If the server's type is out of
+stock when it wakes:
+
+1. The wake is retried after 5, 15 and 60 minutes. The server shows **Waking**
+   and you get a `server.wake_failed_capacity` notification.
+2. No running time is billed while it waits.
+3. As a last resort the server may wake on a comparable Hetzner type with the same
+   memory in the same location.
+
+## Waitlist
+
+The waitlist stores your email with the location, and optionally the plan and game
+you wanted. It is used only to tell you when that location or plan opens. Joining
+twice for the same location and plan keeps one entry, and entries are deleted 90
+days after you were notified.
+
+The API is `POST /api/waitlist` (public, with a Turnstile token when the platform
+uses Turnstile). See the [API reference](/docs/api).

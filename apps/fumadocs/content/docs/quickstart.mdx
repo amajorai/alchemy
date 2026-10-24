@@ -1,0 +1,127 @@
+---
+title: Quickstart
+description: Deploy your first game server, connect to it and learn the basics of the panel.
+icon: Rocket
+---
+
+## Deploy a server
+
+<Steps>
+<Step>
+
+### Create an account
+
+Sign up on the web app with email and password. The same account works in the
+mobile app and the browser extension.
+
+</Step>
+<Step>
+
+### Pick a game
+
+Open **Deploy** and choose Minecraft: Java Edition, Minecraft: Bedrock Edition,
+Team Fortress 2 or Counter-Strike 2. The game pages list the
+[ports and variables](/docs/games) for each one.
+
+</Step>
+<Step>
+
+### Choose a plan and a region
+
+Each plan is its own Hetzner Cloud server type with a persistent Volume for your
+data:
+
+<PlanTable />
+
+The OS, Docker and the agent use about 768 MB, and the game gets the rest of the RAM.
+The deploy wizard only shows plans that fit the game. CS2 needs at least **Blaze**
+because the install is about 60 GB.
+
+New servers can be created in Falkenstein (`fsn1`), Nuremberg (`nbg1`) and
+Helsinki (`hel1`). The US and Singapore are **coming soon**: pick them to join the
+waitlist. If a plan is sold out in a location, the wizard says so and offers the
+waitlist too. See [Regions and availability](/docs/regions).
+
+Optionally add the [Static IP + wake-on-connect](/docs/static-ip) add-on
+(<Fact name="staticIpMonthly" />/month). Without it the server's IP address may
+change each time it wakes from hibernation, and it can't wake when a player joins.
+
+</Step>
+<Step>
+
+### Name it and set startup variables
+
+Give the server a name and adjust the variables if you want to, for example the
+Minecraft version or the TF2 start map. You can change all of them later under
+[Startup variables](/docs/panel/startup-variables).
+
+- **CS2:** paste a Steam Game Server Login Token (GSLT) into `SRCDS_TOKEN`.
+  **Without one, CS2 is LAN-only and nobody can join over the internet.** See
+  [CS2 → GSLT](/docs/games/cs2#steam-game-server-login-token-gslt).
+- **Minecraft:** tick the box to accept the
+  [Minecraft EULA](https://aka.ms/MinecraftEULA). The server can't start without
+  it. See [Minecraft EULA](/docs/legal/minecraft-eula).
+
+</Step>
+<Step>
+
+### Pay with Polar
+
+You go to a Polar checkout. Once the order is paid, the server moves from
+**Awaiting payment** to **Queued**. Self-hosted platforms that run with
+`BILLING_MODE=disabled` skip this step.
+
+</Step>
+<Step>
+
+### Watch it provision
+
+The status then goes through **Provisioning** (Alchemy creates the Volume, the
+Floating IP if you chose the add-on, and the VM, behind the game's shared
+Firewall), **Installing** (the agent pulls the Docker image and downloads the
+game), and **Online**. The panel streams the provisioning log and the
+install progress live.
+
+| Game | First boot (up to) |
+| --- | --- |
+| Minecraft Java | about 6 minutes |
+| Minecraft Bedrock | about 5 minutes |
+| TF2 | about 12 minutes (about 12 GB download) |
+| CS2 | about 30 minutes (about 60 GB download) |
+
+These are conservative upper bounds; most servers are faster.
+
+</Step>
+<Step>
+
+### Connect
+
+Copy the **connect address** from the server header. It looks like
+`mc-abc123.play.example.com:25565` or `203.0.113.10:27015`. The hostname stays the
+same across restarts and hibernation. The raw IP stays the same only with the
+Static IP add-on.
+
+- **Minecraft Java:** Multiplayer → Add Server → paste the address.
+- **Bedrock:** Servers → Add Server, with the host and port `19132`.
+- **TF2 / CS2:** open the developer console and type `connect <address>`.
+
+</Step>
+</Steps>
+
+## Make it yours
+
+- **Console:** run commands such as `op <player>`, `say hello` or `changelevel de_inferno`.
+  See [Console](/docs/panel/console).
+- **Files:** upload plugins, maps and worlds, or edit `server.properties` and
+  `server.cfg` in the browser. See [File manager](/docs/panel/files).
+- **Backups:** take a snapshot before trying risky changes. See
+  [Backups](/docs/panel/backups).
+- **Auto-hibernate:** turn it on under Settings so the server sleeps when nobody is
+  playing. See [Serverless hibernation](/docs/hibernation).
+- **Can't connect?** Start with [Troubleshooting](/docs/troubleshooting).
+
+<Callout title="On the go">
+  The mobile app shows all your servers with live status, stats and console, and
+  has power and wake buttons. The browser extension adds a toolbar badge with
+  the number of running servers.
+</Callout>

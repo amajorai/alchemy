@@ -1,0 +1,78 @@
+---
+title: Static IP and wake-on-connect
+description: The optional add-on that keeps your server's IP address across hibernation and lets it wake when a player joins.
+icon: Globe
+---
+
+Every server can hibernate: the VM is deleted while nobody plays and created again
+on wake. A new VM gets a new IP address from Hetzner. The **<Fact name="staticIpName" />**
+add-on keeps one address for the life of the server and makes wake-on-connect
+possible.
+
+| | Without the add-on | With the add-on |
+| --- | --- | --- |
+| IP address | The VM's own IPv4. **May change every time the server wakes** | A Hetzner Floating IP. Never changes |
+| Hostname `<name>.<zone>` | Updated to the new IP on wake | Always points at the same IP |
+| Wake-on-connect | Not available: wake from the panel, app, extension, API or a schedule | Available: a join attempt wakes the server |
+| While hibernated | Nothing answers on the address | Players see the server as **Sleeping** |
+| Steam server favourites (TF2, CS2) | May break after a wake | Keep working |
+| Price (subscription) | – | <Fact name="staticIpMonthly" /> a month |
+| Price (usage) | – | <Fact name="staticIpHourly" /> per hour the server exists |
+
+## When you need it
+
+- Your players join by **raw IP address** or Steam favourites.
+- You want the server to **wake by itself** when someone joins, without anyone
+  opening the panel.
+- You run a public community server listed somewhere by IP.
+
+When you only play with friends who use the hostname and you don't mind pressing
+**Wake**, you don't need it.
+
+## Turning it on or off
+
+- **New servers:** tick **Static IP + wake-on-connect** in the deploy wizard.
+- **Existing servers:** use the **Static IP** card in the server's settings. You need
+  the Settings and Billing permissions (owners have both).
+
+Changing it applies a short **network redeploy**, which keeps the game's running
+state. The address changes **once**: to the new static IP when you turn it on, or
+back to the VM's own IP when you turn it off. Turning it off also turns auto-wake
+off.
+
+<Callout type="warn" title="Turning it off gives the IP back">
+  The Floating IP is released to Hetzner when you turn the add-on off or delete the
+  server. You can't get the same address back later.
+</Callout>
+
+## Who can have it
+
+- Every paid plan.
+- **Not** free trial servers. Upgrading a trial makes the add-on available.
+- The operator must run a waker in the server's network zone for wake-on-connect.
+  At launch one waker serves every EU location (`eu-central`).
+- Servers created before the add-on existed already have a Floating IP. They keep it,
+  and their address doesn't change.
+
+## Billing
+
+| Mode | What you pay |
+| --- | --- |
+| Subscription | A second line on the server's subscription at <Fact name="staticIpMonthly" />/month, prorated by Polar when you turn it on or off mid-period |
+| Usage | <Fact name="staticIpHourly" /> for every hour the Floating IP exists, running or hibernated (meter state `static_ip`) |
+| Disabled | Free |
+
+See [Plans and billing](/docs/billing).
+
+## How it works
+
+With the add-on the game server's stack runs with `GS_STABLE_IP=true`: Alchemy
+creates a `Hetzner.FloatingIp`, assigns it to the VM and points the DNS record at
+it. Game traffic is sent out from the Floating IP too, so Steam lists the server
+under the same address. When the server hibernates, the Floating IP is assigned to
+the zone's [waker](/docs/self-hosting/wakers), which answers status queries and
+reports join attempts. Without the add-on the stack runs with
+`GS_STABLE_IP=false`: no Floating IP, and the DNS record follows the VM's IPv4.
+
+See [Serverless hibernation](/docs/hibernation#wake-on-connect) for what players see
+while the server sleeps.

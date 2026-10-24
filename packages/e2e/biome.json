@@ -1,0 +1,36 @@
+{
+  "$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+  "root": false,
+  "extends": "//",
+  "linter": {
+    "rules": {
+      "performance": {
+        "noAwaitInLoops": "off"
+      },
+      "style": {
+        "useErrorCause": "off"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["tests/**"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "useTopLevelRegex": "off"
+          }
+        }
+      }
+    }
+  ],
+  "files": {
+    "includes": [
+      "**",
+      "!test-results",
+      "!playwright-report",
+      "!blob-report",
+      "!.stack"
+    ]
+  }
+}

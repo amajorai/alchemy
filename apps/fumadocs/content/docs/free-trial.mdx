@@ -1,0 +1,81 @@
+---
+title: Free trial
+description: Run a Minecraft server for free with 12 running hours that sleep when nobody plays.
+icon: Gift
+---
+
+The free trial lets you try a real server before you pay. It is a normal
+Minecraft server on the smallest plan that **sleeps when nobody plays**, so your
+free hours only count while it actually runs.
+
+| | Free trial |
+| --- | --- |
+| Games | Minecraft: Java Edition, Minecraft: Bedrock Edition |
+| Plan | <Fact name="trialPlan" /> (the smallest shared plan) |
+| Free running time | **<Fact name="trialFreeHours" />** per account, in total |
+| Sleeping time | Free, and doesn't use hours |
+| Auto-hibernate | After **<Fact name="trialIdleMinutes" />** idle (not adjustable) |
+| Waking | By hand only (panel, app, extension or API); no wake-on-connect |
+| Address | The IP address may change on every wake; share the hostname |
+| Servers | 1 per account |
+| Regions | EU locations only |
+| Unused servers | Deleted after <Fact name="trialInactiveDeleteDays" /> without running |
+| Not included | Static IP add-on, wake-on-connect, offsite backups, SFTP, extra ports |
+
+## Starting a free server
+
+1. Sign up, accept the terms and **verify your email address**. The trial needs a
+   verified email.
+2. In the deploy wizard, pick Minecraft Java or Bedrock and choose **Start free**
+   on the plan step.
+3. Accept the [Minecraft EULA](/docs/legal/minecraft-eula).
+4. If the platform uses Cloudflare Turnstile, complete the quick check.
+
+There's no checkout. The server is ready within a few minutes, like any other.
+
+The **Start free** option is missing when the operator turned trials off, and
+disabled with a reason when you already have a free server, your hours are used
+up, or your email isn't verified yet.
+
+Each email address gets one free trial, across all accounts: addresses are
+compared without case, `+tags` and (for Gmail) dots, so `Jo.Doe+mc@gmail.com`
+and `jodoe@gmail.com` count as the same address. A network (one IPv4 address, or
+one IPv6 `/64`) can start at most **2** free trials in 30 days.
+
+## Hours
+
+The panel shows a banner with your remaining hours, and the server card, the
+mobile app and the browser extension show them too. Hours are counted per running
+minute; hibernated time is free. The server sleeps after
+<Fact name="trialIdleMinutes" /> without players. Trial servers don't have a static IP,
+so they can't [wake on connect](/docs/hibernation#wake-on-connect): wake them with
+**Wake** in the panel, the mobile app or the browser extension.
+
+- Below **2 hours** you get a `trial.hours_low` notification and the banner turns
+  into a warning.
+- At **0 hours** the server hibernates and wake-ups are refused until you upgrade.
+  Your world and files are kept.
+
+## Upgrading
+
+Choose a plan under **Settings → Plan** (owners only). The trial ends, billing
+starts, and the server keeps its world and files. Every plan feature (the Static
+IP add-on and wake-on-connect, offsite backups, SFTP, extra ports, your own
+auto-hibernate setting) becomes available.
+
+## Inactive free servers
+
+A free server that hasn't run for **<Fact name="trialInactiveDeleteDays" />** is deleted.
+<Fact name="trialDeletionWarningDays" /> before, you get an email and a
+`server.deletion_scheduled` notification, and the panel shows when it will be
+deleted. Starting the server or upgrading cancels the deletion.
+
+## For operators
+
+Trials are on unless `TRIAL_ENABLED=0` is set on the API server. Set
+`TURNSTILE_SECRET_KEY` and `TURNSTILE_SITE_KEY` to require a Turnstile check on
+free sign-ups; do this in production, since the email and network limits alone
+don't stop scripted sign-ups (see [Configuration](/docs/self-hosting/configuration#v4-features)).
+Trial servers use the `free` billing mode, so they never create a Polar checkout.
+They always run with `GS_STABLE_IP=false` (no Floating IP) and never auto-wake,
+which keeps the cost of an unconverted trial to the VM hours and a small Volume.

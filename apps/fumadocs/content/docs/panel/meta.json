@@ -1,0 +1,23 @@
+{
+  "title": "Panel guide",
+  "pages": [
+    "index",
+    "console",
+    "metrics",
+    "files",
+    "sftp",
+    "backups",
+    "worlds",
+    "versions",
+    "schedules",
+    "players",
+    "mods",
+    "startup-variables",
+    "domains",
+    "extra-ports",
+    "public-status",
+    "members",
+    "notifications",
+    "ai-assistant"
+  ]
+}

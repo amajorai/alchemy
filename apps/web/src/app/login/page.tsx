@@ -1,16 +1,19 @@
-"use client";
+import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { useState } from "react";
+import Loader from "@/components/loader";
+import { NO_INDEX } from "@/lib/site";
+import { LoginView } from "./login-view";
 
-import SignInForm from "@/components/sign-in-form";
-import SignUpForm from "@/components/sign-up-form";
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Sign in",
+};
 
 export default function LoginPage() {
-  const [showSignIn, setShowSignIn] = useState(false);
-
-  return showSignIn ? (
-    <SignInForm onSwitchToSignUp={() => setShowSignIn(false)} />
-  ) : (
-    <SignUpForm onSwitchToSignIn={() => setShowSignIn(true)} />
-  );
+	return (
+		<Suspense fallback={<Loader />}>
+			<LoginView />
+		</Suspense>
+	);
 }

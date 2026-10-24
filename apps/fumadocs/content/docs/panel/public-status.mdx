@@ -1,0 +1,58 @@
+---
+title: Public status page
+description: Share a live status page and a badge for your server, optionally with a "Wake now" button.
+icon: Share2
+---
+
+A public status page shows anyone with the link whether your server is online,
+asleep or waking, how many players are on, and the address to join. It's handy for
+a Discord channel, a website or a server list. It is **off by default**.
+
+## Turning it on
+
+**Settings → Public status page → Publish status page** (needs the **Settings**
+permission). The page uses your server's [subdomain](/docs/panel/domains#subdomain)
+as its link, so set one first:
+
+```
+https://app.example.com/s/castle
+```
+
+| Option | Effect |
+| --- | --- |
+| **Wake now** | Visitors can wake the server while it sleeps. Needs [wake-on-join](/docs/hibernation#wake-on-connect) in the server's region |
+| **Show player names** | Lists the names of online players (Minecraft) |
+
+The page never shows the owner, the plan, member details or internal ids. Turning
+it off makes the link answer "not found", the same as a name that doesn't exist.
+
+## What visitors see
+
+- The state: Online, Starting, Sleeping, Waking or Offline.
+- Players online and the maximum, and their names if you allow it.
+- The Minecraft MOTD and version when known.
+- The connect address with a copy button.
+- **Wake now**, when enabled and the server is asleep. When the platform uses
+  Cloudflare Turnstile, visitors pass a quick check first. Wakes are rate limited
+  per visitor and per server, and follow the same rules as a player joining
+  (billing, free trial hours).
+
+The page and its data refresh every 20 seconds.
+
+## Badge
+
+Embed a live badge in a README, a forum post or a website. The **Status badge**
+section copies the code for you:
+
+```markdown
+[![castle](https://api.example.com/api/public/servers/castle/badge.svg)](https://app.example.com/s/castle)
+```
+
+The badge shows your server's state, like "12/20 online", "sleeping" or
+"offline", in black and white. Add `?style=plastic` for a rounded style.
+
+## JSON
+
+`GET /api/public/servers/<label>` returns the same data as JSON, with no sign-in,
+for bots and websites. Responses are cached for about 20 seconds and rate limited
+per IP. See the [Public API reference](/docs/api/reference/public).

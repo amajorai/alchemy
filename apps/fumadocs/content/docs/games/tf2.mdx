@@ -1,0 +1,74 @@
+---
+title: Team Fortress 2
+description: Dedicated Source server (SRCDS) with RCON and full file access, ready for SourceMod, using the cm2network/tf2 image.
+icon: Crosshair
+---
+
+<GameFacts game="tf2" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
+
+## Ports
+
+<GamePorts game="tf2" />
+
+Players join from the developer console with `connect <address>`, or add the
+address to their favourites in the server browser.
+
+## Startup variables
+
+<GameVariables game="tf2" />
+
+`SRCDS_REGION` is the Steam master server region code (`255` = world). The RCON
+password is generated because the RCON port is public; `changeme` and empty values
+are refused (see [RCON passwords](/docs/security#rcon-passwords)). The join
+password is always passed to the image, so its built-in default never applies. The
+platform always sets `SRCDS_PORT=27015` and `SRCDS_TV_PORT=27020`.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.cfg | `tf/cfg/server.cfg` |
+| Map cycle | `tf/cfg/mapcycle.txt` |
+| MOTD | `tf/cfg/motd.txt` |
+
+## Steam Game Server Login Token (GSLT)
+
+Unlike CS2, a TF2 server without a GSLT still accepts internet players who join
+with `connect <address>`. To be listed in the public server browser, it needs a
+token:
+
+<Steps>
+<Step>
+Sign in at [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers)
+with a Steam account in good standing that is not limited.
+</Step>
+<Step>
+Create a token for **App ID 440**. Use the memo to note which server it belongs to.
+</Step>
+<Step>
+Paste it into the `SRCDS_TOKEN` startup variable and restart.
+</Step>
+</Steps>
+
+<Callout type="warn">
+  Use one token per server. If a token is banned, the server can't log on to Steam.
+  Generate a new token and update the variable.
+</Callout>
+
+## Tips
+
+- **SourceMod / Metamod:** stop the server, upload the Metamod:Source and SourceMod
+  archives into `tf/` (or pull them by URL), and **Extract** them there. Then add
+  admins in `tf/addons/sourcemod/configs/admins_simple.ini`.
+- **Custom maps:** put `.bsp` files in `tf/maps/` and add them to
+  `tf/cfg/mapcycle.txt`. Players download them on join, so set up `sv_downloadurl`
+  for faster downloads.
+- **Updates:** Valve updates are installed when the container starts, so a
+  **Restart** picks them up.
+- **SourceTV:** `tv_enable 1` in `server.cfg` lets spectators connect on port 27020.
+- **Favourites and hibernation:** without the [Static IP add-on](/docs/static-ip)
+  the IP may change on every wake, so favourite the hostname, not the raw IP.
+
+Something wrong? See [Troubleshooting TF2](/docs/troubleshooting/tf2).

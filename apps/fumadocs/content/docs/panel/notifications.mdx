@@ -1,0 +1,97 @@
+---
+title: Notifications
+description: Get a Discord message, a signed webhook or an email when your server crashes, a backup fails or the disk fills up.
+icon: Bell
+---
+
+Notifications tell you about problems while nobody has the panel open. Each server
+can have up to **10 channels**. A channel is a destination (a Discord channel, a
+webhook URL or an email address) plus the events it should receive.
+
+## Events
+
+| Event | Sent when | Severity |
+| --- | --- | --- |
+| `server.crashed` | The game stopped unexpectedly and is being restarted | critical |
+| `server.crash_loop` | The game crashed 4 times within 10 minutes and is no longer restarted automatically | critical |
+| `server.woke` | The server woke from hibernation (manually, on a schedule or because a player joined) | info |
+| `server.hibernated` | The server went to sleep (manually, when idle, on a schedule or because of billing) | info |
+| `backup.failed` | A manual or scheduled backup could not be created | warning |
+| `schedule.failed` | A [scheduled task](/docs/panel/schedules) failed, or was disabled because its creator lost a permission | warning |
+| `disk.low` | Disk usage reached 85%, 95% or 98% (critical at 98%, when uploads and backups stop) | warning |
+| `billing.payment_failed` | A payment for the server failed | critical |
+
+`disk.low` needs an up-to-date agent. Servers created or woken after the platform
+update have one; otherwise **Redeploy** the server.
+
+## Adding a channel
+
+Open **Settings → Notifications** (needs the **Settings** permission), click
+**Add channel**, choose the kind, enter the destination, pick the events and click
+**Save**. Then use **Send test** to check that it arrives. The test uses the
+channel's first event and is marked `[Test]`.
+
+<Tabs items={["Discord", "Webhook", "Email"]}>
+<Tab value="Discord">
+
+<Steps>
+<Step>
+In Discord, open **Server Settings → Integrations → Webhooks** (you need the
+**Manage Webhooks** permission) and click **New Webhook**.
+</Step>
+<Step>
+Choose the channel the messages should go to, give the webhook a name such as
+"Alchemy", and click **Copy Webhook URL**. It looks like
+`https://discord.com/api/webhooks/<id>/<token>`.
+</Step>
+<Step>
+Paste it as the destination of a **Discord** channel in the panel and save.
+</Step>
+</Steps>
+
+Messages arrive as an embed with the event, the server name and a link to the
+panel. The colour shows the severity: red for critical, amber for warning and blue
+for info. Messages never mention `@everyone` or roles.
+
+</Tab>
+<Tab value="Webhook">
+
+Enter any public `https://` URL. Each event is sent as a JSON `POST`, signed with
+a secret that the panel shows **once**, right after you create the channel. Store
+it in your receiver's configuration. If you lose it, delete the channel and add it
+again.
+
+See [Webhook deliveries](/docs/api/notifications#webhook-deliveries) for the body,
+the headers and how to verify the signature.
+
+</Tab>
+<Tab value="Email">
+
+Enter an email address. Messages come from the platform's sender address, with the
+event in the subject and a link to the panel. Email channels need the operator to
+have configured email (`RESEND_API_KEY`).
+
+</Tab>
+</Tabs>
+
+Slack is not available yet. Until it is, use a Slack workflow or app that accepts
+a webhook and point a **Webhook** channel at it.
+
+## Delivery and failures
+
+- Events are queued and delivered in the background. A failed delivery is retried
+  with increasing delays, starting at 30 seconds and up to an hour apart, for up to
+  8 attempts. Rate limits (HTTP 429) wait for the receiver's `Retry-After` and
+  don't count as failures.
+- The channel list shows each channel's last delivery and last error.
+- After **10 failed deliveries in a row**, the channel is disabled and the server
+  owner gets an email. Fix the destination, then switch the channel back on; that
+  resets the failure count.
+- Destinations must be public: URLs that resolve to private or loopback addresses
+  are rejected, and redirects are not followed.
+- Destinations are stored encrypted. The panel only shows a masked preview, such as
+  `https://discord.com/••••` or `a••••@example.com`.
+
+Adding, changing and removing channels is recorded in the Activity log.
+
+See the [Notifications API](/docs/api/notifications) to manage channels from scripts.

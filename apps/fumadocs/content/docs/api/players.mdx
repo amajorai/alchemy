@@ -1,0 +1,78 @@
+---
+title: Players
+description: Read the online player list, run player actions and read the ops, whitelist and ban files.
+icon: Users
+---
+
+Every route needs the `players` permission. Types come from
+`@alchemy/shared/players` and `@alchemy/shared/api`.
+
+## Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/players` | | `PlayersSnapshot` |
+| POST | `/api/servers/:id/players/action` | `PlayerActionInput` | `{ ok: true, commands: string[] }` |
+| GET | `/api/servers/:id/players/lists` | | `PlayerListsResponse` |
+
+## Types
+
+```ts
+interface PlayersSnapshot {
+  supported: boolean;          // false when the game isn't running (or the agent is offline)
+  source: "rcon" | "console" | "a2s" | "none";
+  online: number;
+  max: number;
+  players: Player[];
+  fetchedAt: number;           // ms since epoch
+}
+
+interface Player {
+  name: string;
+  uuid: string | null;         // Minecraft Java
+  userId: number | null;       // Source: `status` userid (for kickid)
+  steamId: string | null;      // Source: "[U:1:…]" or "STEAM_1:…"
+  score: number | null;        // Source (A2S)
+  durationSeconds: number | null;
+  pingMs: number | null;
+}
+
+interface PlayerActionInput {
+  action: "kick" | "ban" | "pardon" | "op" | "deop" | "whitelist_add" | "whitelist_remove";
+  name?: string;               // Minecraft (and Source kick by name)
+  userId?: number;             // Source kick / ban
+  steamId?: string;            // Source ban / pardon
+  reason?: string;             // up to 200 chars; quotes and control characters are removed
+}
+
+interface PlayerListsResponse {
+  lists: {
+    key: string;               // "ops", "whitelist", "banned", "banned-ips", "allowlist", "permissions"
+    label: string;
+    path: string;              // relative to the data root
+    entries: { name: string; uuid: string | null; detail: string | null }[];
+  }[];
+}
+```
+
+## Rules
+
+- `GET /players` answers `200` with `supported: false` when the agent is offline,
+  and `409 agent_outdated` when the agent predates player lists (redeploy to fix).
+- Actions available per game are in `PLAYER_ACTIONS`; anything else, an invalid
+  name or an invalid SteamID answers `400 invalid_params`. The exact console
+  commands are built by `playerActionCommands()` (see the
+  [table](/docs/panel/players#actions)) and sent one after another through the
+  console, so they count against the console-command rate limit.
+- Each action is logged as `players.<action>` in the Activity log.
+- `/players/lists` reads the files with the file manager. A missing or unparsable
+  file is an empty list.
+
+## Example
+
+```bash
+curl -X POST https://api.example.com/api/servers/$ID/players/action \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "action": "whitelist_add", "name": "Steve" }'
+# { "ok": true, "commands": ["whitelist add Steve"] }
+```

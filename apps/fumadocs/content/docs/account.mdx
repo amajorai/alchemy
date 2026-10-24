@@ -1,0 +1,67 @@
+---
+title: Your account
+description: Sign-up and consent, exporting your data, and deleting your account from the web or the mobile app.
+icon: UserCog
+---
+
+## Sign-up
+
+Sign up with an email address and a password on the web app or in the mobile app.
+Sign-up asks you to accept the Terms of Service and the Privacy Policy; see
+[Legal and your data](/docs/legal). Verify your email address to start a
+[free trial](/docs/free-trial).
+
+## Export your data
+
+You can download everything stored about your account as one JSON file:
+
+- **Web:** **Account → Danger zone → Export data**.
+- **Mobile app:** **Account → Export my data** opens the share sheet, so you can save
+  the file or send it to yourself.
+- **API:** `GET /api/account/export`.
+
+The export contains your profile and the legal version you accepted, your servers
+and their settings (secret variables such as RCON passwords and the GSLT are
+masked), servers shared with you, the activity log, API keys and notification
+channels (only their previews, never the secrets), your Polar customer and
+subscription ids, and your trial status. Game files are not in the
+export: download them with the file manager, [SFTP](/docs/panel/sftp) or a
+[backup](/docs/panel/backups).
+
+Exporting keeps working while a deletion is pending.
+
+## Delete your account
+
+You can delete your account from the web app or from the mobile app:
+
+- **Web:** **Account → Danger zone → Delete account**.
+- **Mobile app:** **Account → Delete account**.
+
+Type your email address to confirm. Then:
+
+<Steps>
+<Step>
+**Right away.** Every server you own is destroyed, including its Volume and offsite
+backups, and its subscription is canceled. Your memberships on other people's
+servers, pending invites, notification channels, API keys and your SFTP login are
+removed, and your other sessions are signed out.
+</Step>
+<Step>
+**Grace period of <Fact name="accountDeletionGraceDays" />.** You can still sign in, see the
+deletion date, export your data or **cancel the deletion**. Everything else is
+locked (`deletion_pending`). Canceling restores sign-in only: destroyed servers and
+canceled subscriptions are not restored.
+</Step>
+<Step>
+**Purge.** After the grace period your account and its data are deleted. Entries in
+other servers' activity logs stay, attributed to "Deleted user".
+</Step>
+</Steps>
+
+<Callout type="warn" title="Before you delete">
+  Download anything you want to keep from your servers first. Deletion is refused
+  while one of your servers is being created, woken, hibernated or deleted
+  (`servers_busy`); wait a minute and try again.
+</Callout>
+
+Invoices stay with [Polar](https://polar.sh), which must keep them for tax reasons.

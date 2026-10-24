@@ -1,0 +1,131 @@
+---
+title: Unit economics
+description: How plan prices relate to Hetzner costs, the margin check script that guards every price, and the Polar meter prices it prints.
+icon: Calculator
+---
+
+Every price the platform sells must cover what Hetzner charges for it. The cost
+model lives in `packages/shared/src/economics.ts`, the prices in
+`packages/shared/src/plans.ts`, and `scripts/check-unit-economics.ts` compares them
+against Hetzner's **live** prices.
+
+## The current lineup
+
+<PlanTable show="all" />
+
+Static IP add-on: <Fact name="staticIpMonthly" />/month or <Fact name="staticIpHourly" />/hour.
+Usage-mode minimum: <Fact name="usageMinimumMonthly" /> per account per month.
+
+## Cost model
+
+All amounts are USD cents excluding VAT.
+
+| Item | Cost |
+| --- | --- |
+| A running hour | The server type's hourly price + its primary IPv4 + the plan's Volume (GB-month ÷ 730) |
+| A hibernated hour | The Volume only. The VM and its primary IPv4 are deleted |
+| A month at duty cycle _d_ | Server and primary IPv4 for _d_ × 730 hours (capped at the type's monthly price) + the Volume for the whole month |
+| Static IP add-on | One Floating IPv4 per month, for every hour the server exists |
+
+- **Gross margin** = (price − cost) ÷ price, before payment fees.
+- **Net margin** = (price × 0.93 − 50¢ − cost) ÷ (price × 0.93 − 50¢): after Polar's
+  fee of 7% + 50¢ per invoice.
+- **The gate:** every price **on sale** (each sellable plan's monthly, running and
+  hibernated price, and both add-on prices) needs at least
+  <Fact name="minSellableMargin" /> gross margin. Retired plans (Inferno, Titan) are
+  reported but never fail the check.
+- The unit tests also require every sellable plan to keep at least 5% **net** margin
+  running all month, and every usage rate to be at least 1.15 × its cost.
+
+Things that make costs move:
+
+- **Hour rounding.** Hetzner bills each VM per started hour, and every wake creates a
+  new VM. Usage billing therefore bills running time per VM in whole hours (at least
+  60 minutes), and idle auto-hibernate fires 5 minutes before a paid hour ends.
+- **A wake buys at today's price.** Hetzner keeps old prices only for servers that
+  already exist. Because wakes, plan changes and some redeploys create new VMs, the
+  platform always pays the **current** price list. Re-run the check whenever Hetzner
+  announces a price change.
+- **Exchange rate.** Hetzner bills in EUR. The script converts with a buffered rate of
+  1.19 USD per EUR; if EUR/USD rises above that, margins shrink.
+- **Location.** Prices differ per location; the script takes the most expensive
+  launch location for each item.
+- **Capacity fallbacks.** When a wake falls back to a CPX type (only for existing
+  servers when their own type is out of stock), that wake usually loses money. Each
+  one is logged and alerted on.
+
+## Checking prices against Hetzner
+
+```bash
+# live prices; a read-only token of either project is enough
+HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts
+
+# offline, against the COST_ASSUMPTIONS snapshot in economics.ts
+bun scripts/check-unit-economics.ts --snapshot
+
+# machine-readable, or with another FX rate / gate
+bun scripts/check-unit-economics.ts --json
+bun scripts/check-unit-economics.ts --eur-to-usd 1.12 --min-margin 0.15
+```
+
+The script reads `GET https://api.hetzner.cloud/v1/pricing`, converts it to costs,
+and prints cost against price for every plan and the add-on:
+
+```
+Unit economics (snapshot prices, 2026-10-24; minimum gross margin 10.0%)
+plan      sellable  price/mo  cost/mo   gross    net      run/h gross  hib/h gross  net@50%
+spark     yes       $9.99     $8.17     18.2%    7.1%     31.7%        54.8%        40.5%
+ember     yes       $17.99    $12.98    27.8%    20.0%    31.6%        32.2%        49.3%
+…
+static-ip yes       $4.99     $3.07     38.5%    25.9%    39.9%
+OK: every sellable price has at least 10.0% gross margin.
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Every sellable price clears the gate |
+| `1` | At least one sellable price is below the gate; the offending prices are listed |
+| `2` | Usage error, or the Hetzner API failed |
+
+Run it:
+
+- before creating or changing any Polar price;
+- whenever Hetzner announces a price change;
+- weekly in CI (the scheduled job fails the build when a margin drops below the gate).
+
+When it fails, raise the price in `plans.ts` (and in Polar), or stop selling the plan
+(`sellable: false`). Never lower the gate to make it pass.
+
+## Polar meters
+
+In usage mode the API sends `gameserver.runtime` events with `metadata.state`
+(`running`, `hibernated` or `static_ip`) and `metadata.minutes`. Create one Polar
+meter per plan and state, filtering on `metadata.planId` and `metadata.state` and
+summing `metadata.minutes`. Polar prices meters per unit, so use the per-minute
+prices the script prints (hourly cents ÷ 60):
+
+```
+Polar meter prices (cents per minute):
+  spark     running 0.03167  hibernated 0.00500
+  ember     running 0.04833  hibernated 0.00667
+  blaze     running 0.09167  hibernated 0.01833
+  colossus  running 0.16667  hibernated 0.03667
+  static-ip exists  0.01167
+  minimum   gameserver.minimum sum(metadata.cents) at 1.00000 per unit
+```
+
+Create one more meter for the monthly minimum of <Fact name="usageMinimumMonthly" />.
+It filters on the event name `gameserver.minimum`, sums `metadata.cents` and is priced
+at $0.01 per unit. After a month closes, the API sends the shortfall (the minimum minus
+the metered usage) once per user for that month, deduplicated by
+`minimum:<userId>:<month>`. Users at or above the minimum get no event.
+
+Do not set any separate monthly minimum in Polar. The shortfall event already covers
+it, so a Polar minimum would charge the shortfall twice.
+
+## Updating the snapshot
+
+`COST_ASSUMPTIONS` in `economics.ts` is the offline snapshot the unit tests use. When
+the live check shows different costs, update the snapshot (with its `asOf` date) in
+the same pull request as any price change, so the tests keep guarding the real
+numbers.

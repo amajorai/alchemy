@@ -1,33 +1,22 @@
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { authClient } from "@/lib/auth-client";
+import { AuthGuard } from "@/components/auth-guard";
+import Loader from "@/components/loader";
+import { NO_INDEX } from "@/lib/site";
+import { DashboardView } from "./dashboard-view";
 
-import Dashboard from "./dashboard";
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Dashboard",
+};
 
-export default async function DashboardPage() {
-  const session = await authClient.getSession({
-    fetchOptions: {
-      headers: await headers(),
-      throw: true,
-    },
-  });
-
-  if (!session?.user) {
-    redirect("/login");
-  }
-
-  const { data: customerState } = await authClient.customer.state({
-    fetchOptions: {
-      headers: await headers(),
-    },
-  });
-
-  return (
-    <div>
-      <h1>Dashboard</h1>
-      <p>Welcome {session.user.name}</p>
-      <Dashboard session={session} customerState={customerState} />
-    </div>
-  );
+export default function DashboardPage() {
+	return (
+		<Suspense fallback={<Loader />}>
+			<AuthGuard>
+				<DashboardView />
+			</AuthGuard>
+		</Suspense>
+	);
 }

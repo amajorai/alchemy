@@ -1,0 +1,76 @@
+---
+title: "Minecraft: Java Edition"
+description: Vanilla, Paper, Purpur, Fabric, Forge, NeoForge or Quilt on any version, using the itzg/minecraft-server image.
+icon: Pickaxe
+---
+
+<GameFacts game="minecraft-java" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
+Image docs: [docker-minecraft-server.readthedocs.io](https://docker-minecraft-server.readthedocs.io).
+
+## Minecraft EULA
+
+Before a Java server can start, its owner must accept the
+[Minecraft End User License Agreement](https://aka.ms/MinecraftEULA). The deploy
+wizard has a checkbox for it, and the platform passes `EULA=TRUE` to the server
+only after that. Servers created before the checkbox existed keep running, and ask
+once before their next restart, redeploy, reinstall or version change. See
+[Minecraft EULA](/docs/legal/minecraft-eula).
+
+## Ports
+
+<GamePorts game="minecraft-java" />
+
+Players connect to your connect address. On the default port, Minecraft lets them
+leave out `:25565`.
+
+## Startup variables
+
+<GameVariables game="minecraft-java" />
+
+Set `ONLINE_MODE=false` only behind a proxy like Velocity or BungeeCord. The
+modpack variables are managed from the **Mods** tab; see [Mods](/docs/panel/mods).
+
+The platform always sets `ENABLE_RCON=true`, `CREATE_CONSOLE_IN_PIPE=true` and
+`TZ=UTC`, plus `EULA=TRUE` once the EULA has been accepted. It also sets `MEMORY` to
+the plan's RAM minus the system reserve (about 768 MB), so the JVM heap matches
+your plan automatically.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.properties | `server.properties` |
+| Operators | `ops.json` |
+| Whitelist | `whitelist.json` |
+
+<Callout type="info">
+  The image regenerates some `server.properties` keys from environment variables
+  when it starts, including `motd`, `difficulty` and `max-players`. Change those
+  through **startup variables**, not the file, or your edit gets overwritten on the
+  next start.
+</Callout>
+
+## Tips
+
+- **Plugins (Paper or Purpur):** upload `.jar` files to `plugins/` and restart.
+- **Mods (Fabric, Forge, NeoForge or Quilt):** set `TYPE`, start once so the loader
+  installs, then upload mods to `mods/`.
+- **Bring your own world:** stop the server, upload a `.zip` of your world, use
+  **Extract** in the file manager, and rename the folder to `world` (or set
+  `level-name` in `server.properties`).
+- **Modpacks:** use **Pull from URL** to fetch a server pack straight onto the
+  Volume, then extract it. Large files never pass through your browser.
+- **Op yourself:** run `op <your-name>` in the console.
+- **Backups** run `save-off` and `save-all flush` first, so the world on disk is
+  consistent while the server keeps running.
+- **Version changes:** take a backup before you change `VERSION`. Worlds can't be
+  downgraded.
+
+Something wrong? See [Troubleshooting Minecraft Java](/docs/troubleshooting/minecraft-java).
+
+<Callout type="info">
+  NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR
+  MICROSOFT.
+</Callout>

@@ -1,0 +1,184 @@
+---
+title: Wakers (wake-on-connect)
+description: Run the per-network-zone waker VMs that answer for hibernated servers with the Static IP add-on and wake them when a player joins.
+icon: AlarmClock
+---
+
+[Wake-on-connect](/docs/hibernation#wake-on-connect) needs one small **waker** VM
+per Hetzner **network zone** that has customers with the
+[Static IP add-on](/docs/static-ip). At launch that is a single EU waker
+(`eu-central`, serving fsn1, nbg1 and hel1). While such a game server is hibernated,
+its Floating IP is routed to the waker of its zone. Servers without the add-on have
+no Floating IP and never use a waker. The waker answers every game
+port as a "sleeping" server and asks the control plane to wake it when a player
+actually tries to join.
+
+```
+hibernate job ── GS_RUNNING=false, GS_WAKER_SERVER_ID=<waker hetzner id>
+   └─ game-server stack: FloatingIpAssignment "IpAssignment" → waker VM
+waker (polls GET /internal/waker/v1/assignments every 15 s)
+   └─ ip addr add <floating ip>/32 dev eth0 label eth0:wk
+player → <floating ip>:25565 ── routed by Hetzner to the waker
+   ├─ status ping → "💤 Sleeping — join to wake"
+   └─ login → "Server is waking up, retry in ~60s"  +  POST /internal/waker/v1/wake
+control plane: hibernated && autoWake && billing ok → wake job
+wake job ── GS_RUNNING=true → the same "IpAssignment" moves to the new VM
+```
+
+## Enabling wakers
+
+Wakers are part of the [Platform stack](/docs/self-hosting/platform-stack). Add
+these to the platform deploy environment and deploy again:
+
+```bash
+export PLATFORM_WAKER_LOCATIONS=nbg1          # one location (or zone name) per network zone
+export WAKER_TOKEN=$(openssl rand -hex 32)      # ≥ 32 characters
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
+```
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PLATFORM_WAKER_LOCATIONS` | none | Comma-separated locations (`fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin`) or network zone names (`eu-central`, `us-east`, `us-west`, `ap-southeast`). At most one per zone; two locations of one zone, or unknown names, fail the deploy |
+| `PLATFORM_WAKER_SERVER_TYPE` | first in-stock candidate (`cx23` in the EU, `cpx12`/`cpx11` elsewhere) | One type for every waker (`cpx22`), or per location (`nbg1=cx23`). An existing waker keeps the type stored in state; a type is never changed under a running waker |
+| `WAKER_TOKEN` | required with wakers | Master secret. Passed through to the API; each waker only receives its derived per-waker token |
+
+For each location the stack creates:
+
+| Resource | Details |
+| --- | --- |
+| `Firewall "WakerFirewall-<loc>"` | Every public game port of the catalog (tcp and udp) from anywhere, ICMP, and 22/tcp from `PLATFORM_SSH_ALLOWED_CIDRS` |
+| `Server "Waker-<loc>"` | `ubuntu-24.04`, labels `alchemy-game-cloud/role=waker` and `alchemy-game-cloud/location=<loc>`; cloud-init installs Bun and sets `net.ipv4.ip_nonlocal_bind=1` |
+| `Waker-<loc>` service | `apps/waker`, bundled with Bun and run as a systemd unit with `WAKER_CONTROL_PLANE_URL=https://api.<domain>`, `WAKER_LOCATION`, `WAKER_TOKEN`, `WAKER_INTERFACE=eth0`, `WAKER_LOG_LEVEL=info` and `WAKER_SERVER_ID` |
+
+The stack outputs `wakers: { <loc>: { serverId, ipv4 } }`.
+
+<Callout type="warn" title="Network zones">
+  Hetzner can only assign a Floating IP to a server in the same network zone as the
+  IP's home location. The provisioner therefore only ever passes the waker of the
+  game server's own zone. Servers in a zone without a waker hibernate with their IP
+  unassigned, and the panel hides the auto-wake switch. Deploy a US or Singapore
+  waker only once that zone has at least one paid static-IP server. Before launch,
+  check by hand that a Floating IP homed in hel1 or fsn1 can be assigned to the
+  nbg1 waker ([runbook stage 2](/docs/self-hosting/launch-runbook#stage-2-one-waker)).
+</Callout>
+
+<Callout type="warn" title="Projects">
+  Hetzner also only assigns a Floating IP to a server in the **same project**. The
+  customer Floating IPs live in the customer project (`PROVISIONER_HCLOUD_TOKEN`),
+  but the Platform stack creates the waker VMs with the platform's `HCLOUD_TOKEN`.
+  With the required [separate customer project](/docs/self-hosting/hetzner-and-alchemy#1-create-two-hetzner-cloud-projects-and-tokens),
+  the hibernate deploy can't route an IP to a waker in the platform project. Until
+  the Platform stack can create wakers in the customer project, leave
+  `PLATFORM_WAKER_LOCATIONS` empty in production; servers still hibernate, and wake
+  from the panel or a schedule.
+</Callout>
+
+## How the provisioner finds a waker
+
+On every **hibernate** job the provisioner resolves `GS_WAKER_SERVER_ID` for the
+server's location, in this order:
+
+1. `WAKER_SERVER_IDS` on the API, a JSON map such as `{"fsn1":"12345678"}`
+   (operator override).
+2. The `WakerNode` record of that location, if the waker called the control plane
+   in the last 5 minutes. Each waker records its location, Hetzner id, version and
+   address on every request.
+3. Otherwise none: the IP stays unassigned while hibernated.
+
+It's only passed when the server has auto-wake on and a Floating IP
+(`GS_STABLE_IP` isn't `false`). After a successful hibernate the server document
+remembers `wakerServerId`.
+
+The catalog's `wakerLocations` (used by the panel to show the auto-wake switch)
+lists the locations with a fresh `WakerNode`.
+
+## Internal API
+
+Each waker authenticates with its own credential,
+`Authorization: Bearer <HMAC-SHA256(WAKER_TOKEN, "waker:v1|<location>|<serverId>")>`
+(base64url, compared in constant time; `wakerNodeToken` in
+`@alchemy/shared/waker-token`), and identifies itself with the headers
+`x-waker-location`, `x-waker-server-id` (a positive Hetzner id) and
+`x-waker-version`. The token is bound to those headers, so a waker cannot claim
+another location or id, and the plain master token is rejected. The Platform
+stack writes only the derived token to each waker VM. Without `WAKER_TOKEN` set on the API,
+both routes answer `503`. Types are in `@alchemy/shared/waker`.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/internal/waker/v1/assignments` | | `{ assignments: WakerAssignment[], pollIntervalSeconds }` |
+| POST | `/internal/waker/v1/wake` | `{ ip, gameId, reason, remote?, username? }` | `{ status, message?, retryAfterSeconds? }` |
+
+```ts
+interface WakerAssignment {
+  ip: string;           // Floating IPv4 routed to this waker
+  serverId: string;
+  gameId: GameId;
+  name: string;
+  maxPlayers: number;
+  ports: { port: number; protocol: "tcp" | "udp" }[];
+  state: "hibernated" | "waking" | "disabled"; // disabled: answer as sleeping, never wake
+}
+```
+
+- `assignments` returns the hibernated, hibernating, waking and suspended servers
+  of the waker's location whose `wakerServerId` is this waker.
+- `wake` answers `queued`, `already_waking` (a wake, deploy or redeploy job is
+  pending), `running` (the assignment is stale), `rejected` (unknown IP, auto-wake
+  off, suspended or billing not in good standing) or `rate_limited` (more than 6
+  requests per minute for one server). A queued wake is logged as
+  `server.autowake`.
+- The waker itself sends at most one wake per IP every 30 seconds, and keeps the
+  last good assignment list when the control plane is unreachable.
+
+## What the waker answers
+
+The waker listens on TCP `0.0.0.0:<port>` and identifies the server by the
+connection's local (destination) address. For UDP it binds one socket per
+Floating IP and port, because Bun can't read a datagram's destination address
+(`ip_nonlocal_bind` lets it bind before the IP is on the interface).
+
+| Protocol | Status replies (never wake) | Wake trigger |
+| --- | --- | --- |
+| Minecraft Java (TCP) | Server List Ping with the sleeping MOTD; legacy `0xFE` ping | Login Start (handshake next state 2 or 3): Disconnect "Server is waking up, retry in ~60s" |
+| Bedrock / RakNet (UDP 19132) | Unconnected Ping → Pong with the sleeping MOTD | Open Connection Request 1 (no reply) |
+| Source TF2 (UDP 27015) | A2S_INFO (`[Sleeping] <name>`), A2S_PLAYER, A2S_RULES, all with challenges | `q` getchallenge: `S2C_CONNREJECT` with the waking message |
+| Source CS2 (UDP 27015) | Same queries | Any non-connectionless datagram of 16+ bytes (Steam Networking Sockets), no reply |
+
+Abuse limits: at most 2 KiB read before deciding, a 5 s TCP idle timeout, 64
+concurrent TCP connections per IP, and a 20 packets/s token bucket per source IP
+on UDP replies. UDP replies are never more than 1.5× the request, so the waker
+can't be used for amplification.
+
+## Costs
+
+One small VM per network zone, e.g. a `cx23` for about €3–4 a month, plus nothing
+per game server: each Floating IP is paid for by its server's Static IP add-on.
+
+## Operating wakers
+
+- Logs: `ssh root@<waker ipv4> journalctl -u <unit> -f`.
+- The waker only touches addresses with the label `eth0:wk` on its interface.
+  `ip -4 addr show dev eth0 label eth0:wk` lists the IPs it currently serves.
+- If a waker VM is **replaced** (new server type, rebuild), Hetzner unassigns its
+  Floating IPs and its id changes. Hibernated servers keep pointing at the old id
+  until they're hibernated again, so run a hibernate (for example toggle auto-wake
+  off and on) for every hibernated server whose `wakerServerId` differs from the
+  new id, or set `WAKER_SERVER_IDS` and redeploy them.
+- Removing a location from `PLATFORM_WAKER_LOCATIONS` deletes its waker. Its
+  servers stay reachable once woken from the panel.
+
+## Local development
+
+`apps/waker/src/dev.ts` runs the waker without a control plane and without touching
+the network interface:
+
+```bash
+cd apps/waker
+WAKER_DEV_ASSIGNMENTS='[{"ip":"127.0.0.2","serverId":"dev","gameId":"minecraft-java","name":"Dev","maxPlayers":20,"state":"hibernated","ports":[{"port":25565,"protocol":"tcp"}]}]' \
+  bun run dev
+```
+
+Then add `127.0.0.2` as a server in Minecraft. Wakes are only logged. Set
+`WAKER_DEV_PORT_OFFSET=10000` when a real game already uses the ports. The `local`
+provisioner driver doesn't use wakers.

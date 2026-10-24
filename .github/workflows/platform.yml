@@ -1,0 +1,260 @@
+name: Platform
+
+# Checks the infra package on every change and deploys the "Platform"
+# control-plane stack (root alchemy.run.ts) on demand, then the
+# "CustomerBase" stack (v5 B4: one shared Firewall per game in the customer
+# project, plus the wake-on-connect wakers: a Floating IP can only be
+# assigned to a server of its own project, so the wakers live next to the
+# customer VMs). A destroy only destroys Platform: CustomerBase's Firewalls
+# are applied to every customer server and are never deleted by this
+# workflow. After CustomerBase, scripts/heal-game-firewalls.ts re-applies a
+# shared Firewall to any game server a concurrent deploy left without it.
+#
+# Before a deploy (skip with the skip_checks input) the job runs the v5 launch
+# gates with HCLOUD_TOKEN: the unit-economics check (every sellable price keeps
+# >= 10% gross margin against Hetzner's live GET /v1/pricing) and the
+# availability preflight (every sellable plan in stock somewhere in the EU).
+#
+# Deploy requires these repository secrets:
+#   HCLOUD_TOKEN, ALCHEMY_STATE_URL (Postgres URL for Alchemy state; CI is
+#   stateless), DATABASE_URL, BETTER_AUTH_SECRET, POLAR_ACCESS_TOKEN,
+#   POLAR_WEBHOOK_SECRET, POLAR_PRODUCTS, GOOGLE_GENERATIVE_AI_API_KEY,
+#   PROVISIONER_HCLOUD_TOKEN (the separate customer Hetzner project; v3 H4),
+#   PLATFORM_GIT_TOKEN (only for private repositories),
+#   WAKER_TOKEN (only with PLATFORM_WAKER_LOCATIONS),
+#   PLATFORM_BACKUP_S3_ACCESS_KEY_ID, PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY,
+#   PLATFORM_BACKUP_PASSWORD (optional: control-plane backups, v3 H13)
+# and repository variables:
+#   PLATFORM_DOMAIN, PLATFORM_DNS_ZONE (optional), PLATFORM_LOCATION (optional),
+#   PLATFORM_SSH_KEYS (optional), PLATFORM_ACME_EMAIL (optional),
+#   PLATFORM_WAKER_LOCATIONS (optional), PROVISIONER_DRAIN_MS (optional),
+#   PLATFORM_BACKUP_S3_ENDPOINT, PLATFORM_BACKUP_S3_BUCKET,
+#   PLATFORM_BACKUP_S3_REGION (optional, with backups), MONGO_HAS_PITR (optional)
+# v4, all optional (each feature is hidden while its variables are unset):
+#   secrets BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY (offsite game
+#   backups; the operator creates the bucket), CF_API_KEY (CurseForge search),
+#   TURNSTILE_SECRET_KEY, ADMIN_TOKEN;
+#   variables BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET, BACKUP_S3_REGION,
+#   BACKUP_S3_PREFIX, BACKUP_S3_FORCE_PATH_STYLE, NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+#   ADMIN_EMAILS, TRIAL_ENABLED, PROVISIONER_GLOBAL_CONCURRENCY, GS_DNS_ZONE
+#   (vanity subdomains + SRV records for game servers)
+# v5 (B8 production wiring; the plan warns while email or docs are missing):
+#   secrets RESEND_API_KEY (sign-up verification email; required to launch);
+#   variables EMAIL_FROM, PLATFORM_DOCS_HOST (docs.<domain>: deploys apps/fumadocs
+#   and points the web's NEXT_PUBLIC_DOCS_URL at it), NEXT_PUBLIC_DOCS_URL
+#   (external docs instead), NEXT_PUBLIC_SITE_URL, SUPPORT_EMAIL,
+#   SUPPORT_DISCORD_URL, STATUS_PAGE_URL, LEGAL_COMPANY_NAME, LEGAL_JURISDICTION,
+#   LEGAL_CONTACT_EMAIL, LEGAL_EFFECTIVE_DATE (legal template placeholders),
+#   HETZNER_LIMIT_SERVERS, HETZNER_LIMIT_PRIMARY_IPS, HETZNER_LIMIT_FLOATING_IPS,
+#   HETZNER_LIMIT_VOLUMES, HETZNER_LIMIT_VOLUME_GB, HETZNER_LIMIT_FIREWALLS
+#   (capacity gauge), PLATFORM_WAKER_SERVER_TYPE (optional), GS_SSH_ALLOWED_CIDRS
+#   (optional; default: only the control plane may SSH to game VMs),
+#   PLATFORM_SSH_ALLOWED_CIDRS (optional; tcp/22 of the waker Firewalls, must
+#   admit the GitHub runners; default anywhere), PLATFORM_API_HOST (optional;
+#   default api.<PLATFORM_DOMAIN>).
+#   Launch with PLATFORM_WAKER_LOCATIONS=eu-central (one EU waker); every
+#   waker holds at most ~18 Floating IPs (Hetzner: 20 per server), so add
+#   shards with eu-central:2 (nbg1 + fsn1) or eu-central:3 as IPs grow.
+
+on:
+  pull_request:
+    paths:
+      - "packages/infra/**"
+      - "packages/shared/**"
+      - "apps/agent/src/service.ts"
+      - "apps/waker/**"
+      - "scripts/**"
+      - "alchemy.run.ts"
+      - ".github/workflows/platform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/infra/**"
+      - "packages/shared/**"
+      - "apps/agent/src/service.ts"
+      - "apps/waker/**"
+      - "scripts/**"
+      - "alchemy.run.ts"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy or destroy the Platform stack"
+        required: true
+        default: deploy
+        type: choice
+        options: [deploy, destroy]
+      stage:
+        description: "Alchemy stage"
+        required: true
+        default: prod
+      skip_checks:
+        description: "deploy without the unit-economics and availability gates"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-${{ github.event.inputs.stage || 'check' }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Typecheck infra (and scripts/)
+        working-directory: packages/infra
+        run: bunx tsc --noEmit
+      - name: Test infra
+        working-directory: packages/infra
+        run: bun test
+      - name: Typecheck waker
+        working-directory: apps/waker
+        run: bunx tsc --noEmit
+      - name: Test waker
+        working-directory: apps/waker
+        run: bun test --timeout 30000
+      - name: Test scripts
+        run: bun test scripts
+      - name: Unit economics (committed snapshot)
+        run: bun scripts/check-unit-economics.ts --snapshot
+      - name: Lint infra, waker and scripts
+        run: bunx biome check packages/infra apps/waker apps/agent/src/service.ts scripts alchemy.run.ts
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.stage }}
+    env:
+      CI: "true"
+      ALCHEMY_STATE: postgres
+      ALCHEMY_STATE_URL: ${{ secrets.ALCHEMY_STATE_URL }}
+      HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+      # Forwarded to the API for the capacity gauge (platform-project usage).
+      PLATFORM_HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+      POLAR_ACCESS_TOKEN: ${{ secrets.POLAR_ACCESS_TOKEN }}
+      POLAR_WEBHOOK_SECRET: ${{ secrets.POLAR_WEBHOOK_SECRET }}
+      POLAR_PRODUCTS: ${{ secrets.POLAR_PRODUCTS }}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+      PLATFORM_GIT_TOKEN: ${{ secrets.PLATFORM_GIT_TOKEN }}
+      PROVISIONER_HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN }}
+      PROVISIONER_DRAIN_MS: ${{ vars.PROVISIONER_DRAIN_MS }}
+      WAKER_TOKEN: ${{ secrets.WAKER_TOKEN }}
+      PLATFORM_WAKER_LOCATIONS: ${{ vars.PLATFORM_WAKER_LOCATIONS }}
+      PLATFORM_BACKUP_S3_ENDPOINT: ${{ vars.PLATFORM_BACKUP_S3_ENDPOINT }}
+      PLATFORM_BACKUP_S3_BUCKET: ${{ vars.PLATFORM_BACKUP_S3_BUCKET }}
+      PLATFORM_BACKUP_S3_REGION: ${{ vars.PLATFORM_BACKUP_S3_REGION }}
+      PLATFORM_BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.PLATFORM_BACKUP_S3_ACCESS_KEY_ID }}
+      PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.PLATFORM_BACKUP_S3_SECRET_ACCESS_KEY }}
+      PLATFORM_BACKUP_PASSWORD: ${{ secrets.PLATFORM_BACKUP_PASSWORD }}
+      MONGO_HAS_PITR: ${{ vars.MONGO_HAS_PITR }}
+      BACKUP_S3_ENDPOINT: ${{ vars.BACKUP_S3_ENDPOINT }}
+      BACKUP_S3_BUCKET: ${{ vars.BACKUP_S3_BUCKET }}
+      BACKUP_S3_REGION: ${{ vars.BACKUP_S3_REGION }}
+      BACKUP_S3_PREFIX: ${{ vars.BACKUP_S3_PREFIX }}
+      BACKUP_S3_FORCE_PATH_STYLE: ${{ vars.BACKUP_S3_FORCE_PATH_STYLE }}
+      BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+      ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
+      ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+      TRIAL_ENABLED: ${{ vars.TRIAL_ENABLED }}
+      PROVISIONER_GLOBAL_CONCURRENCY: ${{ vars.PROVISIONER_GLOBAL_CONCURRENCY }}
+      GS_DNS_ZONE: ${{ vars.GS_DNS_ZONE }}
+      GS_SSH_ALLOWED_CIDRS: ${{ vars.GS_SSH_ALLOWED_CIDRS }}
+      PLATFORM_WAKER_SERVER_TYPE: ${{ vars.PLATFORM_WAKER_SERVER_TYPE }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+      PLATFORM_DOCS_HOST: ${{ vars.PLATFORM_DOCS_HOST }}
+      NEXT_PUBLIC_DOCS_URL: ${{ vars.NEXT_PUBLIC_DOCS_URL }}
+      NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+      SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+      SUPPORT_DISCORD_URL: ${{ vars.SUPPORT_DISCORD_URL }}
+      STATUS_PAGE_URL: ${{ vars.STATUS_PAGE_URL }}
+      LEGAL_COMPANY_NAME: ${{ vars.LEGAL_COMPANY_NAME }}
+      LEGAL_JURISDICTION: ${{ vars.LEGAL_JURISDICTION }}
+      LEGAL_CONTACT_EMAIL: ${{ vars.LEGAL_CONTACT_EMAIL }}
+      LEGAL_EFFECTIVE_DATE: ${{ vars.LEGAL_EFFECTIVE_DATE }}
+      HETZNER_LIMIT_SERVERS: ${{ vars.HETZNER_LIMIT_SERVERS }}
+      HETZNER_LIMIT_PRIMARY_IPS: ${{ vars.HETZNER_LIMIT_PRIMARY_IPS }}
+      HETZNER_LIMIT_FLOATING_IPS: ${{ vars.HETZNER_LIMIT_FLOATING_IPS }}
+      HETZNER_LIMIT_VOLUMES: ${{ vars.HETZNER_LIMIT_VOLUMES }}
+      HETZNER_LIMIT_VOLUME_GB: ${{ vars.HETZNER_LIMIT_VOLUME_GB }}
+      HETZNER_LIMIT_FIREWALLS: ${{ vars.HETZNER_LIMIT_FIREWALLS }}
+      PLATFORM_DOMAIN: ${{ vars.PLATFORM_DOMAIN }}
+      PLATFORM_DNS_ZONE: ${{ vars.PLATFORM_DNS_ZONE }}
+      PLATFORM_LOCATION: ${{ vars.PLATFORM_LOCATION }}
+      PLATFORM_SSH_KEYS: ${{ vars.PLATFORM_SSH_KEYS }}
+      PLATFORM_ACME_EMAIL: ${{ vars.PLATFORM_ACME_EMAIL }}
+      PLATFORM_REPO_URL: https://github.com/${{ github.repository }}.git
+      # Pin the control plane to the exact commit being deployed.
+      PLATFORM_REPO_REF: ${{ github.sha }}
+      PLATFORM_RELEASE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Unit economics (live Hetzner prices, >= 10% margin)
+        if: github.event.inputs.action == 'deploy' && github.event.inputs.skip_checks != 'true'
+        run: bun scripts/check-unit-economics.ts
+      - name: Availability preflight (EU stock)
+        if: github.event.inputs.action == 'deploy' && github.event.inputs.skip_checks != 'true'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN || secrets.HCLOUD_TOKEN }}
+        run: bun scripts/hetzner-preflight.ts
+      - name: alchemy ${{ github.event.inputs.action }}
+        run: >-
+          bun packages/infra/node_modules/alchemy/bin/cli.js
+          ${{ github.event.inputs.action }}
+          --config alchemy.run.ts
+          --stage ${{ github.event.inputs.stage }}
+          --yes --no-input
+      # v5 B4: the shared per-game Firewalls live in the customer project.
+      # PLATFORM_HCLOUD_TOKEN lets the stack find the control plane's IPv4
+      # (the only SSH source of game VMs unless GS_SSH_ALLOWED_CIDRS is set)
+      # and tells it whether the projects are separate: then it also declares
+      # the wakers (WAKER_TOKEN, PLATFORM_WAKER_LOCATIONS,
+      # PLATFORM_WAKER_SERVER_TYPE, PLATFORM_DOMAIN and PLATFORM_SSH_KEYS come
+      # from the job env). Retried once: a game server deleted between the
+      # plan and the reconcile fails the Firewall update, and a re-plan reads
+      # the attachments again.
+      - name: alchemy deploy CustomerBase
+        if: github.event.inputs.action == 'deploy'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN || secrets.HCLOUD_TOKEN }}
+          PLATFORM_HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          PLATFORM_API_HOST: ${{ vars.PLATFORM_API_HOST }}
+          PLATFORM_SSH_ALLOWED_CIDRS: ${{ vars.PLATFORM_SSH_ALLOWED_CIDRS }}
+          STAGE: ${{ github.event.inputs.stage }}
+        run: |
+          for attempt in 1 2; do
+            if bun packages/infra/node_modules/alchemy/bin/cli.js deploy \
+              --config packages/infra/src/customer-base.ts \
+              --stage "$STAGE" --yes --no-input; then
+              exit 0
+            fi
+            echo "::warning::CustomerBase deploy attempt $attempt failed"
+          done
+          echo "::error::CustomerBase deploy failed twice: the shared game Firewalls (SSH source of every game VM) may be out of date"
+          exit 1
+      # Re-apply a shared game Firewall to any game server that a concurrent
+      # create or wake lost during the CustomerBase reconcile.
+      - name: Heal shared game Firewalls
+        if: github.event.inputs.action == 'deploy'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN || secrets.HCLOUD_TOKEN }}
+        run: bun scripts/heal-game-firewalls.ts

@@ -1,0 +1,147 @@
+---
+title: Game server stack
+description: The per-customer Alchemy stack (gs-<slug>) covering its inputs, Hetzner resources, hibernation semantics and the agent unit.
+icon: Boxes
+---
+
+`packages/infra/src/game-server.ts` defines one Alchemy stack. Each customer server is
+a **stage** of it, named `gs-<slug>`. The API server's provisioner runs it like this:
+
+```bash
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy \
+  --config packages/infra/src/game-server.ts --stage gs-<slug> --yes --no-input
+```
+
+`destroy` takes the same arguments. Both must receive the same `GS_*` environment.
+
+## Inputs
+
+Validated with `GameServerStackEnvSchema` from `@alchemy/shared/api`:
+
+| Variable | Description |
+| --- | --- |
+| `GS_SERVER_ID` | Control-plane server id |
+| `GS_SLUG` | `^[a-z0-9-]{3,40}$`, also used as the DNS label |
+| `GS_GAME_ID` | `minecraft-java`, `minecraft-bedrock`, `tf2`, `cs2` |
+| `GS_PLAN_ID` | `spark`, `ember`, `blaze`, `colossus`, `inferno`, `titan`, mapped to the Hetzner server type and Volume size |
+| `GS_LOCATION` | `fsn1`, `nbg1`, `hel1`, `ash`, `hil`, `sin` |
+| `GS_AGENT_TOKEN` | Plain agent token (32+ chars); the control plane keeps only its SHA-256 |
+| `GS_CONTROL_PLANE_URL` | Base URL the agent dials (`wss://…/agent/v1/connect` is derived from it) |
+| `GS_RUNNING` | `"true"` keeps the VM running, `"false"` hibernates it |
+| `GS_DNS_ZONE` | Optional. Creates `A <slug>.<zone>`; may be a subdomain of an existing Hetzner zone |
+| `GS_SSH_KEYS` | Optional. Comma-separated operator public keys for break-glass access |
+| `GS_WAKER_SERVER_ID` | Optional, hibernate only. Hetzner id of the [waker](/docs/self-hosting/wakers) VM of **this server's network zone**. The Floating IP is routed to it while `GS_RUNNING=false`. Ignored while running and with `GS_STABLE_IP=false` |
+| `GS_STABLE_IP` | v5, per server: `"true"` with the [Static IP add-on](/docs/static-ip), `"false"` without it (and always for trials). Wins over the platform-wide value below |
+| `GS_FIREWALL_ID` | v5, optional. Numeric id of the game's [shared Firewall](/docs/self-hosting/shared-firewalls) from the CustomerBase stack. Unset: the stack declares its own per-server Firewall (pre-v5 behaviour) |
+| `GS_SERVER_TYPE` | v5, optional. Overrides the plan's Hetzner server type for a capacity-fallback wake (a CPX type with at least the plan's memory, same location). Never set for new servers |
+| `GS_IMAGE` | v5, optional. Hetzner image name or snapshot id for the VM, e.g. the golden snapshot. Default `ubuntu-24.04` |
+
+Optional platform-wide settings, forwarded from the API server's environment:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GS_SSH_ALLOWED_CIDRS` | `0.0.0.0/0,::/0` | Allowed sources for SSH (tcp/22). The Platform stack sets this to the control VM's `/32` |
+| `GS_STABLE_IP` | `true` | Platform-wide fallback for stages without a per-server value. `false` skips the Floating IP; the IPv4 then changes on wake (pair with DNS) |
+| `GS_VOLUME_GB` | – | Volume size floor |
+| `GS_RETAIN_VOLUME` | `false` | `true` makes `destroy` keep the Volume (Alchemy forgets it) |
+| `GS_DNS_ZONE_ID` | – | Pin the zone id instead of looking it up |
+| `GS_ALLOW_SMTP` | `0` | `1` allows outbound SMTP from the game container (see [egress rules](/docs/security#outbound-traffic)) |
+| `GS_USERNS_REMAP` | `0` | `1` writes `userns-remap` into Docker's `daemon.json`. Reserved for a later agent release; leave it off |
+
+## Resources
+
+**Always present (they survive hibernation):**
+
+- **Firewall.** With `GS_FIREWALL_ID`, the VM uses the game's shared Firewall
+  (inbound game ports, ICMP, SSH from the control plane), and the stack declares a
+  small per-server `Hetzner.Firewall` only for [extra ports](/docs/panel/extra-ports)
+  or SFTP. Without it, the stack declares one `Hetzner.Firewall` with everything.
+  The first deploy after switching deletes the old per-server Firewall once the VM
+  uses the shared one.
+- Operator keys from `GS_SSH_KEYS` are written to root's `authorized_keys` by
+  cloud-init (not as Hetzner SSH keys, which are unique per project).
+- `Hetzner.Volume "Data"`: ext4, `max(plan.volumeGb, GS_VOLUME_GB, 10)` GB. Mounted
+  at `/mnt/gamevol`, with game data in `/data` and backups in `/backups`.
+- `Hetzner.FloatingIp "Ip"`: the stable IPv4 address. Only with
+  `GS_STABLE_IP` not `false` (the Static IP add-on). Without it there is no Floating
+  IP and no assignment, the DNS record points at the VM's own IPv4, and
+  `GS_WAKER_SERVER_ID` is ignored.
+- `Hetzner.FloatingIpAssignment "IpAssignment"`: routes the Floating IP to the VM
+  while running, or to the waker (a plain `{ serverId: GS_WAKER_SERVER_ID }`
+  reference) while hibernated with a waker. It's absent (IP unassigned) while
+  hibernated without one. Keeping one logical id in both modes makes wake and
+  hibernate an in-place update rather than a delete and create.
+- `Hetzner.RecordSet "Dns"`: `A <slug>.<zone>` pointing at the Floating IP (or the
+  VM's IPv4 without one), TTL 60 (only with `GS_DNS_ZONE`).
+
+**Only when `GS_RUNNING=true`:**
+
+- `Hetzner.Server "Vm"`: the plan's server type (or `GS_SERVER_TYPE`), `GS_IMAGE`
+  (default `ubuntu-24.04`), the Firewalls and Volume, labels `alchemy-game-cloud/{server-id,game,plan,slug}`, and cloud-init
+  that hardens sshd, installs Docker from its apt repository (pinned signing key;
+  log rotation, `live-restore`, `no-new-privileges`, `icc: false`) and Bun from a
+  checksummed release archive, tunes UDP buffers, configures the Floating IP,
+  installs the `alchemy-egress` container egress rules and pre-pulls the game image
+  by digest.
+- The **agent** `Hetzner.Service` (`apps/agent/src/service.ts`): a systemd unit with
+  `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
+  `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
+  `AGENT_RUNTIME=docker`, `AGENT_STATE_DIR=/var/lib/alchemy-agent` and
+  `AGENT_LOG_LEVEL=info`.
+
+## Outputs
+
+`address`, `hostname`, `ipv4`, `ipv6`, `serverId`, `volumeId`, `volumeGb`,
+`firewallId`, `floatingIpId`, `unitName`, `running` and `wakerServerId` (the waker
+the Floating IP points at while hibernated, otherwise `null`). The provisioner copies them into the
+`GameServer` document; that is where `connectAddress` comes from.
+
+## Hibernation semantics
+
+- **`GS_RUNNING=false`:** Alchemy removes the agent unit over SSH (the agent gets
+  SIGTERM), unassigns the Floating IP and deletes the VM. The Volume is detached.
+  Everything else stays. The provisioner asks the agent to stop the game gracefully
+  **before** it deploys.
+- **`GS_RUNNING=true`:** a new VM is created with the Volume attached, cloud-init
+  runs, and the agent unit is installed and mounts the Volume. The data is exactly as
+  it was.
+- **Redeploying** a running server does nothing unless something changed. The agent
+  unit only restarts when its environment or code hash changes.
+- **Volumes only grow.** Shrinking would replace the Volume with an empty one. If a
+  server moves to a plan with a smaller `volumeGb`, pass `GS_VOLUME_GB=<current>`.
+- **Plan changes** are never applied to a running stack, because the VM would be
+  replaced create-first while the Volume is still attached to the old one. The
+  control plane hibernates with the new `GS_PLAN_ID` (the Volume is grown while
+  detached), then wakes on the new server type; the agent grows the ext4
+  filesystem with `resize2fs` on boot.
+- **Wake-on-connect:** a hibernate deploy with `GS_WAKER_SERVER_ID` moves the IP to
+  the waker. Re-applying a hibernated stack with or without it is cheap and moves
+  the IP to or from the waker, which is what toggling auto-wake does.
+- **`destroy` deletes the Volume and its data**, unless `GS_RETAIN_VOLUME=true`.
+
+## The agent unit
+
+`Hetzner.Service` units run under Node, but the agent uses Bun APIs. So at plan
+time, `packages/infra/src/agent-bundle.ts` bundles the agent into a single file with
+`Bun.build`, and `service.ts` acts as a launcher that runs `bun agent/agent.js`. It
+forwards signals and exits with the agent's exit code, so systemd restarts it after
+5 seconds.
+
+```bash
+ssh root@<vm-ip> journalctl -u <unitName> -f
+```
+
+## Running it by hand
+
+```bash
+export CI=true HCLOUD_TOKEN=… \
+  GS_SERVER_ID=manual-1 GS_SLUG=test-mc GS_GAME_ID=minecraft-java GS_PLAN_ID=spark \
+  GS_LOCATION=fsn1 GS_AGENT_TOKEN=$(openssl rand -hex 32) \
+  GS_CONTROL_PLANE_URL=https://api.example.com GS_RUNNING=true
+
+bun packages/infra/node_modules/alchemy/bin/cli.js plan   --config packages/infra/src/game-server.ts --stage gs-test-mc
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config packages/infra/src/game-server.ts --stage gs-test-mc --yes
+```
+
+An agent deployed by hand can't authenticate unless the control plane knows its
+token. Use this to debug infrastructure, not to onboard customers.

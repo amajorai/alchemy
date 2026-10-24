@@ -1,0 +1,59 @@
+---
+title: Minecraft version
+description: Switch the Minecraft Java version and server software (Vanilla, Paper, Purpur, Fabric, Quilt, Forge, NeoForge) safely.
+icon: GitBranch
+---
+
+**Settings → Minecraft version** changes which Minecraft release and which server
+software a Java server runs. You need the **Settings** and **Power** permissions,
+because the server restarts to apply the change.
+
+## Picking a version
+
+1. Choose the **Software**: Vanilla, Paper, Purpur, Fabric, Quilt, Forge or
+   NeoForge.
+2. Choose the **Minecraft version**. The list comes from each project's own
+   version API (Mojang, PaperMC Fill, Purpur, Fabric and Quilt meta, Forge
+   promotions, NeoForge Maven), cached by the platform for an hour. **Latest
+   release** follows new releases automatically.
+3. Turn **Show snapshots** on to include pre-releases and snapshots.
+
+Minecraft moved to year-based version numbers in 2026 (`26.1`, `26.2`, `26.3`).
+The panel compares versions by number, so `26.3` is newer than `1.21.11`.
+
+Versions older than **1.18** are listed but can't be selected: the server image
+ships a Java runtime that can't start them.
+
+## What happens when you apply
+
+1. An automatic backup named `Before version change <from> -> <to>` is taken
+   (on by default).
+2. The `TYPE` and `VERSION` startup variables are set, and loader pins
+   (`FABRIC_LOADER_VERSION`, `FORGE_VERSION`, `NEOFORGE_VERSION`, …) are cleared
+   so the image picks a loader that matches the new version.
+3. The server restarts and downloads the new software. The first start takes a
+   little longer.
+
+## Downgrades
+
+<Callout type="warn" title="This is a downgrade">
+  Minecraft can't safely load a world saved by a newer version. Chunks may be
+  reset and items lost. The panel compares the target with the version the server
+  last ran (from the console's "Starting minecraft server version …" line) and asks
+  you to confirm a downgrade with a checkbox. Keep the automatic backup on.
+</Callout>
+
+## Mods and plugins
+
+Changing the version doesn't remove installed mods or plugins. The panel checks
+the ones installed from Modrinth against the target version and lists those
+without a matching release under **Some mods may not work**. It's a warning, not a
+block: update or remove them on the [Mods](/docs/panel/mods) tab afterwards.
+
+Switching between plugin software (Paper, Purpur) and mod loaders (Fabric, Forge,
+NeoForge) changes which folder the server loads (`plugins/` or `mods/`). Your world
+stays.
+
+The switcher doesn't apply to servers running a [modpack](/docs/panel/mods#modpacks);
+the pack decides the version. See the
+[Versions API reference](/docs/api/reference/versions).

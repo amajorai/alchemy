@@ -1,0 +1,26 @@
+{
+  "title": "Alchemy Game Cloud",
+  "pages": [
+    "---Get started---",
+    "index",
+    "quickstart",
+    "---Guides---",
+    "games",
+    "panel",
+    "hibernation",
+    "static-ip",
+    "billing",
+    "regions",
+    "free-trial",
+    "account",
+    "security",
+    "---Help---",
+    "troubleshooting",
+    "support",
+    "legal",
+    "---Reference---",
+    "api",
+    "---Operators---",
+    "self-hosting"
+  ]
+}

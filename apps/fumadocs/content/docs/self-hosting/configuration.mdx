@@ -1,0 +1,234 @@
+---
+title: Configuration reference
+description: Every environment variable for the API server, web app, mobile app, extension and agent.
+icon: Settings
+---
+
+Environment variables are declared with [varlock](https://varlock.dev) in each app's
+`.env.schema`. Typed `src/env.ts` files are generated on install
+(`bun run env:generate`).
+
+## API server (`apps/server`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP port |
+| `BETTER_AUTH_SECRET` | required | 32 or more random characters |
+| `BETTER_AUTH_URL` | required | Public base URL of the API |
+| `CORS_ORIGIN` | required | Web app origin |
+| `CORS_EXTRA_ORIGINS` | – | Comma-separated extra origins, e.g. `chrome-extension://<id>` |
+| `DATABASE_URL` | required | MongoDB connection string |
+| `PUBLIC_API_URL` | `$BETTER_AUTH_URL` | URL agents dial; must be reachable from Hetzner |
+| `PROVISIONER_DRIVER` | `local` | `local` (child processes) or `alchemy` (Hetzner) |
+| `PROVISIONER_DRAIN_MS` | `1200000` (20 min) | On SIGTERM, how long running provision jobs may finish before they are aborted and requeued. See [graceful drain](/docs/self-hosting/operations#releases-and-graceful-drain) |
+| `AGENT_IP_BINDING` | `false` | `true` binds each agent token to its VM: tunnels must come from the server's recorded IPv4, IPv6 /64 or Floating IP. A freshly provisioned VM is always accepted, and a healthy tunnel is never replaced from another address |
+| `MAX_SERVERS_PER_USER` | `5` | |
+| `REPO_ROOT` | `../..` of `apps/server` | Monorepo root (cwd for the Alchemy CLI and local agents) |
+| `HCLOUD_TOKEN` | – | Required with `PROVISIONER_DRIVER=alchemy`. On the Platform stack it is set to `PROVISIONER_HCLOUD_TOKEN` (the customer project) |
+| `PROVISIONER_HCLOUD_TOKEN` | – | Sensitive. Platform deploy input: token of the **customer** Hetzner project, passed to the API as its `HCLOUD_TOKEN`. Must differ from the platform token |
+| `PLATFORM_HCLOUD_TOKEN` | – | Sensitive. Token of the **platform** project, used by the CustomerBase stack to find the control VM's address for the shared Firewalls' SSH rule |
+| `GS_DNS_ZONE` | – | Hetzner DNS zone for `<slug>.<zone>` game addresses. Also enables [vanity subdomains, SRV records and custom domains](/docs/panel/domains) and public status pages |
+| `GS_ALLOW_SMTP` | `0` | `1` lets game containers open outbound SMTP (tcp/25, 465, 587). Off by default so a compromised server can't send spam |
+| `GS_USERNS_REMAP` | `0` | `1` turns on Docker user-namespace remapping on new VMs. Not supported by the agent yet; leave it off |
+| `GS_SSH_KEYS` | – | Operator public keys for break-glass SSH |
+| `GS_SSH_ALLOWED_CIDRS`, `GS_STABLE_IP`, `GS_RETAIN_VOLUME`, … | | Forwarded to the game-server stack (see [Game server stack](/docs/self-hosting/game-server-stack)). Since v5 the provisioner sets `GS_STABLE_IP` per server from the Static IP add-on (always `false` for trials), which wins over a platform-wide value |
+| `GS_GAME_FIREWALL_IDS` | label lookup | Optional pin of the [shared game Firewalls](/docs/self-hosting/shared-firewalls), e.g. `minecraft-java=123,cs2=456`. Unset: found by label with the customer token |
+| `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | Alchemy state store; use `postgres` in production. Reported by `/health/ready` |
+| `NATIVE_APP_ORIGINS` | `alchemy://` | Comma-separated app schemes Better Auth trusts. The Expo dev origins (`exp://`, `http://localhost:8081`) are trusted only outside production |
+| `AUTH_COOKIE_SAME_SITE` | `lax` | `SameSite` of the session cookies. Keep `lax` while the web app and API share a site (`app.<d>`, `api.<d>`); `none` only for a web app on another site |
+| `BILLING_MODE` | `disabled` | `subscription`, `usage` or `disabled` |
+| `POLAR_ACCESS_TOKEN` | – | |
+| `POLAR_SERVER` | `sandbox` | `sandbox` or `production` |
+| `POLAR_PRODUCTS` | `{}` | JSON plan slug → product id |
+| `POLAR_WEBHOOK_SECRET` | – | Enables `/api/auth/polar/webhooks` |
+| `POLAR_SUCCESS_URL` | required | Post-checkout redirect (`?serverId=` is appended) |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | – | Enables the AI assistant |
+| `AI_MODEL` | `gemini-2.5-flash` | |
+| `PUBLIC_WEB_URL` | `$CORS_ORIGIN` | Web app base URL used in invite links (`<url>/invite/<token>`) |
+| `RESEND_API_KEY` | – | Sensitive. Sends verification, invitation and [notification](/docs/panel/notifications) emails through [Resend](https://resend.com). **Required in production**, where email addresses must be verified. Elsewhere, without it the owner copies invite links and email channels only log |
+| `EMAIL_FROM` | – | Sender address, e.g. `Alchemy Game Cloud <noreply@example.com>`. Needed together with `RESEND_API_KEY` |
+| `WAKER_TOKEN` | – | Sensitive, 32+ characters. Shared secret of the [waker](/docs/self-hosting/wakers) VMs; without it the `/internal/waker/v1/*` routes answer `503` |
+| `WAKER_SERVER_IDS` | – | Optional JSON override of the waker's Hetzner server id per location, e.g. `{"fsn1":"12345678"}`. Normally the wakers register themselves |
+
+### v4 features
+
+Every v4 service is optional. While its variables are unset, the feature is hidden
+in every client (`GET /api/catalog` → `features`) and its routes answer `409` (or
+`404` for public status pages).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BACKUP_S3_ENDPOINT` | – | S3-compatible endpoint for [offsite game backups](/docs/self-hosting/offsite-backups), e.g. `https://fsn1.your-objectstorage.com` |
+| `BACKUP_S3_BUCKET` | – | Bucket name (created by you) |
+| `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` | – | Sensitive. Bucket credentials; never sent to game VMs |
+| `BACKUP_S3_REGION` | `auto` | SigV4 region: `fsn1`/`nbg1`/`hel1` (Hetzner), `auto` (R2), `us-east-1` (MinIO, AWS) |
+| `BACKUP_S3_PREFIX` | `game-backups/` | Object key prefix |
+| `BACKUP_S3_FORCE_PATH_STYLE` | `0` | `1` for path-style URLs (MinIO) |
+| `CF_API_KEY` | – | Sensitive. [CurseForge](https://console.curseforge.com) API key for the modpack search. Used only by the API, never put into game containers |
+| `TURNSTILE_SECRET_KEY` | – | Sensitive. Cloudflare Turnstile secret; when set, free-trial sign-ups and public "Wake now" need a valid token |
+| `TURNSTILE_SITE_KEY` | – | Turnstile site key, served to clients as `features.turnstileSiteKey` |
+| `TRIAL_ENABLED` | `1` | `0` turns [free trials](/docs/free-trial) off |
+| `ADMIN_EMAILS` | – | Comma-separated **verified** emails of operators who can open [`/admin`](/docs/self-hosting/operations#fleet-and-agent-rollouts). Unset: no operators, every admin route answers `404` |
+| `ADMIN_TOKEN` | – | Sensitive, 32+ characters. Bearer token for the scriptable `/internal/admin/v1/fleet/*` routes; unset: not mounted |
+| `AGENT_BUILD_ID` | computed | Build id of the current agent bundle. By default the API computes it from the agent sources at boot, like the infra package does; agents reporting another id count as outdated |
+| `PROVISIONER_GLOBAL_CONCURRENCY` | `4` | Provision jobs running at once across all API instances (1–64) |
+
+### v5 features
+
+All optional. Unset values hide the matching UI or disable the check.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HETZNER_LIMIT_SERVERS` | – | Customer project's server limit for the [capacity gauge](/docs/self-hosting/hetzner-limits#the-capacity-gauge) |
+| `HETZNER_LIMIT_PRIMARY_IPS` | – | Primary IP limit |
+| `HETZNER_LIMIT_FLOATING_IPS` | – | Floating IP limit |
+| `HETZNER_LIMIT_VOLUMES` | – | Volume count limit |
+| `HETZNER_LIMIT_VOLUME_GB` | – | Volume storage limit in GB |
+| `HETZNER_LIMIT_FIREWALLS` | – | Firewall limit. Creates are refused at 90% of any limit, operators alerted at 80%; an unset limit never refuses |
+| `SUPPORT_EMAIL` | – | Support address shown on `/support` and in the clients (`features.supportEmail`) |
+| `SUPPORT_DISCORD_URL` | – | Community Discord invite URL (`features.supportDiscordUrl`) |
+| `STATUS_PAGE_URL` | – | Public platform status page, e.g. `https://status.example.com` (`features.statusPageUrl`) |
+| `LEGAL_COMPANY_NAME` | – | Fills `{{COMPANY_NAME}}` in the [legal templates](/docs/legal#for-operators) |
+| `LEGAL_JURISDICTION` | – | Fills `{{JURISDICTION}}` |
+| `LEGAL_CONTACT_EMAIL` | – | Fills `{{CONTACT_EMAIL}}` |
+| `LEGAL_EFFECTIVE_DATE` | – | Fills `{{EFFECTIVE_DATE}}`. While any `LEGAL_*` is unset, production pages keep the "template" banner |
+| `E2E_MAIL_SINK_URL` | – | Test only, refused in production: emails are POSTed as JSON to this URL |
+| `NOTIFY_ALLOW_PRIVATE_HOSTS` | – | Test only: `1` lets notification webhooks target private hosts |
+| `E2E_TEST_ROUTES` | – | Test only: `1` mounts `/api/_test/*` |
+
+Static prices, the trial, locations and the legal version are code, not
+configuration: see `packages/shared/src/plans.ts` and `legal.ts`, and
+[Unit economics](/docs/self-hosting/unit-economics) before changing a price.
+
+On the [Platform stack](/docs/self-hosting/platform-stack#how-the-api-environment-is-built),
+`PROVISIONER_*` and `GS_*` variables are passed to the API automatically. Set the
+others with `PLATFORM_API_ENV_<NAME>`, e.g. `PLATFORM_API_ENV_AGENT_IP_BINDING=true`.
+
+`BETTER_AUTH_SECRET` also encrypts notification destinations and webhook signing
+secrets. Changing it invalidates them, and their channels must be entered again.
+
+## Web app (`apps/web`)
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_SERVER_URL` | API base URL, e.g. `https://api.example.com` |
+| `NEXT_PUBLIC_SITE_URL` | Optional public URL of the web app: canonical URLs, OpenGraph images, `robots.txt` and `sitemap.xml`. Unset: relative URLs, and `robots.txt` disallows everything |
+| `NEXT_PUBLIC_DOCS_URL` | Public URL of this docs site, e.g. `https://docs.example.com`. Unset: docs links are hidden in production and point at `http://localhost:4000` in development. A production build refuses a localhost value |
+| `ALLOW_LOCAL_DOCS_URL` | `1` lets a production build keep a localhost docs URL (local smoke and e2e builds only) |
+| `PUBLIC_STATUS_PROXY_SECRET` | Shared with the API: lets `/s/<label>` forward the visitor IP for per-visitor rate limits |
+| `LEGAL_COMPANY_NAME`, `LEGAL_JURISDICTION`, `LEGAL_CONTACT_EMAIL`, `LEGAL_EFFECTIVE_DATE` | Fill the `/legal/*` templates (same values as on the API) |
+
+## Mobile app (`apps/native`)
+
+| Variable | Description |
+| --- | --- |
+| `EXPO_PUBLIC_SERVER_URL` | API base URL. Use a LAN IP or HTTPS URL on devices |
+| `EXPO_PUBLIC_WEB_URL` | Web app base URL. Links to the [public status page](/docs/panel/public-status) (`<url>/s/<label>`), the legal pages, the Minecraft EULA prompt in the web panel and account management. Optional for development; **set it for store builds**, or those links are hidden |
+
+The app signs in with Better Auth, stores the session cookie in SecureStore, and
+sends it as a `Cookie` header on REST calls and on the console WebSocket. Its
+scheme `alchemy://` is already a trusted origin (`NATIVE_APP_ORIGINS`). It reads
+each server's `access` to hide controls a member can't use, and opens Polar
+checkouts with the system browser. The server screen shows recent provisioning jobs
+(summaries only), a low-disk banner from the `disk` WebSocket frame, the free hours
+left on [trial](/docs/free-trial) servers, an update hint when
+`agentOutdated` is set, the public status link, and, for owners, the game's plans
+in price order with the recommended plan marked. It ignores WebSocket frames it
+doesn't know (such as `backupRecord`).
+
+Since v5 the app sends `X-Alchemy-Client-Capabilities: plans-v5` on REST calls and
+`?caps=plans-v5` on the WebSocket, so the API sends it new plan ids such as
+`colossus` (older builds get the closest older id instead). It offers only plans
+that are on sale, says when a server's address may change on wake (no Static IP
+add-on), sends owners to the web panel to accept a pending Minecraft EULA, and has
+**Export my data** and **Delete account** on the Account screen (Apple requires
+in-app account deletion).
+
+## Browser extension (`apps/extension`)
+
+| Build-time variable | Default | Description |
+| --- | --- | --- |
+| `WXT_API_URL` | `http://localhost:3000` | Default API URL, also added to `host_permissions` |
+| `WXT_WEB_URL` | `http://localhost:3001` | Default web URL (sign-in page and panel deep links) |
+
+Users can change both on the extension's options page, which asks for the matching
+host permission. The extension reads the session with `credentials: "include"`, so
+add its origin to `CORS_EXTRA_ORIGINS`. Browsers send the `SameSite=Lax` session
+cookie to hosts the extension has permission for. A background alarm polls
+`/api/servers` every minute and shows the number of running servers on the toolbar
+badge. The popup shows the latest provisioning job of servers that are changing or
+failed (a summary, never the log), the free hours left on trial servers, a "Wakes
+on join" footer on sleeping servers with auto-wake, and, with no servers yet, the
+recommended plan of each game (plans on sale only) with a link into the deploy
+wizard. Since v5 it sends the `plans-v5` capability header, shows "address may
+change on wake" for servers without a static IP, and links a pending Minecraft EULA
+to the web panel.
+
+## Docs (`apps/fumadocs`)
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_DOCS_GITHUB_REPO` | Optional `owner/repo` for GitHub links |
+| `NEXT_PUBLIC_DOCS_GITHUB_BRANCH` | Branch for edit links (default `main`) |
+
+Declared in `apps/fumadocs/.env.schema`. Plan, port, variable and location tables in
+these docs are generated from `@alchemy/shared` at build time, so rebuild the docs
+after changing the catalog. On the Platform stack the docs site is deployed when
+`PLATFORM_DOCS_HOST` (e.g. `docs.example.com`) is set.
+
+## Agent (`apps/agent`)
+
+Set by the game-server stack (or the local driver). You don't normally change these.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AGENT_SERVER_ID` | required | Game server id |
+| `AGENT_TOKEN` | required | Per-server token |
+| `AGENT_CONTROL_PLANE_URL` | required | `http(s)` base URL; the agent dials `ws(s)://…/agent/v1/connect` with `Authorization: Bearer <token>` and `X-Server-Id` |
+| `AGENT_DATA_DIR` | `/mnt/gamevol/data` | Game data root |
+| `AGENT_BACKUP_DIR` | `/mnt/gamevol/backups` | Backup archives |
+| `AGENT_STATE_DIR` | `/var/lib/alchemy-agent` | Agent state (config, intent) |
+| `AGENT_RUNTIME` | `docker` | `docker` or `process` |
+| `AGENT_PROCESS_COMMAND` | – | Shell command for the `process` runtime |
+| `AGENT_LOG_LEVEL` | `info` | |
+| `AGENT_REQUIRE_IMAGE_DIGEST` | `false` | `true` refuses game images that aren't pinned by digest (`repo@sha256:…`) and never falls back to a cached image. See [Image digests](/docs/self-hosting/operations#image-digests) |
+| `AGENT_BUILD_ID` | set by the bundle | Reported in `hello.buildId` for [fleet rollouts](/docs/self-hosting/operations#fleet-and-agent-rollouts); absent in development |
+| `AGENT_SFTP_HOST_KEY_DIR` | state dir | Where the [SFTP](/docs/panel/sftp) host key (`sftp_host_ed25519`) is kept; the launcher keeps it on the Volume so the fingerprint survives hibernation |
+| `AGENT_ALLOW_INSECURE_BACKUP_URLS` | `false` | Development only: accept plain-`http` backup URLs to loopback or private hosts (a local MinIO) |
+
+The agent advertises the features it supports in its `hello` frame:
+
+| Feature | Meaning |
+| --- | --- |
+| `players` | Player lists and actions |
+| `extract-guard` | Archives are scanned before extraction |
+| `streaming-upload` | Large uploads stream to disk |
+| `disk-events` | Low-disk events, `disk_full` refusals, backup free-space checks and schedule backup rotation |
+| `owned-reads` | File reads run as the game's user |
+| `hardened-runtime` | The [container sandbox](/docs/security#the-game-container) and loopback-only private ports |
+| `offsite-backups` | Backup checksums, `backup.upload` and `backup.fetch` for [offsite backups](/docs/self-hosting/offsite-backups) |
+| `worlds` | The [world management](/docs/panel/worlds) RPCs |
+| `sftp` | The built-in [SFTP](/docs/panel/sftp) server on port 2022 |
+| `agent-health` | Build id and egress-rule status in `hello`, and `health` events |
+| `agent-requests` | Agent-to-control-plane requests (used for SFTP logins), sent only when the control plane's `welcome` lists `agent-requests` |
+
+The control plane only uses a feature an agent advertises, so older agents keep
+working. Routes that need a feature an older agent lacks answer `409
+agent_outdated` until the server is redeployed or woken. On start and every hour
+the agent also removes stale `*.alchemy-upload-*` temporary files older than an
+hour.
+
+## Waker (`apps/waker`)
+
+Set by the Platform stack on each [waker](/docs/self-hosting/wakers) VM.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WAKER_CONTROL_PLANE_URL` | required | API base URL, e.g. `https://api.example.com` |
+| `WAKER_TOKEN` | required | This waker's derived token: `wakerNodeToken(<API WAKER_TOKEN>, WAKER_LOCATION, <Hetzner id>)` (the Platform stack sets it) |
+| `WAKER_LOCATION` | required | Location of this waker's VM, e.g. `nbg1`. It serves every location of that network zone |
+| `WAKER_INTERFACE` | `eth0` | Interface the Floating IPs are added to (label `<if>:wk`) |
+| `WAKER_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `WAKER_SERVER_ID` | metadata service | Its own Hetzner server id; read from `169.254.169.254` when unset |
+| `WAKER_HEALTH_HOST` | `127.0.0.1` | Address of the `GET /healthz` listener |
+| `WAKER_HEALTH_PORT` | `9180` | Port of the health listener; `0` turns it off |

@@ -1,0 +1,25 @@
+{
+  "pages": [
+    "index",
+    "catalog",
+    "account",
+    "domains",
+    "servers",
+    "power",
+    "console",
+    "billing",
+    "files",
+    "backups",
+    "worlds",
+    "versions",
+    "mods",
+    "players",
+    "schedules",
+    "members",
+    "notifications",
+    "public",
+    "operator",
+    "health"
+  ],
+  "title": "Reference"
+}

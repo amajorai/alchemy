@@ -9,6 +9,7 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
+    "@alchemy/shared": "workspace:*",
     "mongoose": "^9.9.5",
     "zod": "catalog:"
   },

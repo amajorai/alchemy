@@ -1,0 +1,38 @@
+---
+title: Extra ports
+description: Open additional ports for Geyser, Simple Voice Chat, BlueMap or your own plugin.
+icon: Network
+---
+
+Some plugins and mods listen on their own port: Geyser lets Bedrock players join a
+Java server, Simple Voice Chat carries voice, BlueMap serves a web map. **Settings
+→ Extra ports** opens up to **five** additional ports for them. You need the
+**Settings** permission. Extra ports aren't available on the
+[free trial](/docs/free-trial).
+
+## Presets
+
+| Preset | Port | Used by |
+| --- | --- | --- |
+| Geyser (Bedrock) | `19132/udp` | [Geyser](https://geysermc.org): Bedrock players join with your address and port 19132 |
+| Simple Voice Chat | `24454/udp` | The [Simple Voice Chat](https://modrinth.com/plugin/simple-voice-chat) mod or plugin |
+| BlueMap | `8100/tcp` | [BlueMap](https://bluemap.bluecolored.de)'s web map at `http://<address>:8100` |
+
+The presets are offered on Minecraft Java servers.
+
+## Custom ports
+
+Add a name, a port and TCP or UDP. Custom ports must be:
+
+- between **1024 and 32767**,
+- not reserved (`2022` for [SFTP](/docs/panel/sftp), and `2375`, `2376`, `3306`,
+  `5432`, `6379`),
+- not one of the game's own ports, and not listed twice.
+
+## Applying
+
+Saving updates the server's firewall within a minute and keeps the game running.
+The game container picks up the new ports on its **next restart**, so restart when
+it suits your players. Configure the plugin to listen on the same port.
+
+Extra ports never wake a hibernated server; only the game port does.

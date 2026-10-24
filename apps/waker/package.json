@@ -1,0 +1,24 @@
+{
+  "name": "@alchemy/waker",
+  "type": "module",
+  "exports": {
+    ".": "./src/main.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "dev": "bun run src/dev.ts",
+    "test": "bun test --timeout 30000"
+  },
+  "dependencies": {
+    "@alchemy/shared": "workspace:*",
+    "alchemy": "2.0.0-beta.83",
+    "effect": "4.0.6",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@alchemy/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "^6.0.3"
+  }
+}

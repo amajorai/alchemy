@@ -1,0 +1,43 @@
+name: Docs
+
+# v4 F3: the docs site's API reference (apps/fumadocs/content/docs/api/reference)
+# is generated from the route registry in packages/shared/src/openapi.ts by
+# scripts/generate-api-reference.ts. This job fails when a route or schema
+# changed without regenerating the pages, then builds the docs site.
+
+on:
+  pull_request:
+    paths:
+      - "packages/shared/**"
+      - "apps/fumadocs/**"
+      - "scripts/generate-api-reference*.ts"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/shared/**"
+      - "apps/fumadocs/**"
+      - "scripts/generate-api-reference*.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  api-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Generated API reference is current
+        run: bun scripts/generate-api-reference.ts --check
+      - name: Generator tests
+        run: bun test scripts/generate-api-reference.test.ts
+      - name: Typecheck docs
+        working-directory: apps/fumadocs
+        run: bun run types:check
+      - name: Build docs
+        working-directory: apps/fumadocs
+        run: bun run build

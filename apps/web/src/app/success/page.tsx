@@ -1,15 +1,22 @@
-export default async function SuccessPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ checkout_id: string }>;
-}) {
-  const params = await searchParams;
-  const checkout_id = params.checkout_id;
+import type { Metadata } from "next";
+import { Suspense } from "react";
 
-  return (
-    <div className="px-4 py-8">
-      <h1>Payment Successful!</h1>
-      {checkout_id && <p>Checkout ID: {checkout_id}</p>}
-    </div>
-  );
+import { AuthGuard } from "@/components/auth-guard";
+import Loader from "@/components/loader";
+import { NO_INDEX } from "@/lib/site";
+import { SuccessView } from "./success-view";
+
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Setting up your server",
+};
+
+export default function SuccessPage() {
+	return (
+		<Suspense fallback={<Loader />}>
+			<AuthGuard>
+				<SuccessView />
+			</AuthGuard>
+		</Suspense>
+	);
 }

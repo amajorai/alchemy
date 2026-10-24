@@ -1,0 +1,296 @@
+---
+title: Servers
+description: Catalog, create, read, update and delete servers, plus power, hibernation, plan changes, checkout, console, stats and jobs.
+icon: Server
+---
+
+## Endpoints
+
+| Method | Path | Body | Response | Permission |
+| --- | --- | --- | --- | --- |
+| GET | `/api/catalog` (public) | | `{ billingMode, games, plans, locations, wakerLocations?, features? }` | |
+| GET | `/api/catalog/minecraft/versions?type=PAPER` (public) | | `MinecraftVersionsResponse` | |
+| GET | `/api/account` | | `AccountDto` (user, `isAdmin`, trial status) | |
+| GET | `/api/account/trial` | | `TrialStatusDto` | |
+| GET | `/api/subdomains/:label/available` | | `SubdomainAvailability` | |
+| GET | `/api/servers` | | `{ servers: GameServerDto[] }` (owned and shared, newest first) | |
+| POST | `/api/servers` | `CreateServerInput` | `CreateServerResponse` | |
+| GET | `/api/servers/:id` | | `GameServerDto` | any |
+| PATCH | `/api/servers/:id` | `UpdateServerInput` | `GameServerDto` | `settings` |
+| DELETE | `/api/servers/:id` | | `GameServerDto` (cancels billing, destroys infrastructure) | `delete` (owner) |
+| POST | `/api/servers/:id/power` | `{ action: "start" \| "stop" \| "restart" \| "kill" }` | `{ ok: true }` | `power` |
+| POST | `/api/servers/:id/hibernate` | | `GameServerDto` | `power` |
+| POST | `/api/servers/:id/wake` | | `GameServerDto` | `power` |
+| POST | `/api/servers/:id/reinstall` | `{ wipeData: boolean }` | `{ ok: true }` | `power` |
+| POST | `/api/servers/:id/redeploy` | | `GameServerDto` (re-runs the infrastructure deploy) | `power` |
+| POST | `/api/servers/:id/plan` | `{ planId }` | `ChangePlanResponse` | `billing` (owner) |
+| POST | `/api/servers/:id/checkout` | | `CheckoutResponse` | `billing` (owner) |
+| POST | `/api/servers/:id/command` | `{ command: string }` | `{ ok: true }` | `console.write` |
+| GET | `/api/servers/:id/console?lines=500` | | `{ lines: string[] }` | `console.read` |
+| GET | `/api/servers/:id/stats` | | `{ state: PowerState \| null, stats: Stats \| null }` | `console.read` |
+| GET | `/api/servers/:id/jobs` | | `{ jobs: JobSummaryDto[] }` (no log) | any |
+| GET | `/api/servers/:id/jobs/:jobId` | | `JobDetailDto` (full, redacted log) | `settings` |
+| GET | `/api/servers/:id/activity?limit=100` | | `{ activity: ActivityEntryDto[] }` | any |
+| GET | `/api/servers/:id/metrics?range=24h&series=cpu,memory` | | `MetricsResponse` | `console.read` |
+| GET | `/api/servers/:id/sftp` | | `SftpServerInfoDto` | `files.read` |
+| GET, POST, DELETE | `/api/servers/:id/domains…` | | custom domains | `settings` |
+| GET, POST | `/api/servers/:id/version` | `ChangeVersionInput` | version switcher | `settings` (+ `power` to apply) |
+| GET, POST, DELETE | `/api/servers/:id/worlds…` | | worlds | `files.read` / `files.write` + `power` |
+
+Every route, with its full schemas, is in the [generated reference](/docs/api/reference).
+
+`wakerLocations` lists the locations where the platform runs a
+[waker](/docs/self-hosting/wakers), i.e. where auto-wake can be offered.
+`features` (v4) says which optional platform services are configured, so clients
+can hide the rest:
+
+```ts
+interface CatalogFeatures {
+  offsiteBackups: boolean;         // BACKUP_S3_* set
+  curseforge: boolean;             // CurseForge modpack search
+  vanityDomains: boolean;          // subdomains and custom domains
+  dnsZone: string | null;          // suffix of subdomains, e.g. "play.example.com"
+  publicStatus: boolean;           // public status pages
+  sftp: boolean;                   // SFTP on paid plans
+  trial: boolean;                  // free trials offered
+  turnstileSiteKey: string | null; // Cloudflare Turnstile widget key
+}
+```
+
+Treat a missing `features` (older APIs) as everything off.
+
+## GameServerDto
+
+```ts
+interface GameServerDto {
+  id: string;
+  slug: string;                 // DNS-safe short id; Alchemy stage is `gs-<slug>`
+  name: string;
+  gameId: "minecraft-java" | "minecraft-bedrock" | "tf2" | "cs2";
+  planId: "spark" | "ember" | "blaze" | "inferno" | "titan";
+  location: "fsn1" | "nbg1" | "hel1" | "ash" | "hil" | "sin";
+  status: ServerStatus;
+  statusMessage: string | null;
+  powerState: "installing" | "starting" | "running" | "stopping" | "stopped" | "crashed" | null;
+  agentConnected: boolean;
+  connectAddress: string | null; // "mc-abc123.play.example.com:25565" or "1.2.3.4:25565"
+  hostname: string | null;
+  ipv4: string | null;
+  ipv6: string | null;
+  lastSeenAt: string | null;
+  autoHibernate: { enabled: boolean; idleMinutes: number }; // 5..1440
+  autoWake?: { enabled: boolean };   // wake-on-connect; absent from pre-v2 APIs (= off)
+  access?: {                         // the caller's access; absent from pre-v2 APIs (= owner)
+    role: "owner" | "member";
+    permissions: Permission[];       // owners: all of them
+  };
+  pendingPlanId?: PlanId | null;     // target of a plan change in progress
+  billing: {
+    mode: "subscription" | "usage" | "free";
+    subscriptionId: string | null;
+    currentPeriodEnd: string | null;
+  };
+  variables: Record<string, string>; // secrets are masked as "••••••"
+  createdAt: string;
+  updatedAt: string;
+  // ---- v4, all optional (absent from older APIs) ----
+  agentOutdated?: boolean;           // the agent's build is older than the current one; Redeploy updates it
+  subdomain?: string | null;         // vanity label, e.g. "castle"
+  platformHostname?: string | null;  // "castle.play.example.com" (or the slug host)
+  extraPorts?: { label: string; port: number; protocol: "tcp" | "udp"; preset: string | null }[];
+  sftpEnabled?: boolean;
+  publicStatus?: { enabled: boolean; publicWake: boolean; showPlayerNames: boolean };
+  trial?: { freeHoursRemaining: number; deletionScheduledAt: string | null } | null; // free trial servers
+}
+
+type ServerStatus =
+  | "pending_payment" | "queued" | "provisioning" | "installing" | "active"
+  | "hibernating" | "hibernated" | "waking" | "unreachable" | "suspended"
+  | "deleting" | "deleted" | "error";
+```
+
+## Create a server
+
+```bash
+curl -X POST https://api.example.com/api/servers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "name": "Friends SMP",
+    "gameId": "minecraft-java",
+    "planId": "ember",
+    "location": "fsn1",
+    "variables": { "TYPE": "PAPER", "VERSION": "1.21.4" }
+  }'
+```
+
+```json
+{
+  "checkoutUrl": "https://sandbox.polar.sh/checkout/…",
+  "server": { "id": "…", "status": "pending_payment", "…": "…" }
+}
+```
+
+Redirect the user to `checkoutUrl`. When billing is disabled, `checkoutUrl` is
+`null` and the server is already `queued`. Validation rules:
+
+- `name` is 2–48 characters.
+- The plan must support the game (enough RAM and Volume space). For example, CS2
+  needs Blaze or larger.
+- Variables must be defined by the game and editable.
+- A user can own at most `MAX_SERVERS_PER_USER` servers (default 5). Servers
+  shared with them don't count.
+
+To create a [free trial](/docs/free-trial) server, send `"trial": true` with
+`"planId": "spark"` and a Minecraft game, plus `"turnstileToken"` when the catalog's
+`features.turnstileSiteKey` is set. The account needs a verified email
+(`403 email_unverified`) and must be eligible (`403 trial_unavailable`,
+`details.reason`: `already_has_trial`, `hours_exhausted` or `disabled`). Trial
+servers skip the checkout.
+
+## Update a server
+
+```json
+PATCH /api/servers/:id
+{
+  "name": "Friends SMP (season 2)",
+  "autoHibernate": { "enabled": true, "idleMinutes": 30 },
+  "autoWake": { "enabled": true },
+  "variables": { "MOTD": "Season 2!", "DIFFICULTY": "" }
+}
+```
+
+Variables you send are merged into the existing overrides:
+
+- An empty string resets a variable to the game's default.
+- Sending the masked value `••••••` for a secret keeps the stored secret.
+- Unknown keys, read-only variables, enum values outside `options`, non-numeric
+  numbers, non-boolean booleans, multi-line values and values longer than 1024
+  characters are rejected with `400 bad_request` (see `error.details`).
+- Changes are applied the next time the game starts.
+- Toggling `autoWake` on a hibernated server re-applies its hibernated
+  infrastructure, which moves the Floating IP to or from the waker. Enabling it
+  without the Static IP add-on answers `409 static_ip_required`; on a trial server,
+  `409 static_ip_unavailable`.
+- v5: `staticIp` turns the [Static IP add-on](/docs/static-ip) on or off (needs
+  `settings` and `billing`). It queues a network redeploy, so the address changes
+  once; turning it off also turns `autoWake` off.
+- Members need `settings`. A member with only `mods` may change the variables in
+  the `workshop` and `modpack` groups and nothing else.
+
+v4 adds these fields to `PATCH`:
+
+| Field | Effect |
+| --- | --- |
+| `subdomain` | Claim a [vanity label](/docs/panel/domains) (`null` releases it). `409 subdomain_taken` when someone else has it |
+| `extraPorts` | Full list of [extra ports](/docs/panel/extra-ports): `{ preset }` or `{ label, port, protocol }`, at most 5. `400 ports_invalid` with the reason in `details` |
+| `sftpEnabled` | Turn [SFTP](/docs/panel/sftp) on or off. `409 sftp_unavailable` on the trial or with an outdated agent |
+| `publicStatus` | `{ enabled, publicWake, showPlayerNames }` for the [status page](/docs/panel/public-status); enabling needs a subdomain |
+
+DNS, firewall and port changes queue a `redeploy` job with `scope: "network"`. It
+updates only the DNS records and the Firewall and keeps the game running (or
+asleep).
+
+## Change the plan
+
+```json
+POST /api/servers/:id/plan
+{ "planId": "blaze" }
+```
+
+```ts
+interface ChangePlanResponse {
+  apply: "immediate" | "redeploy" | "hibernate_then_redeploy";
+  billingUpdated: boolean; // Polar subscription switched (subscription mode)
+  server: GameServerDto;   // planId = new plan, pendingPlanId set until applied
+}
+```
+
+- The server must be online, installing, hibernated, unreachable or in error,
+  with no provisioning job pending. Otherwise `409 invalid_state`.
+- The target must support the game, be available in the server's location and
+  have a Volume at least as large as the current one. Otherwise
+  `400 plan_change_invalid` with `details.code` one of `same_plan`,
+  `unsupported_game`, `unavailable_in_location`, `volume_shrink`
+  (`validatePlanChange` in `@alchemy/shared/plans`).
+- In subscription mode the Polar subscription is updated first. A Polar error
+  answers `502 billing_failed` and changes nothing.
+- A hibernated server applies immediately (`immediate`). A running one hibernates
+  and wakes again on the new plan (`hibernate_then_redeploy`). `pendingPlanId` is
+  cleared when the last job succeeds. See [Changing plans](/docs/billing#changing-plans).
+
+## Reopen checkout
+
+`POST /api/servers/:id/checkout` works only while the server is
+`pending_payment` (otherwise, and with billing disabled, `409`). It returns the
+still-open Polar checkout or creates a new one:
+
+```ts
+interface CheckoutResponse { checkoutUrl: string; server: GameServerDto }
+```
+
+## Activity
+
+```ts
+interface ActivityEntryDto {
+  id: string;
+  type: string;            // "power.start", "members.invited", "schedule.run", "server.autowake", …
+  message: string;
+  metadata: Record<string, unknown>;
+  userId: string | null;   // the actor; null for system actions (schedules, auto-hibernate, auto-wake)
+  actor?: { id: string; name: string; email: string | null } | null;
+  createdAt: string;
+}
+```
+
+## Jobs
+
+```ts
+interface JobSummaryDto {
+  id: string;
+  serverId: string;
+  action: "deploy" | "hibernate" | "wake" | "destroy" | "redeploy";
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled";
+  attempts: number;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  // Member-safe cause of a failure:
+  errorClass?: "provider_capacity" | "provider_rate_limited" | "provider_error"
+             | "timeout" | "canceled" | "internal";
+  logTail?: string;     // last ~4 KB of the log; only for the owner and `settings` holders
+}
+
+// GET /jobs/:jobId (owner or `settings`): the summary plus
+interface JobDetailDto extends JobSummaryDto {
+  error: string | null;
+  log: string;          // output of `alchemy deploy | destroy`, secrets replaced by [redacted]
+}
+```
+
+- Every member can list jobs, but only the owner and members with `settings` get
+  `logTail` and the detail route. Others get `403`; show "Log available to admins".
+- Logs keep the last 256 KB. Jobs are deleted 30 days after they succeed or are
+  canceled, and 90 days after they fail.
+- APIs before v3 returned `{ jobs: ProvisionJobDto[] }`, with `log` and `error` on
+  every item and no detail route. Clients that support both read the summary
+  fields and treat `log` as optional.
+
+Jobs for one server run strictly one after another. A newer hibernate or wake
+request cancels any queued (not yet running) job that it replaces.
+
+## Stats
+
+```ts
+interface Stats {
+  cpuPercent: number;        // 0..100 * vcpu (250 = 2.5 cores)
+  memoryBytes: number;
+  memoryLimitBytes: number;
+  diskUsedBytes: number;
+  diskTotalBytes: number;
+  netRxBytes: number;
+  netTxBytes: number;
+  players: { online: number; max: number } | null;
+  uptimeSeconds: number;
+  timestamp: number;         // ms since epoch
+}
+```

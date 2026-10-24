@@ -1,0 +1,129 @@
+---
+title: WebSocket
+description: Real-time console, stats, power state, server updates and provisioning logs over /api/servers/:id/ws.
+icon: Radio
+---
+
+```
+GET /api/servers/:id/ws   (WebSocket upgrade)
+```
+
+Authentication works the same way as REST: the Better Auth session cookie,
+`Authorization: Bearer <token>`, or an API key (`Authorization: Bearer agc_…`).
+Browsers, which can't set headers on a WebSocket, can instead pass a single-use
+ticket from [`POST /api/ws-ticket`](/docs/api/api-keys#websocket-tickets):
+`/api/servers/:id/ws?ticket=wst_…`. Browsers must connect from an allowed origin
+(`CORS_ORIGIN` / `CORS_EXTRA_ORIGINS`). The API's own origin (`PUBLIC_API_URL` / `BETTER_AUTH_URL`)
+is also accepted: React Native's WebSocket sets `Origin` to the socket URL's origin,
+so the mobile app connects with it. Clients that send no `Origin` header, such as
+scripts, are accepted. Every frame is a JSON text message.
+
+## Server → client
+
+```ts
+type ServerSocketMessage =
+  // Sent once, right after connecting
+  | { type: "init"; server: GameServerDto; consoleLines: string[]; stats: Stats | null }
+  | { type: "console"; lines: string[] }
+  | { type: "stats"; stats: Stats }
+  | { type: "power"; state: PowerState }
+  | { type: "server"; server: GameServerDto }        // status / address / settings changed
+  | { type: "install"; message: string; progress: number }
+  | { type: "job"; jobId: string; status: string; logAppend: string } // job progress; log lines only with `settings`
+  | { type: "backup"; backup: Backup }
+  | { type: "error"; message: string }
+  | { type: "players"; players: PlayersSnapshot }        // player list changed
+  | { type: "schedule"; schedule: ScheduleDto }          // a schedule changed or its run progressed
+  | { type: "access"; access: ServerAccess | null }      // your permissions changed; null = removed
+  | { type: "disk"; level: 85 | 95 | 98 | null; usedPct: number; at: string } // disk threshold crossed
+  | { type: "backupRecord"; record: BackupRecordDto; deleted: boolean };     // v4: local/offsite backup changed
+```
+
+### Permissions
+
+Any owner or member may open the socket. Frames are filtered per connection by
+the caller's [permissions](/docs/api#permissions):
+
+| Frame | Requires |
+| --- | --- |
+| `console`, `init.consoleLines` | `console.read` (otherwise `consoleLines` is `[]` and `console` frames aren't sent) |
+| `players` | `players` |
+| `schedule` | `schedules` |
+| `backupRecord` | `backups` |
+| `job` log lines (`logAppend`) | `settings` or owner (others get the status change with `logAppend: ""`) |
+| `stats`, `power`, `server`, `install`, `job`, `backup`, `error`, `access`, `disk` | any access |
+
+The `server` frame carries the DTO with that connection's own `access`. When the
+owner changes a member's permissions, the member's sockets get an `access` frame
+with the new access. When the membership is removed, the frame has
+`access: null` and the server closes the socket with code **4403**; don't
+reconnect.
+
+Ignore frame types you don't know. New versions of the API add frames (v4 added
+`backupRecord`), and the official clients drop unknown ones.
+
+### Backup records
+
+`backupRecord` carries the merged [backup](/docs/api/backups) entry whenever one
+changes: created, uploaded offsite, fetched back for a restore, expired or deleted
+(`deleted: true`). The older `backup` frame is still sent for the progress of the
+local archive.
+
+### Disk frames
+
+Servers whose agent advertises `disk-events` send a `disk` frame when usage crosses
+85%, 95% or 98% upwards, and when it falls back below a threshold minus 2 points.
+`level` is the highest threshold still reached, or `null` once usage is below all
+of them, so a client can show a banner until it gets `level: null`. At 98% the
+agent refuses uploads, extracts and backups with `507 disk_full`.
+
+The frame is sent only when a threshold is crossed, not on connect. To show the
+state right after connecting, derive it from the latest `stats` frame
+(`diskUsedBytes / diskTotalBytes`) until the first `disk` frame arrives. Older
+agents never send it.
+
+## Client → server
+
+```ts
+type ClientSocketMessage =
+  | { type: "command"; command: string }  // 1..4096 chars, rate limited; needs console.write
+  | { type: "power"; action: "start" | "stop" | "restart" | "kill" } // needs power
+  | { type: "ping" };
+```
+
+Frames larger than 16 KB are ignored. Invalid frames, and frames the caller lacks
+the permission for, get an `error` frame back.
+
+## Example (Bun / Node 22+)
+
+```ts
+import type { ServerSocketMessage } from "@alchemy/shared/api";
+
+const ws = new WebSocket(`wss://api.example.com/api/servers/${id}/ws`, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+
+ws.onmessage = (event) => {
+  const msg = JSON.parse(String(event.data)) as ServerSocketMessage;
+  if (msg.type === "init") console.log(msg.consoleLines.join("\n"));
+  if (msg.type === "console") console.log(msg.lines.join("\n"));
+  if (msg.type === "stats") console.log("players", msg.stats.players);
+};
+
+ws.onopen = () => ws.send(JSON.stringify({ type: "command", command: "list" }));
+setInterval(() => ws.send(JSON.stringify({ type: "ping" })), 25_000);
+```
+
+<Callout>
+  Reconnect with exponential backoff. The `init` frame always resends the current
+  scrollback, so a reconnecting client doesn't need to reconcile anything. In React
+  Native, the `WebSocket` constructor takes a third argument
+  `{ headers: { Cookie } }`, which the mobile app uses to send the session cookie.
+</Callout>
+
+## Agent tunnel (internal)
+
+Game VMs talk to the control plane over a separate WebSocket,
+`/agent/v1/connect`, authenticated with `Authorization: Bearer <agent token>` and
+`X-Server-Id`. That protocol is defined in `packages/shared/src/protocol.ts` and is
+not a public API. See [Architecture](/docs/self-hosting).

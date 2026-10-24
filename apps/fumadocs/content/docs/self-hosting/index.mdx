@@ -1,0 +1,130 @@
+---
+title: Architecture
+description: How the control plane, the provisioner, Alchemy stacks and the on-VM agent fit together.
+icon: Network
+---
+
+Alchemy Game Cloud is a Bun + Turborepo monorepo. You can run the whole platform on
+your own Hetzner Cloud account. This section is for operators.
+
+```
+ browser / native / extension
+        │  HTTPS + WSS (Better Auth session)
+        ▼
+ apps/server  (Hono on Bun) ── MongoDB (mongoose, packages/db)
+   ├─ REST /api/*, WS /api/servers/:id/ws      ── Polar (checkout, webhooks, usage events)
+   ├─ Tunnel hub  WS /agent/v1/connect  ◄──────────────┐ agent dials OUT (TLS via control plane)
+   └─ Provisioner (job queue in Mongo)                  │
+        │ spawns `alchemy deploy|destroy`               │
+        ▼                                               │
+ packages/infra/src/game-server.ts  (Alchemy Stack, one stage per game server: gs-<slug>)
+   shared game Firewall (GS_FIREWALL_ID) · Hetzner.Volume (game data)
+   Hetzner.FloatingIp (only with the Static IP add-on, GS_STABLE_IP=true) + DNS record
+   Hetzner.Server (only when GS_RUNNING=true; image GS_IMAGE, type GS_SERVER_TYPE)
+   Hetzner.Service  ── apps/agent (bundled by Alchemy, systemd unit) ──┘
+                         └─ docker container running the game, data bind-mounted from the Volume
+
+ packages/infra/src/customer-base.ts  (CustomerBase stack: one Firewall per game, golden snapshot)
+ packages/infra/src/platform.ts  (Platform stack: control VM, web, API, docs, one waker per network zone)
+   Hetzner.Server "Waker-<loc>" ── apps/waker ── GET /internal/waker/v1/assignments, POST …/wake
+     └─ holds the Floating IPs of hibernated servers, answers "sleeping", wakes on join
+```
+
+## Components
+
+| Path | Purpose |
+| --- | --- |
+| `packages/shared` | **The contract.** `games.ts` (catalog, EULA, GSLT rules), `plans.ts` (plans → Hetzner server types, locations, Static IP add-on, trial, whole-hour metering), `economics.ts` (cost and margin model), `availability.ts` (Hetzner stock, waitlist, capacity gauge), `legal.ts` (documents, consent), `account-deletion.ts`, `protocol.ts` (agent tunnel frames and RPC methods), `api.ts` (REST/WS DTOs, statuses, client capabilities, provisioner ⇄ stack env). Import through subpaths such as `@alchemy/shared/games`. |
+| `packages/infra` | Alchemy v2 stacks (`alchemy/Hetzner`): `game-server.ts` (one stage per customer server), `customer-base.ts` (shared per-game Firewalls) and `platform.ts` (the control plane). |
+| `apps/agent` | Daemon on every game VM. It dials the control plane, runs the game in Docker, and serves file, console, backup, stats and player RPCs. |
+| `apps/waker` | Daemon on the per-network-zone waker VM: answers status queries for hibernated servers and reports join attempts (wake-on-connect). |
+| `apps/server` | Hono API: auth, REST and browser WebSocket, tunnel hub, provisioner (`alchemy` and `local` drivers), scheduler, waker API, Modrinth proxy, Polar webhooks and usage metering, AI assistant. |
+| `packages/db` | Mongoose models: `GameServer`, `ProvisionJob`, `ActivityLog`, `UsageRecord`, `ServerMember`, `ServerInvite`, `Schedule`, `InstalledModRecord`, `WakerNode`, plus the Better Auth collections. |
+| `packages/auth` | Better Auth with email and password, Expo, bearer and the Polar plugin. |
+| `apps/web` | Next.js landing page, pricing, deploy wizard, dashboard and server panel. |
+| `apps/native` | Expo app: server list (owned and shared), power, live console, players. |
+| `apps/extension` | WXT browser extension: status popup and badge. |
+| `apps/fumadocs` | These docs. |
+
+## Server lifecycle
+
+1. `POST /api/servers` creates a `GameServer` in `pending_payment` and returns a Polar
+   checkout URL (`metadata.serverId`). With `BILLING_MODE=disabled`, the server goes
+   straight to `queued`.
+2. The Polar webhook `order.paid` or `subscription.active` moves it to `queued` and
+   enqueues a `ProvisionJob{action:"deploy"}`.
+3. The provisioner runs `alchemy deploy packages/infra/src/game-server.ts --stage gs-<slug> --yes --no-input`,
+   with the repo root as working directory and `GS_*`, `HCLOUD_TOKEN` and `CI=true` in
+   the environment. Jobs for one server run strictly one after another. Logs are
+   streamed into the job document and to panel sockets.
+4. On first boot the agent (a systemd unit) reads `AGENT_*`, dials the tunnel, sends
+   `hello`, receives `welcome{config}`, pulls the image and starts the game. The
+   status becomes `active`.
+5. Panel actions go REST/WS → tunnel RPC → agent. Console output and stats stream
+   back as agent events and fan out to every connected browser.
+6. To hibernate (by hand, automatically after `idle` events, from a schedule, or
+   when a subscription lapses), a `ProvisionJob{action:"hibernate"}` deploys with
+   `GS_RUNNING=false`, plus `GS_WAKER_SERVER_ID` when the server has the Static IP
+   add-on, auto-wake, and a waker in its network zone. A wake (by hand, from a schedule, or when a player
+   joins through the waker) deploys with `GS_RUNNING=true`. A plan change is a
+   hibernate followed by a wake with the new `GS_PLAN_ID`.
+7. Deleting runs `alchemy destroy` for the stage, followed by a soft delete.
+
+## Security model
+
+The customer-facing summary is on the [Security](/docs/security) page.
+
+- **Two Hetzner projects.** Customer servers live in their own project
+  (`PROVISIONER_HCLOUD_TOKEN`), so a token leak or a project's quota can't take
+  down the control plane. An account-level suspension by Hetzner still hits both
+  projects.
+- **Agents dial out.** Agents never accept inbound management connections. They
+  authenticate to the control plane with a per-server random token (the control
+  plane stores only its SHA-256) and the server id. `AGENT_IP_BINDING=true` also
+  binds each token to its VM's addresses.
+- **Bounded tunnel.** Agent frames are limited to 2 MiB (8 MiB for an RPC reply),
+  every string and list to a fixed size, and each connection to 50 messages and
+  4 MiB per second. Repeated authentication failures on `/agent/v1/connect` and
+  `/internal/waker` are rate limited per IP.
+- **Container sandbox.** Games run with all capabilities dropped except a short
+  list, `no-new-privileges`, a pids limit, a `nosuid,nodev` Volume, private ports on
+  loopback, and egress rules that block the metadata service, the host and SMTP.
+  Images are pinned by digest.
+- **File access as the game user.** File paths are always relative to the data
+  root. The agent rejects absolute paths, `..` escapes and symlinks that resolve
+  outside the root, and every read and write runs in a helper that has dropped to
+  the game's uid/gid, so a symlink swapped in between can't expose host files.
+  Archive members are checked the same way.
+- Every `/api/servers/:id/*` route checks that the session user is the owner or a
+  member with the route's permission; non-members get `404`. The browser
+  WebSocket re-checks permissions per frame, and the AI assistant only gets the
+  tools the caller may use.
+- Each waker authenticates with its own token (derived from `WAKER_TOKEN` and
+  bound to its location and Hetzner id) and can only read the assignments
+  routed to it and request wakes for them, which the control plane
+  gates on auto-wake, suspension and billing.
+- Mod installs only download from `https://cdn.modrinth.com`; archive extraction
+  is refused when the archive claims more entries or bytes than allowed.
+- The game's shared Hetzner Firewall (one per game, from the CustomerBase stack)
+  opens only the game's public ports, ICMP, and SSH from `GS_SSH_ALLOWED_CIDRS`. In production that is the control VM's `/32`, because
+  Alchemy deploys the agent over SSH. Password authentication is disabled.
+- Pull-from-URL and notification webhooks refuse private, loopback and link-local
+  destinations, including the cloud metadata service.
+- Provisioning logs are redacted before they are stored or streamed, and only the
+  owner and **Settings** holders can read them.
+- CS2 and TF2 get generated RCON passwords; weak ones are refused while the RCON
+  port is public.
+
+<Cards>
+  <Card title="Local development" href="/docs/self-hosting/local-development" />
+  <Card title="Hetzner & Alchemy setup" href="/docs/self-hosting/hetzner-and-alchemy" />
+  <Card title="Game server stack" href="/docs/self-hosting/game-server-stack" />
+  <Card title="Platform stack" href="/docs/self-hosting/platform-stack" />
+  <Card title="Wakers" href="/docs/self-hosting/wakers" />
+  <Card title="Shared firewalls" href="/docs/self-hosting/shared-firewalls" />
+  <Card title="Hetzner limits and capacity" href="/docs/self-hosting/hetzner-limits" />
+  <Card title="Unit economics" href="/docs/self-hosting/unit-economics" />
+  <Card title="Launch runbook" href="/docs/self-hosting/launch-runbook" />
+  <Card title="Operations" href="/docs/self-hosting/operations" />
+  <Card title="Disaster recovery" href="/docs/self-hosting/disaster-recovery" />
+</Cards>

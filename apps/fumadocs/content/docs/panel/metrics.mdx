@@ -1,0 +1,50 @@
+---
+title: Metrics history
+description: CPU, memory, players, disk and network over the last hour, day, week or month, with upgrade and schedule suggestions.
+icon: ChartLine
+---
+
+The **Overview** tab shows how your server has been doing over time, not only
+right now. You need the **View console** permission.
+
+## Charts
+
+Pick a range: **1h**, **24h**, **7d** or **30d**. The range is part of the page
+URL, so you can share a link to it.
+
+| Range | One point per |
+| --- | --- |
+| 1 hour | minute |
+| 24 hours | 5 minutes |
+| 7 days | hour |
+| 30 days | 6 hours |
+
+Each chart draws the average as a solid line and the peak in grey: CPU (percent of
+one core, so 200% is two cores busy), memory against the game's limit, online
+players, disk used, and network in and out.
+
+The platform records one sample per minute while the server runs. A new server
+shows "Collecting data…" until a few samples exist. Hibernated time has no samples,
+so the lines have gaps. How long history is kept depends on the plan: 14 days on
+Spark, 30 days on the other plans, and one day on the
+[free trial](/docs/free-trial).
+
+## Suggestions
+
+Two cards appear when the history supports them:
+
+- **Upgrade suggestion**: memory was above 90% of the limit for at least three
+  hours in the last day. Running that close to the limit causes lag and crashes;
+  the card names the next plan with more memory in your region.
+- **Hibernate schedule**: over the last week (at least five days of data) there is
+  a daily window of six hours or more when nobody played. The card offers a
+  [schedule](/docs/panel/schedules) pair that hibernates the server at the start
+  of that window and wakes it at the end, in your time zone. With
+  [auto-hibernate](/docs/hibernation#auto-hibernate) on, this mostly helps
+  servers that never sit idle long enough on their own.
+
+You also get a `metrics.memory_high` [notification](/docs/panel/notifications), at
+most once a day, when the upgrade suggestion first appears.
+
+See the [Console API reference](/docs/api/reference/console) for
+`GET /api/servers/:id/metrics`.

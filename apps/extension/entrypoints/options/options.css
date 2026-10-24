@@ -1,0 +1,42 @@
+body {
+	width: auto;
+	min-height: 100vh;
+	max-height: none;
+}
+
+.options {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	max-width: 520px;
+	padding: 32px 16px;
+	margin: 0 auto;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.field label {
+	font-weight: 600;
+}
+
+.field input {
+	padding: 8px 10px;
+	font: inherit;
+	color: var(--fg);
+	background: var(--bg);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+
+.field input:focus {
+	outline: 2px solid var(--primary);
+	outline-offset: 1px;
+}
+
+.success {
+	color: var(--green);
+}

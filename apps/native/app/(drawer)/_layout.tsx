@@ -1,88 +1,73 @@
-import { Ionicons, MaterialIcons } from "@expo/vector-icons";
-import { Link } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { Drawer } from "expo-router/drawer";
 import { useThemeColor } from "heroui-native";
-import React, { useCallback } from "react";
-import { Pressable, Text } from "react-native";
+import type { ComponentProps } from "react";
+import { type ColorValue, Text } from "react-native";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 
+type IconName = ComponentProps<typeof Ionicons>["name"];
+
+interface DrawerItemProps {
+	color: ColorValue;
+	focused: boolean;
+	size: number;
+}
+
+function makeLabel(title: string, fallback: string) {
+	return ({ color, focused }: Omit<DrawerItemProps, "size">) => (
+		<Text style={{ color: focused ? color : fallback }}>{title}</Text>
+	);
+}
+
+function makeIcon(name: IconName, fallback: string) {
+	return ({ color, focused, size }: DrawerItemProps) => (
+		<Ionicons color={focused ? color : fallback} name={name} size={size} />
+	);
+}
+
+const renderThemeToggle = () => <ThemeToggle />;
+
 function DrawerLayout() {
-  const themeColorForeground = useThemeColor("foreground");
-  const themeColorBackground = useThemeColor("background");
+	const foreground = useThemeColor("foreground");
+	const background = useThemeColor("background");
 
-  const renderThemeToggle = useCallback(() => <ThemeToggle />, []);
-
-  return (
-    <Drawer
-      screenOptions={{
-        headerTintColor: themeColorForeground,
-        headerStyle: { backgroundColor: themeColorBackground },
-        headerTitleStyle: {
-          fontWeight: "600",
-          color: themeColorForeground,
-        },
-        headerRight: renderThemeToggle,
-        drawerStyle: { backgroundColor: themeColorBackground },
-      }}
-    >
-      <Drawer.Screen
-        name="index"
-        options={{
-          headerTitle: "Home",
-          drawerLabel: ({ color, focused }) => (
-            <Text style={{ color: focused ? color : themeColorForeground }}>Home</Text>
-          ),
-          drawerIcon: ({ size, color, focused }) => (
-            <Ionicons
-              name="home-outline"
-              size={size}
-              style={{ color: focused ? color : themeColorForeground }}
-            />
-          ),
-        }}
-      />
-      <Drawer.Screen
-        name="(tabs)"
-        options={{
-          headerTitle: "Tabs",
-          drawerLabel: ({ color, focused }) => (
-            <Text style={{ color: focused ? color : themeColorForeground }}>Tabs</Text>
-          ),
-          drawerIcon: ({ size, color, focused }) => (
-            <MaterialIcons
-              name="border-bottom"
-              size={size}
-              style={{ color: focused ? color : themeColorForeground }}
-            />
-          ),
-          headerRight: () => (
-            <Link href="/modal" asChild>
-              <Pressable className="mr-4">
-                <Ionicons name="add-outline" size={24} style={{ color: themeColorForeground }} />
-              </Pressable>
-            </Link>
-          ),
-        }}
-      />
-      <Drawer.Screen
-        name="ai"
-        options={{
-          headerTitle: "AI",
-          drawerLabel: ({ color, focused }) => (
-            <Text style={{ color: focused ? color : themeColorForeground }}>AI</Text>
-          ),
-          drawerIcon: ({ size, color, focused }) => (
-            <Ionicons
-              name="chatbubble-ellipses-outline"
-              size={size}
-              style={{ color: focused ? color : themeColorForeground }}
-            />
-          ),
-        }}
-      />
-    </Drawer>
-  );
+	return (
+		<Drawer
+			screenOptions={{
+				drawerStyle: { backgroundColor: background },
+				headerRight: renderThemeToggle,
+				headerStyle: { backgroundColor: background },
+				headerTintColor: foreground,
+				headerTitleStyle: { color: foreground, fontWeight: "600" },
+			}}
+		>
+			<Drawer.Screen
+				name="index"
+				options={{
+					drawerIcon: makeIcon("server-outline", foreground),
+					drawerLabel: makeLabel("Servers", foreground),
+					headerTitle: "Servers",
+				}}
+			/>
+			<Drawer.Screen
+				name="account"
+				options={{
+					drawerIcon: makeIcon("person-circle-outline", foreground),
+					drawerLabel: makeLabel("Account", foreground),
+					headerTitle: "Account",
+				}}
+			/>
+			<Drawer.Screen
+				name="ai"
+				options={{
+					drawerIcon: makeIcon("chatbubble-ellipses-outline", foreground),
+					drawerLabel: makeLabel("AI", foreground),
+					headerTitle: "AI",
+				}}
+			/>
+		</Drawer>
+	);
 }
 
 export default DrawerLayout;

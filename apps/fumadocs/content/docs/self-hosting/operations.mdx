@@ -1,0 +1,275 @@
+---
+title: Operations & troubleshooting
+description: Day-two tasks such as health checks, releases, image updates, logs, stuck jobs, unreachable agents, costs and cleaning up orphaned resources.
+icon: Wrench
+---
+
+## Where to look
+
+| Symptom | Where |
+| --- | --- |
+| Provisioning failed (`error` status) | The job log in the panel (owner and **Settings** holders), or `GET /api/servers/:id/jobs/:jobId`, has the redacted `alchemy deploy` output. `GET /api/servers/:id/jobs` lists the jobs with their `errorClass` |
+| Is the control plane healthy? | `GET /health/ready` (see [Health checks](#health-checks)) |
+| Agent not connecting | `ssh root@<vm-ip> journalctl -u agent-… -f` (the unit name is in the stack outputs) |
+| Game can't reach something | `journalctl -k \| grep 'alchemy-egress drop'` on the VM (see [Outbound traffic](/docs/security#outbound-traffic)) |
+| Game won't start | Panel console; `docker ps -a` and `docker logs` on the VM |
+| API errors | API logs (structured evlog wide events) |
+| Billing state | Polar dashboard (orders, subscriptions, events) and the server's Activity log |
+
+## Health checks
+
+| Endpoint | Answers |
+| --- | --- |
+| `GET /health/live` | `200 {"ok":true}` while the process runs. Use it for liveness probes |
+| `GET /health/ready` | `200` with `HealthReadyDto`, or **`503`** when Mongo doesn't answer within 2 seconds, a background loop (provisioner, scheduler) missed 3 ticks, or the API is draining. Use it for load balancers and alerting |
+| `GET /healthz` on a waker | `200` while the waker runs and polls the control plane, otherwise `503`. Listens on `127.0.0.1:9180` (`WAKER_HEALTH_HOST`, `WAKER_HEALTH_PORT`); the waker firewall doesn't open it |
+
+```json
+{
+  "ok": true,
+  "draining": false,
+  "mongo": { "ok": true, "latencyMs": 3 },
+  "provisioner": { "lastTickAt": "…", "running": 1, "queued": 0, "oldestQueuedAgeSec": null },
+  "scheduler": { "lastTickAt": "…" },
+  "usage": { "pendingOlderThan1h": 0 },
+  "wakers": { "fsn1": 4 },
+  "agents": { "connected": 42, "unreachable": 0 },
+  "state": { "kind": "postgres", "lastBackupAt": "…" }
+}
+```
+
+Alert on `ok: false`, `provisioner.oldestQueuedAgeSec` above a few minutes,
+`usage.pendingOlderThan1h > 0` (Polar isn't accepting usage), a waker whose age is
+above a minute, and `agents.unreachable` growing. `state.lastBackupAt` is the last
+[platform backup](/docs/self-hosting/disaster-recovery#platform-backups) of the
+Alchemy state. The API's evlog events are shipped off the VM when `EVLOG_*` is set.
+
+## Releases and graceful drain
+
+A platform deploy exports each commit into `/mnt/platform/releases/<sha>` and
+switches the `/mnt/platform/current` symlink once `bun install` has finished.
+`.alchemy` and `.alchemy-local` live in `/mnt/platform/shared`, linked into every
+release, so state survives releases.
+
+When the API is stopped (SIGTERM), it **drains** instead of dying mid-deploy:
+
+1. The provisioner stops claiming jobs and `/health/ready` answers `503` with
+   `draining: true`.
+2. Running `alchemy deploy` jobs get up to `PROVISIONER_DRAIN_MS` (default
+   20 minutes) to finish.
+3. Jobs still running after that are aborted and requeued, without counting the
+   attempt, for the next API process.
+
+systemd waits the drain time plus 60 seconds before it kills the API, so a release
+never leaves half-created Hetzner resources behind.
+
+## Image digests
+
+Every catalog game image is pinned by digest in
+`packages/shared/src/games.ts` (`image: "repo@sha256:…"`, plus the tag it came
+from in `imageTag`). A compromised or changed upstream tag can't reach customer VMs
+until you accept the new digest.
+
+- **Weekly bump.** `.github/workflows/image-digests.yml` runs every Monday (and on
+  demand). It resolves each `imageTag`, pulls the new digests for `linux/amd64`,
+  runs the shared and infra tests and opens a pull request,
+  `chore(games): bump pinned game image digests`. Review the upstream changes,
+  merge and deploy.
+- **By hand.** `bun scripts/resolve-image-digests.ts` rewrites `games.ts` with the
+  current digests, `--check` exits with `1` when one is stale, and `--list` prints
+  the pinned images.
+- **Rollout.** A server picks up a new image the next time its agent receives the
+  config: on wake, on redeploy, or when its settings are saved. The container is
+  recreated with the new image on the next restart.
+- **Production agents** with `AGENT_REQUIRE_IMAGE_DIGEST=true` refuse images that
+  aren't pinned and never fall back to a cached image with another digest.
+
+VMs install Docker from Docker's apt repository with a pinned signing key
+fingerprint, and Bun from a pinned release archive checked against its published
+SHA-256 sums, so nothing is piped from `curl` into a shell at boot.
+
+## Fleet and agent rollouts
+
+Operators (verified emails listed in `ADMIN_EMAILS`) see an **Admin** link in the
+web app. `/admin` shows every game VM's agent: build id, whether it's outdated,
+whether it's connected, and a warning badge when the VM's egress rules are missing.
+Everyone else gets a `404` for `/admin` and `/api/admin/*`.
+
+### How the fleet is tracked
+
+- On every connect, the agent reports its version, build id (`AGENT_BUILD_ID`,
+  baked into the bundle), features and egress status. The API stores it on the
+  server (`GameServer.agent`).
+- The API computes the current build id at boot from the agent sources (or takes
+  `AGENT_BUILD_ID`). Agents reporting a different id, or none, are **outdated**;
+  the panel shows owners a **Redeploy** hint (`GameServerDto.agentOutdated`) and
+  `/health/ready` counts them (`agentsOutdated`).
+- Agents with `agent-health` re-check their `ALCHEMY-EGRESS` iptables chain and its
+  `DOCKER-USER` jump every few minutes and report `active`, `missing` or `unknown`
+  (process runtime, no iptables). **Missing** means the game container can reach
+  the metadata service and send SMTP; the `alchemy-egress` timer should restore the
+  rules within 5 minutes. If the warning stays, SSH in and run
+  `systemctl status alchemy-egress`.
+
+### Redeploying the fleet
+
+After a release that changes the agent, **Redeploy outdated** opens a dialog:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| Canary | 5% | The first batch, at least one server |
+| Batch size | 10 | Servers per later batch |
+| Batch interval | 300 s | Wait after a batch finishes before the next starts |
+| Max failures | 20% | A batch with more failures than this halts the rollout |
+| Selector | outdated only | Narrow by game, location or explicit servers |
+
+**Preview** (a dry run) shows the batches without creating jobs. Only running
+servers are redeployed: hibernated servers get the new agent on their next wake
+anyway. A server counts as failed when its `redeploy` job fails or its agent
+doesn't reconnect with the new build within 10 minutes.
+
+The **Rollouts** list shows each batch's progress. **Halt** stops a rollout after
+the current jobs; **Resume** continues it; **Cancel** also cancels the queued jobs
+of later batches. A rollout halted by the failure threshold says so.
+
+For scripts, set `ADMIN_TOKEN` and use the same routes under
+`/internal/admin/v1/fleet/*`:
+
+```bash
+curl -X POST https://api.example.com/internal/admin/v1/fleet/redeploy \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"dryRun": true, "canaryPercent": 5, "batchSize": 20}'
+```
+
+### Provisioner limits
+
+- **Priority.** Customer-visible jobs (deploy, wake, destroy) run first, then
+  background jobs (hibernate, plan changes, network redeploys), then fleet
+  rollouts. A rollout never delays a customer's wake.
+- **Global concurrency.** At most `PROVISIONER_GLOBAL_CONCURRENCY` jobs (default
+  4) run at once across all API instances, using lease documents in
+  `provisioner_slots`.
+- **Hetzner rate limits.** A `429` from the Hetzner API pauses job claiming
+  platform-wide until `Retry-After` (or `RateLimit-Reset`), otherwise with an
+  exponential backoff from 30 seconds to 15 minutes. `/admin` shows the pause.
+
+## Provisioning jobs and their logs
+
+Every deploy, hibernate, wake, redeploy and destroy is a `ProvisionJob` in Mongo.
+Changes to a server's subdomain, extra ports or SFTP setting queue a `redeploy`
+with `scope: "network"`: it keeps the VM's running state and only updates DNS and
+the Firewall.
+
+- **Logs are redacted.** Agent and Hetzner tokens, `DATABASE_URL`, `WAKER_TOKEN`,
+  `ALCHEMY_STATE_URL` and the other platform secrets (raw, URL-encoded and base64)
+  are replaced with `[redacted]` before a line is stored or streamed.
+- **Logs are permission-gated.** Members see job summaries; the full log needs the
+  **Settings** permission or ownership.
+- **Retention.** Succeeded and canceled jobs are deleted **30 days** after they
+  finished, failed jobs after **90 days** (both by Mongo TTL indexes). Copy a log
+  you need for longer support cases before then.
+- Logs keep the last 256 KB of output and are written to Mongo at most every 4
+  seconds while a job runs.
+
+## Common issues
+
+<Accordions>
+<Accordion title="Server stuck in Unreachable">
+The agent missed three 10-second heartbeats. Common causes: the VM was rebooted or is
+out of memory, the agent unit crashed (systemd restarts it after 5 s), or the control
+plane URL isn't reachable from Hetzner. Check `journalctl` on the VM. A
+**Redeploy** recreates the agent unit if it has drifted.
+</Accordion>
+<Accordion title="Deploy fails with a resource limit error">
+Your Hetzner project has hit its server, Volume or Floating IP limit. Ask Hetzner to
+raise it (Project → Limits), then retry from the panel. Set the `HETZNER_LIMIT_*`
+variables so the [capacity gauge](/docs/self-hosting/hetzner-limits#the-capacity-gauge)
+refuses new servers before the limit is hit. The provisioner does not retry
+`resource_limit_exceeded`, because it never clears by itself.
+</Accordion>
+<Accordion title="Deploy fails: resource already exists">
+The provisioner and whoever deployed before used different Alchemy state stores.
+Make sure `ALCHEMY_STATE` / `ALCHEMY_STATE_URL` match everywhere. Each stage's state
+lives under the `gs-<slug>` stage.
+</Accordion>
+<Accordion title="Players can't connect, but the console works">
+Check that the connect address uses the right port. Source games need UDP 27015. On
+the VM, `ip addr` should list the Floating IP. If it doesn't, cloud-init didn't run
+correctly, so **Redeploy**.
+</Accordion>
+<Accordion title="Players see no sleeping server while it's hibernated">
+Check that the location has a waker (`PLATFORM_WAKER_LOCATIONS`), that the API has
+`WAKER_TOKEN`, and that the server has auto-wake on. The server's `wakerServerId`
+should match the waker's Hetzner id. On the waker,
+`ip -4 addr show dev eth0 label eth0:wk` must list the Floating IP, and
+`journalctl` shows assignment polls and wake requests. If the waker VM was replaced,
+hibernate the affected servers again. See [Wakers](/docs/self-hosting/wakers).
+</Accordion>
+<Accordion title="A schedule didn't run">
+Check that it is enabled and look at its next run and last run log on the Schedules
+tab. Runs missed while the API was down are skipped, not replayed. A run with
+"only when no players are online" is marked skipped when someone was playing.
+</Accordion>
+<Accordion title="Disk almost full, or uploads fail with disk_full">
+The agent warns at 85%, 95% and 98% disk usage (an Activity entry, the panel
+banner and the `disk.low` [notification](/docs/panel/notifications)). At 98% it
+refuses uploads, extracts and backups with `507 disk_full`, and a backup also needs
+free space of at least 1.2 times the last backup, or 10% of the Volume. Delete old
+backups (schedules can rotate them with **Keep last**), remove files, or move the
+server to a bigger plan.
+</Accordion>
+<Accordion title="CS2 or TF2 doesn't start: weak RCON password">
+The control plane refuses to start Source games whose public RCON password is empty
+or `changeme`. Set a strong password in **Settings → Startup variables**, or clear
+it to get a generated one. See [RCON passwords](/docs/security#rcon-passwords).
+</Accordion>
+<Accordion title="An agent can't connect after its VM got a new IP">
+With `AGENT_IP_BINDING=true`, an agent token only works from the server's recorded
+IPv4, its IPv6 /64 or its Floating IP. After a manual change of addresses,
+**Redeploy** the server so the control plane records the new ones.
+</Accordion>
+<Accordion title="Usage events aren't reaching Polar">
+`UsageRecord` documents stay `pending` with `attempts`, `nextAttemptAt` and
+`lastError` while Polar rejects or can't be reached. They're retried with
+exponential backoff (up to 6 hours apart), and resends are deduplicated by their
+external id.
+</Accordion>
+<Accordion title="Webhook not received; server stays in Awaiting payment">
+Check the Polar webhook URL (`https://api.<domain>/api/auth/polar/webhooks`), the
+secret (`POLAR_WEBHOOK_SECRET`) and that `order.paid` and `subscription.*` events are
+enabled. Polar's dashboard shows delivery attempts.
+</Accordion>
+</Accordions>
+
+## Costs (Hetzner)
+
+Each running server costs the Hetzner price of its server type, its primary IPv4 and
+its Volume. A hibernated server costs only the Volume. Servers with the
+[Static IP add-on](/docs/static-ip) also cost a Floating IPv4 all the time, which the
+add-on's price covers. Each waker adds one small VM (about €3–4 a month for a
+`cx23`), shared by every server in its network zone. Hetzner bills every VM per
+started hour, which is why usage billing rounds each VM's running time up to whole
+hours. See [Unit economics](/docs/self-hosting/unit-economics) for the full model and
+the margin check.
+
+## Finding orphaned resources
+
+Every game VM is labelled `alchemy-game-cloud/server-id`, `…/game`, `…/plan` and
+`…/slug`, and waker VMs `alchemy-game-cloud/role=waker`, so you can filter by
+label in the Hetzner console. To remove a server's
+infrastructure by hand, run `destroy` with the same `GS_*` environment and stage the
+provisioner used. That way Alchemy's state stays consistent.
+
+## Backups of the platform itself
+
+- **MongoDB:** use your provider's point-in-time backups (`MONGO_HAS_PITR=1`), or
+  the nightly `mongodump` timer of the
+  [platform backups](/docs/self-hosting/disaster-recovery#platform-backups).
+- **Alchemy state:** use Postgres (`ALCHEMY_STATE=postgres`) in production. With
+  `local` state, turn on the platform backups, which copy `.alchemy` to object
+  storage every hour.
+- **Game data:** customer backups live on each server's own Volume. Hetzner Cloud
+  has **no Volume snapshots**, and server snapshots don't include Volumes, so there
+  is no platform-level copy of game data yet.
+
+The full restore procedure is in [Disaster recovery](/docs/self-hosting/disaster-recovery).

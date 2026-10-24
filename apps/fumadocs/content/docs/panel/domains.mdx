@@ -1,0 +1,108 @@
+---
+title: Addresses and domains
+description: Give your server an easy address with a subdomain, or connect your own domain with a TXT check and a CNAME.
+icon: AtSign
+---
+
+Every server gets an address like `mc-ab12cd.play.example.com` when the platform
+has a DNS zone. **Settings → Addresses** lets you pick a nicer one, and connect a
+domain you own. You need the **Settings** permission. Both options are hidden when
+the platform has no DNS zone.
+
+## Subdomain
+
+Type a name, for example `castle`, and your server is reachable at
+`castle.play.example.com`. The field checks availability as you type.
+
+- 3 to 32 characters: lowercase letters, digits and single hyphens, not at the
+  start or end.
+- Some names are reserved (`www`, `api`, `admin`, `play`, `mc`, …), as are names
+  that look like default server addresses (`mc-xxxxxx`).
+- One subdomain per server. **Remove** releases it for others.
+
+Saving updates DNS within a minute. The game keeps running: only the server's DNS
+records change. The old `mc-ab12cd…` address keeps working too, so nobody gets
+locked out.
+
+### Minecraft Java: no port needed
+
+For Minecraft Java, the platform also creates an SRV record,
+`_minecraft._tcp.castle.play.example.com`, pointing at port `25565`. Players type
+just `castle.play.example.com`; the game finds the port by itself. Bedrock and the
+Source games don't use SRV records, so their address keeps the port when it isn't
+the default.
+
+## Custom domains
+
+To use a domain you own, like `play.example.org`:
+
+<Steps>
+<Step>
+
+### Add the domain
+
+Under **Custom domains**, enter the hostname and click **Add**. Up to three
+domains per server. Domains inside the platform's own zone can't be added; use a
+subdomain for those.
+
+</Step>
+<Step>
+
+### Create the TXT record
+
+At your DNS provider, create the record the panel shows, proving the domain is
+yours:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| TXT | `_alchemy-verify.play.example.org` | `alchemy-verify=<token>` |
+
+</Step>
+<Step>
+
+### Point the domain at your server
+
+Create a CNAME from your domain to the server's platform address (the panel
+shows the exact value, for example `mc-k3j9x2a1.play.example.com`):
+
+| Type | Name | Value |
+| --- | --- | --- |
+| CNAME | `play.example.org` | `mc-k3j9x2a1.play.example.com` |
+
+Point the CNAME at the platform address, **not** at your subdomain (`castle.play.example.com`).
+A subdomain can be released and claimed by someone else, so the platform no longer accepts it
+as a CNAME target.
+
+<Callout type="warn">
+If you connected a domain before this change and its CNAME points at your subdomain, re-point
+it to the platform address shown in the panel. Until then the domain shows as
+**Misconfigured**, and a verified domain fails after 3 daily checks in a row.
+</Callout>
+
+At the zone apex (`example.org` itself) most providers don't allow a CNAME; use an
+A record with the server's IP instead. The panel lists the extra SRV record to
+create when your game runs on a non-default port.
+
+</Step>
+<Step>
+
+### Verify
+
+The platform checks pending domains every 5 minutes. **Verify now** checks right
+away. DNS changes can take a while to spread.
+
+</Step>
+</Steps>
+
+| Status | Meaning |
+| --- | --- |
+| Pending | The TXT record isn't visible yet |
+| Misconfigured | The TXT record is right, but the domain doesn't point at the server yet |
+| Verified | Shown as the server's connect address |
+| Failed | Not verified within 7 days, or the records disappeared (3 daily checks in a row) |
+
+Verified domains are re-checked daily. While a custom domain is verified, the panel
+shows it as the **connect address**; otherwise the subdomain, then the default
+address.
+
+The [public status page](/docs/panel/public-status) uses the subdomain as its link.

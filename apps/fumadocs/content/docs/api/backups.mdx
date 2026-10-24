@@ -1,0 +1,101 @@
+---
+title: Backups
+description: List, create, copy offsite, download, restore and delete data directory snapshots.
+icon: Archive
+---
+
+Every route needs the `backups` permission.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/servers/:id/backups` | | `BackupsResponse` |
+| POST | `/api/servers/:id/backups` | `{ name: string, offsite?: boolean }` | `BackupRecordDto` |
+| POST | `/api/servers/:id/backups/:backupId/offsite` | | `BackupRecordDto` (copy a local backup offsite) |
+| GET | `/api/servers/:id/backups/:backupId/download` | | `302` to a presigned URL (offsite copies) |
+| POST | `/api/servers/:id/backups/:backupId/restore` | | `{ ok: true }` |
+| DELETE | `/api/servers/:id/backups/:backupId?scope=local\|remote\|all` | | `{ ok: true }` |
+
+```ts
+interface BackupsResponse {
+  agentOnline: boolean; // false while the server is asleep: local entries are the last known list
+  backups: BackupRecordDto[];
+  offsite: {
+    enabled: boolean;
+    reason: "not_configured" | "agent_outdated" | "plan_no_slots" | null;
+    slots: number;
+    slotsUsed: number;
+    retentionDays: number;
+  };
+}
+
+interface BackupRecordDto {
+  id: string;
+  name: string;
+  status: "creating" | "ready" | "failed" | "restoring" | "uploading" | "fetching";
+  location: "local" | "remote" | "both";
+  sizeBytes: number;
+  sha256: string | null;
+  createdAt: string; // ISO 8601
+  createdBy: { id: string; name: string } | null;
+  scheduleId: string | null; // set when a schedule's backup step created it
+  localVerifiedAt: string | null; // when the agent last listed the local copy
+  remote: { uploadedAt: string; expiresAt: string | null } | null;
+  error: string | null;
+}
+```
+
+The exact schemas are in the [generated reference](/docs/api/reference/backups).
+
+<Callout type="info" title="v3 clients">
+  Older clients read only `backups[].id`, `name`, `status`, `sizeBytes` and
+  `createdAt` from this response. `createdAt` is now an ISO string (it was
+  milliseconds since the epoch on v3 APIs); `new Date(value)` accepts both.
+</Callout>
+
+## Creating
+
+- `POST /backups` returns right away with `status: "creating"`. Progress is pushed
+  as `backup` and `backupRecord` frames on the [WebSocket](/docs/api/websocket), or
+  you can poll the list.
+- `offsite` defaults to `true` when offsite backups are enabled for the server.
+  The copy starts once the local archive is ready (`status: "uploading"`, then
+  `location: "both"`).
+- Only one backup operation (create or restore) runs at a time. Starting another
+  returns `409 busy`.
+- A server keeps up to 20 local backups. Backup steps of
+  [schedules](/docs/api/schedules) rotate their own backups with `keepLast`, and
+  with `offsite: true` they also copy offsite, replacing the schedule's oldest
+  offsite copy when the slots are full.
+- Before it starts, a backup needs free space of at least 1.2 times the last
+  backup's size, or 10% of the Volume, whichever is more; otherwise it fails with
+  `413 too_large`. At 98% disk usage backups, uploads and extracts are refused with
+  `507 disk_full`.
+
+## Offsite
+
+| Situation | Answer |
+| --- | --- |
+| The platform has no bucket | `409 offsite_disabled` |
+| The agent predates offsite backups | `409 agent_outdated` |
+| Every offsite slot is used (manual copy) | `409 backup_slots_full` |
+
+The list works while the server is hibernated (`agentOnline: false`): local
+entries come from the last list the agent reported, offsite copies from the
+platform's records.
+
+`GET …/download` answers `302 Found` with a `Location` that is valid for 15
+minutes and downloads the archive as an attachment. Follow redirects in your
+client (`curl -L`). It works while the server is asleep.
+
+## Restoring
+
+Restoring stops the game, swaps in the snapshot (rolling back on failure) and
+restarts the game if it was running. For an offsite-only backup, the agent first
+downloads it from the bucket (`status: "fetching"`) and verifies its size and
+SHA-256. That needs the server awake: while it's hibernated the route answers
+`409 agent_offline`.
+
+## Deleting
+
+`scope` picks which copy to delete: `local`, `remote` or `all` (default).
+Deleting the last copy removes the backup from the list.

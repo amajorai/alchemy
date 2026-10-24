@@ -1,0 +1,12 @@
+hostname: Legacy CS:GO
+version : 1.38.8.1/13881 1575/8853 secure  [G:1:4206541] 
+udp/ip  : 0.0.0.0:27015  (public ip: 203.0.113.8)
+os      :  Linux
+type    :  community dedicated
+map     : de_mirage
+players : 1 humans, 1 bots (20/0 max) (not hibernating)
+
+# userid name uniqueid connected ping loss state rate adr
+# 2 1 "Ace" STEAM_1:0:123456 12:34 30 0 active 196608 198.51.100.4:27005
+#3 2 "Bot Joe" BOT active 64
+#end

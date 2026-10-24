@@ -1,0 +1,61 @@
+---
+title: "Minecraft: Bedrock Edition"
+description: Cross-play server for console, mobile and Windows players, using the itzg/minecraft-bedrock-server image.
+icon: Smartphone
+---
+
+<GameFacts game="minecraft-bedrock" />
+
+The digest the platform actually pulls is [pinned](/docs/self-hosting/operations#image-digests).
+Image docs: [itzg/docker-minecraft-bedrock-server](https://github.com/itzg/docker-minecraft-bedrock-server).
+
+## Minecraft EULA
+
+Before a Bedrock server can start, its owner must accept the
+[Minecraft End User License Agreement](https://aka.ms/MinecraftEULA). The deploy
+wizard has a checkbox for it; servers created before the checkbox existed ask once
+before their next restart or redeploy. See [Minecraft EULA](/docs/legal/minecraft-eula).
+
+## Ports
+
+<GamePorts game="minecraft-bedrock" />
+
+In the Bedrock client, open **Servers → Add Server**. Enter the host part of the
+connect address as **Server Address** and `19132` as **Port**.
+
+## Startup variables
+
+<GameVariables game="minecraft-bedrock" />
+
+Pin `VERSION` if your players' clients lag behind. The platform always sets
+`TZ=UTC`, and `EULA=TRUE` once the EULA has been accepted.
+
+## Config files
+
+| Shortcut | Path |
+| --- | --- |
+| server.properties | `server.properties` |
+| Allowlist | `allowlist.json` |
+| Permissions | `permissions.json` |
+
+## Tips
+
+- **Console players:** Xbox, PlayStation and Switch can't add custom servers
+  directly. Players usually join through a Friends-list relay or a DNS-redirect
+  service. Mobile and Windows players can add the server normally.
+- **Allowlist:** set `allow-list=true` in `server.properties` and add players with
+  `allowlist add <gamertag>` in the console.
+- **Worlds:** worlds live in `worlds/<level-name>/`. Upload a `.mcworld` (it's a zip
+  file), rename it to `.zip`, extract it into `worlds/`, and set `level-name`.
+- **Behaviour and resource packs:** upload them to `behavior_packs/` and
+  `resource_packs/`, then reference them in the world's
+  `world_behavior_packs.json` and `world_resource_packs.json`.
+- **Hibernation:** Bedrock doesn't report player counts, so hibernate it by hand
+  from the panel, the mobile app or the API when you're done playing.
+
+Something wrong? See [Troubleshooting Minecraft Bedrock](/docs/troubleshooting/minecraft-bedrock).
+
+<Callout type="info">
+  NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR
+  MICROSOFT.
+</Callout>

@@ -1,0 +1,148 @@
+---
+title: Launch runbook
+description: The staged path from an empty Hetzner account to paying customers, with the checks and exit criteria for every stage.
+icon: ListChecks
+---
+
+Launch in stages. Each stage has checks that must pass before the next one starts.
+Don't skip ahead: most launch failures are capacity, limits and wiring, not code.
+
+**Launch scope:** EU only (fsn1, nbg1, hel1); Spark, Ember, Blaze and Colossus plus
+the Static IP add-on; the <Fact name="trialFreeHours" /> trial behind a verified email and
+Turnstile; sold-out gating on. US and Singapore stay waitlist-only.
+
+## Stage 0: account and model (14 days before launch)
+
+- Create two Hetzner projects, **platform** and **customers**, each with its own
+  read/write token (`HCLOUD_TOKEN` / `PLATFORM_HCLOUD_TOKEN` and
+  `PROVISIONER_HCLOUD_TOKEN`). See [Hetzner & Alchemy](/docs/self-hosting/hetzner-and-alchemy).
+- File the [limit-increase request](/docs/self-hosting/hetzner-limits#raise-the-limits-at-least-14-days-before-launch)
+  and pay the first invoice.
+- DNS: the platform zone stays in the platform project. Delegate `play.<domain>` to
+  a zone in the **customer** project and use it as `GS_DNS_ZONE`.
+- Run both checks until they are green, then create the Polar prices from the
+  result:
+  ```bash
+  HCLOUD_TOKEN=… bun scripts/hetzner-preflight.ts
+  HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts
+  ```
+- Prove the account can create servers: create and delete one `cx23` in nbg1 and one
+  CPX in hel1 by hand (`hcloud server create …`).
+- Legal: fill `LEGAL_COMPANY_NAME`, `LEGAL_JURISDICTION`, `LEGAL_CONTACT_EMAIL` and
+  `LEGAL_EFFECTIVE_DATE`, and have counsel review the four documents.
+
+**Exit:** blockers B1–B10 merged, CI green, legal text reviewed by counsel.
+
+## Stage 1: control plane only
+
+Deploy the [Platform stack](/docs/self-hosting/platform-stack) with:
+
+| Setting | Value |
+| --- | --- |
+| `PLATFORM_LOCATION` | `nbg1` |
+| `PLATFORM_SERVER_TYPE` | `cpx32` |
+| `PLATFORM_SSH_ALLOWED_CIDRS` | the operator / CI range |
+| `ALCHEMY_STATE` | `postgres`, or local state with S3 backups |
+| `PROVISIONER_HCLOUD_TOKEN` | the customer project's token |
+| `RESEND_API_KEY`, `EMAIL_FROM` | set |
+| `PLATFORM_DOCS_HOST` | e.g. `docs.<domain>` |
+
+Then deploy the [CustomerBase stack](/docs/self-hosting/shared-firewalls) (shared
+Firewalls and the golden snapshot).
+
+Checks:
+
+- `cloud-init status` on the control VM reports `done`; `bun --version` is `1.4.2`;
+  Caddy and every unit are active.
+- `https://api.<domain>/health/ready`, `https://app.<domain>` and
+  `https://docs.<domain>` serve valid TLS.
+- A sign-up email arrives.
+- The web app's Docs links open the docs site, not localhost.
+
+## Stage 2: one waker
+
+- Set `PLATFORM_WAKER_LOCATIONS=nbg1` and `WAKER_TOKEN`, then redeploy.
+- The waker shows up in the registry within 15 seconds (`wakerLocations` in
+  `GET /api/catalog`).
+- By hand, check that a Floating IP homed in hel1 or fsn1 can be assigned to this
+  waker, and that the waker can take an IP from the customer project (see the
+  projects note on [Wakers](/docs/self-hosting/wakers)).
+
+## Stage 3: one server per game in nbg1
+
+Use an internal account with billing in test mode (Polar sandbox). Create:
+
+| Game | Plan | Static IP |
+| --- | --- | --- |
+| Minecraft Java | Spark | yes |
+| Minecraft Bedrock | Spark | yes |
+| TF2 | Ember | yes |
+| CS2 (with a GSLT) | Blaze | yes |
+| Minecraft Java | Spark | **no** |
+
+`scripts/launch-smoke.ts` automates most of this against the real API (it creates real
+servers and costs money, so it refuses to run without `--confirm-real-servers`):
+
+```bash
+SMOKE_API_URL=https://api.<domain> SMOKE_API_KEY=agc_… SMOKE_CS2_GSLT=… \
+  bun scripts/launch-smoke.ts --confirm-real-servers --location nbg1
+```
+
+For each server, check:
+
+1. **Create:** time from create to agent connected, and read the cloud-init timings.
+2. **On the VM:** `ip -4 addr` includes the Floating IP; the `ALCHEMY-EGRESS` chain is
+   jumped to from `DOCKER-USER`; `curl ifconfig.me` from the container returns the
+   Floating IP; 169.254.169.254 and outbound port 25 are blocked from the container.
+3. **From outside:** join through `<slug>.<zone>` and through the raw IP; tcp/22 is
+   closed to everyone but the control plane; Steam `GetServersAtAddress` lists the
+   Floating IP (TF2, CS2).
+4. **Hibernate:** write a marker file first. The IP moves to the waker: the Java MOTD
+   says "Sleeping", Bedrock answers pings, A2S says "[Sleeping]". Status pings don't
+   wake the server.
+5. **Join to wake:** wake p95 is under 90 seconds with the snapshot, and the marker
+   file is intact.
+6. **Plan change while hibernated:** the Volume grows.
+7. **Destroy:** `hcloud server list -l alchemy-game-cloud/slug=<slug>` (and the same
+   for volumes and floating IPs) shows nothing left over. Shared Firewalls stay.
+
+For the server without the add-on: no Floating IP exists, the hostname follows the
+new IP after a wake, and the auto-wake switch is disabled.
+
+Billing checks:
+
+- Usage mode bills 60 minutes for a 10-minute wake.
+- The `static_ip` meter runs while the add-on is on.
+- A trial server stops at <Fact name="trialFreeHours" /> and never gets a Floating IP.
+- A usage account below the minimum gets one `gameserver.minimum` event after month
+  end, and the invoice totals <Fact name="usageMinimumMonthly" />.
+
+## Stage 4: soak
+
+- Create 10 servers at once and run 3 hibernate/wake cycles on each.
+- Record API calls per deploy (from `RateLimit-Remaining`), job failure classes and
+  wake p95.
+- Compare the Firewall, Floating IP and Volume counts against the limits in the
+  [capacity gauge](/docs/self-hosting/hetzner-limits#the-capacity-gauge).
+- Run the chaos and load suites against staging.
+
+## Stage 5: other EU locations
+
+Repeat stage 3 for Minecraft Java only, in fsn1 and then hel1, depending on what the
+preflight shows in stock. US and Singapore stay waitlist-only.
+
+## Stage 6: go-live gates
+
+All of these must be true:
+
+- [ ] A [restore drill](/docs/self-hosting/disaster-recovery) has passed.
+- [ ] The abuse mailbox has an owner and an on-call rotation.
+- [ ] The capacity gauge alerts at <Fact name="capacityAlert" /> (all `HETZNER_LIMIT_*` set).
+- [ ] The status page is live (`STATUS_PAGE_URL`), subscribed to Hetzner's status.
+- [ ] Support email and Discord are staffed (`SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`).
+- [ ] Existing Inferno/Titan customers have had 30 days' notice of the new lineup.
+- [ ] Nightly CI has been green for 7 days.
+- [ ] `check-unit-economics` passes against live prices on launch day.
+
+**Launch.** Then keep the daily preflight and weekly unit-economics jobs running, and
+re-check prices whenever Hetzner announces a change.

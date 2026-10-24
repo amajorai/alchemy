@@ -1,0 +1,17 @@
+{
+  "title": "API reference",
+  "pages": [
+    "index",
+    "api-keys",
+    "servers",
+    "files",
+    "backups",
+    "members",
+    "schedules",
+    "players",
+    "mods",
+    "notifications",
+    "websocket",
+    "reference"
+  ]
+}

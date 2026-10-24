@@ -1,0 +1,45 @@
+---
+title: Getting help
+description: Where to ask for help, what to include, and where to check whether the platform itself has a problem.
+icon: LifeBuoy
+---
+
+## Before you ask
+
+1. Check the [platform status page](#status-page). If Hetzner or the platform has an
+   incident, your server may be affected too.
+2. Look up the symptom in [Troubleshooting](/docs/troubleshooting). Most problems
+   (can't connect, crash loops, stuck installs, CS2 without a GSLT) are solved there.
+3. Read the server's **Activity** log and the latest job log in the panel. They
+   usually name the cause.
+
+## Contact support
+
+The web app's **Support** page (`/support`) lists the support email address and the
+community Discord when the operator has set them up. The same links appear in the
+footer.
+
+In the server panel, **Get help** copies a diagnostics block to your clipboard:
+server id, game, plan, location, status, agent version and the latest job. Paste it
+into your message. It contains no passwords or tokens.
+
+Include:
+
+- what you expected and what happened instead;
+- when it started, and what you changed just before;
+- the diagnostics block, or at least the server id;
+- for connection problems, the exact address players use and the error they see.
+
+Never send your password, RCON password, GSLT or API keys. Support never asks for
+them.
+
+## Status page
+
+The operator publishes a public status page (for example `status.<domain>`),
+linked from the web app's footer, the Support page and the panel's error screens.
+It shows incidents with the control plane, the wakers and Hetzner.
+
+## Security issues
+
+Report vulnerabilities privately to the security contact in the web app's
+`/.well-known/security.txt`, not on Discord. See [Security](/docs/security).

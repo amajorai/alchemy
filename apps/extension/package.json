@@ -5,16 +5,18 @@
   "description": "manifest.json description",
   "type": "module",
   "scripts": {
-    "dev": "wxt --port 5555",
-    "dev:firefox": "wxt -b firefox",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox",
-    "zip": "wxt zip",
-    "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
-    "postinstall": "wxt prepare"
+    "dev": "wxt --port 5555",
+    "dev:firefox": "wxt -b firefox",
+    "postinstall": "wxt prepare",
+    "test": "bun test",
+    "zip": "wxt zip",
+    "zip:firefox": "wxt zip -b firefox"
   },
   "dependencies": {
+    "@alchemy/shared": "workspace:*",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },

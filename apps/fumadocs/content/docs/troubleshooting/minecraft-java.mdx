@@ -1,0 +1,65 @@
+---
+title: "Minecraft: Java Edition"
+description: Fix Minecraft Java servers players can't join, EULA prompts, crash loops, out-of-memory errors and ports.
+icon: Pickaxe
+---
+
+## The server won't start: "Minecraft EULA not accepted"
+
+The server's owner hasn't accepted the [Minecraft EULA](/docs/legal/minecraft-eula)
+yet. The panel shows a prompt on the server; accept it (Power permission) and press
+**Start**. In the mobile app or the browser extension, open the server in the web
+panel to accept. Start, restart, redeploy, reinstall and version changes answer
+`eula_required` until then.
+
+## Players can't join
+
+| Client message | Cause | Fix |
+| --- | --- | --- |
+| `Can't connect to server` / `Connection refused` | The game isn't running, or the address is old | Check **Running** in the panel; copy the address again (without the [Static IP add-on](/docs/static-ip) the IP changes on wake) |
+| `Connection timed out` | Server hibernated without wake-on-connect, or wrong port | Wake it; use the hostname with port 25565 (or none) |
+| `Server is waking up, retry in ~60s` | A join woke the server (wake-on-connect) | Wait a minute and join again |
+| `Outdated client` / `Outdated server` | Version mismatch | Set `VERSION` to the players' version, or have players switch version in the launcher |
+| `You are not white-listed on this server` | The whitelist is on | `whitelist add <name>` in the console |
+| `Failed to verify username` | `ONLINE_MODE=true` but the player isn't signed in to a Microsoft account | Players must use a legitimate, signed-in client |
+
+Then work through the general [cannot connect](/docs/troubleshooting#players-cant-connect)
+checklist.
+
+## Crash loops
+
+Look at the console lines just before the exit:
+
+- **`java.lang.OutOfMemoryError`** or the process `Killed`: the plan's memory is
+  too small for the mods, plugins or view distance. Lower `view-distance` in
+  `server.properties`, remove heavy mods, or move to a bigger plan. The heap
+  (`MEMORY`) is set from the plan automatically; don't set `-Xmx` yourself.
+- **`Mod … requires …` / `Missing mods`**: a mod's dependency or loader version is
+  missing. Check `TYPE` matches the mods (Fabric mods don't run on Forge).
+- **A plugin fails to enable** (Paper/Purpur): move the newest `.jar` out of
+  `plugins/`.
+- **`Failed to load level` / chunk errors**: a world from a newer version, or a
+  corrupted world. Restore a backup.
+- **After changing `VERSION`**: worlds can't be downgraded. Restore the backup you
+  took before the change.
+
+See [The server keeps crashing](/docs/troubleshooting#the-server-keeps-crashing-crash-loop).
+
+## Slow or laggy
+
+- Plans use shared vCPUs. Heavy modpacks need **Blaze** or **Colossus**.
+- Pre-generate the world with a plugin such as Chunky; generating chunks on the fly
+  is the most common cause of lag.
+- Check the **Metrics** tab for CPU and memory over time.
+
+## My edits to server.properties are lost
+
+The image rewrites some keys (`motd`, `difficulty`, `max-players`, …) from startup
+variables on every start. Change those through **Startup variables**.
+
+## Ports
+
+<GamePorts game="minecraft-java" />
+
+Plugins that need their own port (Dynmap, BlueMap, Simple Voice Chat, Geyser)
+need an [extra port](/docs/panel/extra-ports), set in the plugin's config.

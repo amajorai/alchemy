@@ -1,0 +1,87 @@
+---
+title: Legal and your data
+description: Terms, privacy, acceptable use and refunds, how consent works, and the third parties that process your data.
+icon: Scale
+---
+
+The legal documents live on the web app, so they always match the version you
+accept:
+
+| Document | Web page | What it covers |
+| --- | --- | --- |
+| Terms of Service | `/legal/terms` | The agreement between you and the operator |
+| Privacy Policy | `/legal/privacy` | What personal data is stored, why, for how long, and who processes it |
+| Acceptable Use Policy | `/legal/acceptable-use` | What you may not run on a server |
+| Refund Policy | `/legal/refunds` | When payments are refunded |
+
+The footer of the web app links all four under **Legal**.
+
+## Consent
+
+- **Sign-up** has a required checkbox: you accept the Terms of Service and the
+  Privacy Policy. The account stores the version you accepted and when.
+- The documents are versioned together. The current version is
+  **<Fact name="legalVersion" />**.
+- When the version changes, the web app asks you to accept the new version the next
+  time you sign in. Until you do, you can still use and manage your existing
+  servers, but creating servers, checkouts, plan changes and Static IP changes are
+  refused with `consent_required`. The mobile app and the browser extension send
+  you to the web app to accept.
+
+## Acceptable use, in short
+
+The Acceptable Use Policy is the binding text. In short, you may not use a server
+for:
+
+- cryptocurrency mining;
+- attacks, scanning, or proxy and VPN traffic for others;
+- spam (outbound mail ports are blocked by default anyway);
+- illegal content;
+- creating several accounts to get more free trials.
+
+You must also follow the license of every game you run, such as the
+[Minecraft EULA](/docs/legal/minecraft-eula) and Valve's terms for Steam game
+servers. Breaking the policy can get a server suspended without refund.
+
+## Who processes your data
+
+The platform uses these third parties. The Privacy Policy lists them with what each
+one processes:
+
+| Processor | Purpose |
+| --- | --- |
+| Hetzner | Servers, storage, DNS |
+| Polar | Payments and invoices |
+| Resend | Transactional email |
+| Google (Gemini API) | AI server assistant, only when you use it |
+| Modrinth / CurseForge | Mod and modpack search |
+| Cloudflare Turnstile | Bot protection on sign-ups and public wake buttons |
+
+## Your data
+
+- **Export:** download everything stored about your account as JSON. See
+  [Your account](/docs/account#export-your-data).
+- **Deletion:** delete your account, its servers and its data, with a
+  <Fact name="accountDeletionGraceDays" /> grace period. See
+  [Your account](/docs/account#delete-your-account).
+
+## For operators
+
+The texts are **templates**. Have counsel review them before you take payments.
+They contain four placeholders filled from environment variables on the web app
+and the API:
+
+| Placeholder | Variable |
+| --- | --- |
+| `{{COMPANY_NAME}}` | `LEGAL_COMPANY_NAME` |
+| `{{JURISDICTION}}` | `LEGAL_JURISDICTION` |
+| `{{CONTACT_EMAIL}}` | `LEGAL_CONTACT_EMAIL` |
+| `{{EFFECTIVE_DATE}}` | `LEGAL_EFFECTIVE_DATE` |
+
+An unset placeholder stays visible as `{{NAME}}`. Every page shows the banner
+"Template — review with counsel before relying on this text." in non-production
+builds, and in production while any placeholder is unset.
+
+When you change any document's text materially, bump `LEGAL_VERSION` in
+`packages/shared/src/legal.ts` (`YYYY-MM-DD`, or `YYYY-MM-DD.n` for a second change
+on one day). Every user is then asked to consent again.

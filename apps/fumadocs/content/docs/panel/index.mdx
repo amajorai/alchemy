@@ -1,0 +1,85 @@
+---
+title: Panel overview
+description: A tour of the server panel, including status, power, stats, settings and activity.
+icon: LayoutDashboard
+---
+
+Open a server from **Servers** to get to its panel. The header always shows:
+
+- **Status:** where the infrastructure is in its lifecycle (see below).
+- **Power state:** what the game process is doing while the VM is online:
+  _Installing_, _Starting_, _Running_, _Stopping_, _Stopped_ or _Crashed_.
+- **Connect address**, with a copy button.
+- **Power buttons:** Start, Stop, Restart and Kill. **Hibernate** or **Wake**
+  appears depending on the status.
+
+## Tabs
+
+| Tab | What it does |
+| --- | --- |
+| Overview | Connect card, getting-started checklist, [metrics history](/docs/panel/metrics) and the deployments (the full log needs **Settings**) |
+| [Console](/docs/panel/console) | Live output and command input |
+| [Files](/docs/panel/files) | File manager, uploads, archives, pull from URL and the editor. [SFTP](/docs/panel/sftp) for your own client |
+| [Backups](/docs/panel/backups) | Create, restore, download and delete local and offsite snapshots |
+| [Worlds](/docs/panel/worlds) | Minecraft worlds: switch, reset, import, download, delete |
+| [Schedules](/docs/panel/schedules) | Cron-scheduled restarts, commands, backups, hibernation and wake-ups |
+| [Players](/docs/panel/players) | Online players, kick, ban, op, whitelist, and the list files |
+| [Mods](/docs/panel/mods) | Plugins and mods from Modrinth, Hangar and Spigot, modpacks from Modrinth, CurseForge and FTB, Steam Workshop maps |
+| [Settings](/docs/panel/startup-variables) | Name, startup variables, [Minecraft version](/docs/panel/versions), auto-hibernate, auto-wake, [addresses and domains](/docs/panel/domains), [extra ports](/docs/panel/extra-ports), [SFTP](/docs/panel/sftp), [public status page](/docs/panel/public-status), [plan](/docs/billing#changing-plans), [members](/docs/panel/members), [notifications](/docs/panel/notifications), reinstall, delete |
+| Activity | Audit log of power actions, file changes, backups, billing and hibernation, with who did it (a person, an API key, a schedule, SFTP or the waker) |
+| [AI assistant](/docs/panel/ai-assistant) | Chat with an assistant that can read logs and files and run actions |
+
+Members of a shared server only see the tabs their [permissions](/docs/panel/members)
+allow. The file editor warns before you switch tabs or navigate away with unsaved
+changes.
+
+## Server status
+
+| Status | Meaning |
+| --- | --- |
+| Awaiting payment | Created, waiting for the Polar checkout |
+| Queued | Paid; a provisioning job is waiting to run |
+| Provisioning | Alchemy is creating the Hetzner resources |
+| Installing | VM up and agent connected; the game is downloading |
+| Online | VM up and agent connected (the game's power state is shown separately) |
+| Hibernating | The VM is being removed; Volume and IP are kept |
+| Hibernated | Only the Volume and IP exist. Wake it to play |
+| Waking | The VM is being recreated from the hibernated Volume |
+| Unreachable | The VM should be up but the agent has missed heartbeats (30 s) |
+| Suspended | The subscription lapsed; the server is hibernated and locked |
+| Error | A provisioning job failed. The job log shows why. Retry from the panel |
+
+## Live stats
+
+The agent samples the container every few seconds and streams the results:
+
+- **CPU:** percent of one core, so 250% means 2.5 cores busy.
+- **Memory:** container memory against the game's limit (plan RAM minus about 768 MB).
+- **Disk:** Volume usage against Volume size. A banner appears at 85%, 95% and 98%
+  (see [When the disk fills up](/docs/panel/backups#when-the-disk-fills-up)).
+- **Players:** online and max, from Server List Ping (Minecraft Java) or Steam A2S
+  (TF2 and CS2).
+- **Network:** received and transmitted bytes since the container started.
+
+## Other clients
+
+- **Mobile app (iOS and Android):** server list with pull-to-refresh (shared
+  servers carry a **Shared** badge, free servers their remaining hours), live
+  status and stats, power, hibernate and wake, copy address, a live console with
+  command history, a Players tab with kick, **Complete payment** for unpaid servers
+  and a banner while a plan change runs. The server screen also shows recent
+  provisioning jobs, a low-disk banner, a free-trial banner, an "update available"
+  hint when the server's agent is outdated, a link to the
+  [public status page](/docs/panel/public-status) when it's published and, for
+  owners, the game's plans cheapest first with the recommended plan. Controls you
+  don't have permission for are hidden.
+- **Browser extension (Chrome and Firefox):** toolbar badge with the number of
+  running servers, a popup with status badges, a **Shared** badge, a chip with the
+  free hours left on trial servers, copy address, Start, Stop, Restart and Wake
+  buttons (with the Power permission), a "Wakes on join" footer for hibernated
+  servers with auto-wake, the latest provisioning job of servers that are changing
+  or failed, and **Complete payment**. With no servers yet, it lists the
+  recommended plan of each game and opens the deploy wizard with it. It reuses your
+  web session. Set the API and web URLs in its options page if you self-host.
+- **Your own scripts:** create a personal [API key](/docs/api/api-keys) under
+  **Account → API keys**.

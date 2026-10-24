@@ -1,0 +1,54 @@
+---
+title: AI assistant
+description: A server-admin assistant that reads your console, files and stats, and can fix things for you.
+icon: Bot
+---
+
+Every server has an **AI assistant** tab. It already knows your game, plan, status,
+config file locations and startup variables. It can use tools to look at the live
+server before it answers.
+
+## What it can do
+
+| Tool | Purpose | Permission |
+| --- | --- | --- |
+| `readConsole` | Read recent console output, for example to diagnose a crash | View console |
+| `getStats` | Check CPU, memory, disk and player counts | View console |
+| `listFiles` / `readFile` | Inspect folders and config files | View files |
+| `writeFile` | Edit config files; it reads a file before rewriting it | Edit files |
+| `runConsoleCommand` | Run a console command | Run commands |
+| `power` | Start, stop, restart or kill the server | Power |
+| `listPlayers` | See who is online | Players |
+| `listSchedules` | Read the server's scheduled tasks | Schedules |
+| `searchMods` | Search Modrinth for compatible plugins and mods (read-only) | Mods |
+
+On a [shared server](/docs/panel/members), the assistant only gets the tools the
+member's permissions allow. Tools they lack are never offered to the model, and it
+tells the member which capabilities are turned off.
+
+Before a destructive action, such as overwriting config, stopping the server, or
+commands like `stop`, `kick`, `ban` or `op`, it explains what it's about to do.
+It never repeats secrets it finds in files, such as RCON passwords or tokens.
+
+## Example prompts
+
+- "Why did my server crash a few minutes ago?"
+- "Set the view distance to 8 and restart."
+- "Is anything using too much memory? Suggest JVM or plugin changes."
+- "Make this a 5v5 competitive server with overtime enabled."
+- "Add Steve to the whitelist and make him an operator."
+
+## Limits
+
+- Tool calls go through the same rate limits as the panel (console commands and file
+  operations per user).
+- Files larger than about 60,000 characters are truncated when read.
+- Everything the assistant does is recorded in the **Activity** log, just like your
+  own actions.
+- The assistant is available when the platform has an AI provider configured
+  (`GOOGLE_GENERATIVE_AI_API_KEY`). Without one, the tab shows that it's unavailable.
+
+<Callout type="warn">
+  The assistant can make mistakes. Read its plan before you confirm destructive
+  changes, and keep [backups](/docs/panel/backups).
+</Callout>

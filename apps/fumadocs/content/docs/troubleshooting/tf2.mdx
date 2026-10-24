@@ -1,0 +1,53 @@
+---
+title: Team Fortress 2
+description: Fix TF2 servers players can't find or join, GSLT and server browser issues, crash loops and ports.
+icon: Crosshair
+---
+
+## Players can't join
+
+1. Make sure the console shows the server started (`VAC secure mode is activated`
+   or the map loaded) and the panel shows **Running**.
+2. Join with the developer console: `connect <host>:27015`. If that works, the server
+   is fine and the problem is the server browser (see below).
+3. **Join password:** with `SRCDS_PW` set, players need
+   `connect <address>; password <pw>`.
+4. **The IP changed:** without the [Static IP add-on](/docs/static-ip), each wake gives
+   the server a new IP and Steam favourites break. Favourite the hostname instead.
+5. Work through the general [cannot connect](/docs/troubleshooting#players-cant-connect)
+   checklist.
+
+## Not listed in the server browser
+
+TF2 accepts internet players without a GSLT, but the **public server browser** only
+lists servers logged in with one:
+
+1. Create a token for app id **440** at
+   [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers).
+2. Paste it into `SRCDS_TOKEN` (**Steam GSLT**) and restart.
+3. Check `SRCDS_REGION` (`255` = world) and that `sv_lan` is `0` in `server.cfg`.
+4. Listings take a few minutes to appear after a restart.
+
+The same GSLT errors as CS2 apply: one token per server, and a banned or mistyped
+token stops the Steam login. See the [GSLT table](/docs/troubleshooting/cs2#gslt-problems).
+
+## Crash loops
+
+- **SourceMod or Metamod after a TF2 update:** update both, or move `tf/addons` aside
+  to start vanilla.
+- **A bad plugin:** move the newest `.smx` from `tf/addons/sourcemod/plugins/` to
+  `disabled/`.
+- **Custom map errors:** a missing or corrupt `.bsp` named as the start map stops the
+  server on boot. Set `SRCDS_STARTMAP` back to `ctf_2fort`.
+
+See [The server keeps crashing](/docs/troubleshooting#the-server-keeps-crashing-crash-loop).
+
+## Auto-hibernate doesn't trigger
+
+The player count comes from the Steam A2S query. Bots count as players, so a server
+filled with bots never looks idle. Kick bots (`tf_bot_kick all`) or set
+`tf_bot_quota 0` when you want it to sleep.
+
+## Ports
+
+<GamePorts game="tf2" />

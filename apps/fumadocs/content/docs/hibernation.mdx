@@ -1,0 +1,185 @@
+---
+title: Serverless hibernation
+description: How scale-to-zero works, what happens to your address, auto-hibernate, wake-on-connect and what it means for your bill.
+icon: Moon
+---
+
+Game servers are usually idle. A friends' Minecraft world might be busy two evenings
+a week and empty the rest of the time. Alchemy Game Cloud lets the server **scale to
+zero** in between: the VM disappears, your data stays, and the server comes back
+when someone needs it.
+
+## What happens when a server hibernates
+
+<Steps>
+<Step>
+**Graceful stop.** The agent sends the game's stop command (`stop` for Minecraft,
+`quit` for Source games) so worlds are saved.
+</Step>
+<Step>
+**Infrastructure scales down.** The provisioner redeploys the server's Alchemy stack
+with `GS_RUNNING=false`. Alchemy removes the agent's systemd unit and **deletes the
+VM**. With the [Static IP add-on](/docs/static-ip), the Floating IP moves to the
+**waker** (or is unassigned when wake-on-connect is off).
+</Step>
+<Step>
+**State is kept.** The Hetzner **Volume** (your data and backups), the **DNS
+record** and, with the add-on, the **Floating IP** all stay. The status becomes
+**Hibernated**.
+</Step>
+</Steps>
+
+| Resource | Running | Hibernated |
+| --- | --- | --- |
+| VM (Hetzner Server) | ✅ | — deleted |
+| Agent (systemd Service) | ✅ | — deleted |
+| Volume (data + backups) | ✅ attached | ✅ detached, kept |
+| VM's own IPv4 (connect address without the add-on) | ✅ | — released; the next VM gets a new one |
+| Floating IPv4 (Static IP add-on only) | ✅ assigned to the VM | ✅ kept; routed to the waker with auto-wake, otherwise unassigned |
+| DNS record `<slug>.<zone>` | ✅ | ✅ kept, and updated on wake when the IP changed |
+| Firewall (shared per game) | ✅ | ✅ |
+
+## Waking up
+
+Click **Wake** in the panel, the mobile app or the browser extension, or call
+`POST /api/servers/:id/wake`. The provisioner deploys the stack with
+`GS_RUNNING=true`:
+
+1. A new VM of your plan's type is created with the Volume attached.
+2. cloud-init prepares the VM and, with the add-on, assigns the Floating IP to it.
+   Without the add-on, the DNS record is pointed at the new VM's IPv4.
+3. Alchemy installs the agent unit, which mounts the Volume at `/mnt/gamevol`, dials
+   the control plane and starts the game.
+
+Waking typically takes **one to a few minutes**, plus the game's own start time.
+The game files are already on the Volume, so nothing is downloaded again except
+updates.
+
+If Hetzner has no capacity for your server type at that moment, the wake is
+retried after 5, 15 and 60 minutes, and you get a `server.wake_failed_capacity`
+notification. No running time is billed while it waits. As a last resort the
+server may wake on a comparable server type with the same memory in the same
+location. It never moves to another location, because the Volume lives there.
+
+## Wake-on-connect
+
+With **Settings → Auto-hibernate → Auto-wake on connect** turned on, a hibernated
+server wakes up by itself when a player tries to join. It's what makes
+hibernation feel serverless: players never need the panel.
+
+<Callout type="info" title="Needs the Static IP add-on">
+  Wake-on-connect works by moving the server's Floating IP to a waker, so it is
+  only available with the [Static IP + wake-on-connect add-on](/docs/static-ip).
+  Without it the switch is disabled. Free trial servers never auto-wake.
+</Callout>
+
+While the server sleeps, its Floating IP is routed to a small shared **waker** VM in
+the same Hetzner network zone (one EU waker serves fsn1, nbg1 and hel1). The waker answers on every game port as if it were your server:
+
+| Game | What players see while it sleeps | What wakes the server |
+| --- | --- | --- |
+| Minecraft Java | Server list: MOTD **💤 Sleeping — join to wake**, version **Waking…**, 0 / max players | Clicking **Join**. The client is disconnected with "Server is waking up, retry in ~60s" |
+| Minecraft Bedrock | Server list: **Sleeping - join to wake** | Clicking the server. The client shows "Unable to connect"; retry after a minute |
+| TF2 | Server browser: **[Sleeping] &lt;name&gt;** on map `sleeping` | `connect <address>`. The client is rejected with "Server is waking up, retry in ~60s" |
+| CS2 | Server browser: **[Sleeping] &lt;name&gt;** | `connect <address>`. The connection times out; retry after a minute |
+
+Server-list pings, A2S queries and master-server crawlers **never** wake a server.
+Only a real join attempt does.
+
+<Steps>
+<Step>
+**Join attempt.** The waker reports it to the control plane (at most once every 30
+seconds per server).
+</Step>
+<Step>
+**Checks.** The control plane only wakes the server if it is hibernated, auto-wake
+is on, it isn't suspended, its billing is in good standing and, for a
+[free trial](/docs/free-trial) server, free hours are left (otherwise Minecraft Java
+players see "Free hours used up - upgrade in the panel to wake"). Repeated attempts
+while a wake is running are ignored, and at most 6 wake requests per minute are
+accepted per server.
+</Step>
+<Step>
+**Wake.** A normal wake job runs. The Floating IP moves back to the new VM in the
+same step, so the address never changes. The Activity log records "Woken by
+&lt;player&gt; connecting".
+</Step>
+</Steps>
+
+Waking takes a minute or more plus the game's start time, so players usually join
+on their second or third try.
+
+<Callout type="info" title="When auto-wake isn't available">
+  The switch only appears when the server has the Static IP add-on and the operator
+  runs a waker for your server's region (see [Wakers](/docs/self-hosting/wakers)). Turning it on or off while the server
+  is hibernated re-applies the hibernated infrastructure, which moves the IP to or
+  from the waker within a few seconds. A server that is suspended or has auto-wake
+  off still shows as sleeping but is never woken; Minecraft Java players are told
+  to ask the owner to start it.
+</Callout>
+
+Scheduled tasks can also wake and hibernate a server at fixed times; see
+[Schedules](/docs/panel/schedules). With a [public status page](/docs/panel/public-status)
+and **Wake now** enabled, visitors can wake it from the page too, under the same
+checks.
+
+## Your connect address
+
+What players connect to depends on the [Static IP add-on](/docs/static-ip):
+
+| | With the add-on | Without it |
+| --- | --- | --- |
+| IP address | A Floating IP that never changes | The VM's own IPv4, which **may change on every wake** |
+| Hostname `<slug>.<zone>` | Points at the Floating IP, never changes | Follows the new IP after each wake |
+| Wake-on-connect | Available | Not available |
+
+- If the platform has a DNS zone configured, always share the **hostname**, such as
+  `mc-abc123.play.example.com`. It keeps working either way.
+- Without the add-on, a player who saved the raw IP address has to update it after
+  a wake. The panel says so next to the connect address.
+- Some game clients cache DNS answers. If a hostname join fails right after a wake,
+  restart the game client.
+
+## Auto-hibernate
+
+Under **Settings → Auto-hibernate**, turn it on and pick an idle time between
+**5 minutes and 24 hours**.
+
+- The agent checks the player count with Server List Ping (Minecraft Java) or the
+  Steam A2S query (TF2, CS2). Once nobody has been online for a minute, it reports
+  `idle` events to the control plane.
+- When the idle time reaches your threshold, the control plane queues a hibernate job
+  and records "Auto-hibernating after N idle minutes" in the Activity log.
+- It only triggers while the server is **Online** and the game is **Running**. A
+  stopped or crashed game doesn't count as idle.
+- **Bedrock** doesn't report players to the status query, so Bedrock servers never
+  auto-hibernate.
+- Combine it with **auto-wake** for a fully serverless server: it sleeps when
+  empty and wakes when someone joins.
+
+## Suspension
+
+If a subscription lapses (past due, unpaid or revoked), the server is **suspended**:
+it hibernates and is locked, so it can't be woken. Your data stays on the Volume.
+Once the subscription is active again, the lock is lifted and the server goes back to
+**Hibernated**, ready to wake.
+
+## Billing implications
+
+| Billing mode | While running | While hibernated |
+| --- | --- | --- |
+| Subscription | Flat monthly price | Same flat price: hibernation saves the platform money, not yours |
+| Usage | Plan's **running** hourly rate, per started hour | Plan's **hibernated** hourly rate (Volume only) |
+
+The Static IP add-on is billed on top in both states.
+
+On usage billing, a Spark server without the add-on played 40 hours a month (in
+whole-hour sessions) costs about `40 × $0.019 + 690 × $0.003 ≈ $2.83`, which the
+monthly minimum raises to $3.00, compared with $9.99 for a flat month. See
+[Plans and billing](/docs/billing).
+
+<Callout type="warn" title="Things that need a running VM">
+  The console, file manager, backups and stats all run on the agent inside the VM.
+  When a server is hibernated, wake it first. The panel shows a **Wake** button
+  wherever an action needs one.
+</Callout>
