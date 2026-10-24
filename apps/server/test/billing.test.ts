@@ -369,8 +369,10 @@ describe("billing (mongo)", () => {
 				billing: { mode: "usage" },
 				status: "pending_payment",
 			});
-			const meter = new UsageMeter(fakePolar);
-			const sent = await meter.tick(new Date(Date.now() + 5 * 60_000));
+			// Pinned to the top of the hour so every tick lands in one bucket.
+			const start = hourBucket(new Date()).getTime();
+			const meter = new UsageMeter(fakePolar, start);
+			const sent = await meter.tick(new Date(start + 5 * 60_000));
 			expect(sent).toBe(2);
 			const ingest = calls[0] as {
 				args: { events: { name: string; metadata: { state: string } }[] };
@@ -452,12 +454,13 @@ describe("billing (mongo)", () => {
 		"usage meter opens a new bucket on a mid-hour plan change",
 		async () => {
 			calls.length = 0;
-			const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
+			// Pinned to the top of the hour so both ticks land in one bucket.
+			const hour = hourBucket(new Date());
 			const server = await pendingServer({
 				billing: { mode: "usage" },
 				status: "active",
 			});
-			const meter = new UsageMeter(fakePolar);
+			const meter = new UsageMeter(fakePolar, hour.getTime());
 			await meter.tick(new Date(hour.getTime() + 5 * 60_000));
 			await GameServer.updateOne(
 				{ _id: server._id },
@@ -582,8 +585,10 @@ describe("billing (mongo)", () => {
 			);
 		};
 		try {
-			const meter = new UsageMeter(fakePolar);
-			await meter.tick(new Date(Date.now() + 5 * 60_000));
+			// Pinned to the top of the hour so every tick lands in one bucket.
+			const start = hourBucket(new Date()).getTime();
+			const meter = new UsageMeter(fakePolar, start);
+			await meter.tick(new Date(start + 5 * 60_000));
 		} finally {
 			ingestHook = null;
 		}
