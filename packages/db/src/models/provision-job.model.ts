@@ -61,7 +61,13 @@ export interface ProvisionJobFields {
 	/** Last JOB_LOG_TAIL_BYTES of `log`, returned with job summaries (v3 H8). */
 	logTail: string;
 	maxAttempts: number;
+	/** v4 F4: lower runs first (`JOB_PRIORITY`: interactive 0, background 1, fleet 2). */
+	priority: number;
+	/** v4 F4: the fleet rollout that queued the job; null otherwise. */
+	rolloutId: Types.ObjectId | null;
 	runAfter: Date;
+	/** v4: "network" = a redeploy that only reconciles DNS / firewall / ports. */
+	scope: "network" | null;
 	serverId: Types.ObjectId;
 	startedAt: Date | null;
 	status: JobStatus;
@@ -82,12 +88,15 @@ const provisionJobSchema = new Schema<ProvisionJobFields>(
 		log: { default: "", type: String },
 		logTail: { default: "", type: String },
 		maxAttempts: { default: 3, type: Number },
+		priority: { default: 0, type: Number },
+		rolloutId: { default: null, type: Schema.Types.ObjectId },
 		runAfter: { default: Date.now, type: Date },
 		serverId: {
 			ref: "GameServer",
 			required: true,
 			type: Schema.Types.ObjectId,
 		},
+		scope: { default: null, type: String },
 		startedAt: { default: null, type: Date },
 		status: { default: "queued", enum: JOB_STATUSES, type: String },
 	},
@@ -98,6 +107,10 @@ const provisionJobSchema = new Schema<ProvisionJobFields>(
 // for this directory (v3 H8).
 /** Queue polling (`claimNext`): queued jobs, oldest first. */
 provisionJobSchema.index({ status: 1, createdAt: 1 });
+/** v4 F4: claim order `{priority, runAfter, createdAt}` among queued jobs. */
+provisionJobSchema.index({ status: 1, priority: 1, runAfter: 1, createdAt: 1 });
+/** v4 F4: jobs of a fleet rollout. */
+provisionJobSchema.index({ rolloutId: 1 }, { sparse: true });
 /** Per-server job lists (`/jobs`, pending checks). */
 provisionJobSchema.index({ serverId: 1, createdAt: -1 });
 /** Stale-lock sweeps (`recoverStale`). */

@@ -1,115 +1,115 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { cn } from "cn"
+import { cn } from "cn";
+import type * as React from "react";
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
-  return (
-    <div
-      data-slot="table-container"
-      className="relative w-full overflow-x-auto"
-    >
-      <table
-        data-slot="table"
-        className={cn("w-full caption-bottom text-[13px]", className)}
-        {...props}
-      />
-    </div>
-  )
+	return (
+		<div
+			className="relative w-full overflow-x-auto"
+			data-slot="table-container"
+		>
+			<table
+				className={cn("w-full caption-bottom text-[13px]", className)}
+				data-slot="table"
+				{...props}
+			/>
+		</div>
+	);
 }
 
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
-  return (
-    <thead
-      data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
-      {...props}
-    />
-  )
+	return (
+		<thead
+			className={cn("[&_tr]:border-b", className)}
+			data-slot="table-header"
+			{...props}
+		/>
+	);
 }
 
 function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
-  return (
-    <tbody
-      data-slot="table-body"
-      className={cn("[&_tr:last-child]:border-0", className)}
-      {...props}
-    />
-  )
+	return (
+		<tbody
+			className={cn("[&_tr:last-child]:border-0", className)}
+			data-slot="table-body"
+			{...props}
+		/>
+	);
 }
 
 function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
-  return (
-    <tfoot
-      data-slot="table-footer"
-      className={cn(
-        "border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
-        className
-      )}
-      {...props}
-    />
-  )
+	return (
+		<tfoot
+			className={cn(
+				"border-t bg-muted/50 font-medium [&>tr]:last:border-b-0",
+				className
+			)}
+			data-slot="table-footer"
+			{...props}
+		/>
+	);
 }
 
 function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
-  return (
-    <tr
-      data-slot="table-row"
-      className={cn(
-        "border-b transition-colors hover:bg-foreground/[0.03] has-aria-expanded:bg-foreground/[0.03] data-[state=selected]:bg-foreground/[0.05]",
-        className
-      )}
-      {...props}
-    />
-  )
+	return (
+		<tr
+			className={cn(
+				"border-b transition-colors hover:bg-foreground/[0.03] has-aria-expanded:bg-foreground/[0.03] data-[state=selected]:bg-foreground/[0.05]",
+				className
+			)}
+			data-slot="table-row"
+			{...props}
+		/>
+	);
 }
 
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
-  return (
-    <th
-      data-slot="table-head"
-      className={cn(
-        "h-10 px-3 text-left align-middle text-xs font-normal whitespace-nowrap text-muted-foreground [&:has([role=checkbox])]:pr-0",
-        className
-      )}
-      {...props}
-    />
-  )
+	return (
+		<th
+			className={cn(
+				"h-10 whitespace-nowrap px-3 text-left align-middle font-normal text-muted-foreground text-xs [&:has([role=checkbox])]:pr-0",
+				className
+			)}
+			data-slot="table-head"
+			{...props}
+		/>
+	);
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<"td">) {
-  return (
-    <td
-      data-slot="table-cell"
-      className={cn(
-        "px-3 py-2.5 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
-        className
-      )}
-      {...props}
-    />
-  )
+	return (
+		<td
+			className={cn(
+				"whitespace-nowrap px-3 py-2.5 align-middle [&:has([role=checkbox])]:pr-0",
+				className
+			)}
+			data-slot="table-cell"
+			{...props}
+		/>
+	);
 }
 
 function TableCaption({
-  className,
-  ...props
+	className,
+	...props
 }: React.ComponentProps<"caption">) {
-  return (
-    <caption
-      data-slot="table-caption"
-      className={cn("mt-4 text-xs text-muted-foreground", className)}
-      {...props}
-    />
-  )
+	return (
+		<caption
+			className={cn("mt-4 text-muted-foreground text-xs", className)}
+			data-slot="table-caption"
+			{...props}
+		/>
+	);
 }
 
 export {
-  Table,
-  TableHeader,
-  TableBody,
-  TableFooter,
-  TableHead,
-  TableRow,
-  TableCell,
-  TableCaption,
-}
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableFooter,
+	TableHead,
+	TableHeader,
+	TableRow,
+};

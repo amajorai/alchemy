@@ -26,6 +26,7 @@ export const TAB_PERMISSIONS: Record<string, Permission | null> = {
 	schedules: "schedules",
 	// Visible to every member: it holds "Leave server"; the cards are gated.
 	settings: null,
+	worlds: "files.read",
 };
 
 export function canSeeTab(access: ServerAccess, segment: string): boolean {

@@ -64,6 +64,7 @@ const iso = (date: Date | null | undefined): string | null =>
 	date ? new Date(date).toISOString() : null;
 
 interface DbFacts {
+	agentsOutdated: number | null;
 	lastStateBackupAt: string | null;
 	oldestQueuedAgeSec: number | null;
 	pendingOlderThan1h: number;
@@ -73,30 +74,49 @@ interface DbFacts {
 	wakers: Record<string, number>;
 }
 
-async function readDbFacts(now: Date): Promise<DbFacts> {
-	const [queued, running, oldest, pending, unreachable, wakers, meta] =
-		await Promise.all([
-			ProvisionJob.countDocuments({ status: "queued" }).exec(),
-			ProvisionJob.countDocuments({ status: "running" }).exec(),
-			ProvisionJob.findOne({ status: "queued" })
-				.sort({ createdAt: 1 })
-				.select({ createdAt: 1 })
-				.lean()
-				.exec(),
-			// A bucket whose hour ended over an hour ago and is still unreported.
-			UsageRecord.countDocuments({
-				periodStart: { $lt: new Date(now.getTime() - 2 * HOUR_MS) },
-				status: "pending",
-			}).exec(),
-			GameServer.countDocuments({ status: "unreachable" }).exec(),
-			WakerNode.find().select({ lastSeenAt: 1, location: 1 }).lean().exec(),
-			mongoose.connection
-				.collection<{ _id: string; lastBackupAt?: { state?: Date } }>(
-					PLATFORM_META_COLLECTION
-				)
-				.findOne({ _id: BACKUPS_DOC_ID }),
-		]);
+async function readDbFacts(
+	now: Date,
+	agentBuildId: string | null
+): Promise<DbFacts> {
+	const [
+		queued,
+		running,
+		oldest,
+		pending,
+		unreachable,
+		wakers,
+		meta,
+		outdated,
+	] = await Promise.all([
+		ProvisionJob.countDocuments({ status: "queued" }).exec(),
+		ProvisionJob.countDocuments({ status: "running" }).exec(),
+		ProvisionJob.findOne({ status: "queued" })
+			.sort({ createdAt: 1 })
+			.select({ createdAt: 1 })
+			.lean()
+			.exec(),
+		// A bucket whose hour ended over an hour ago and is still unreported.
+		UsageRecord.countDocuments({
+			periodStart: { $lt: new Date(now.getTime() - 2 * HOUR_MS) },
+			status: "pending",
+		}).exec(),
+		GameServer.countDocuments({ status: "unreachable" }).exec(),
+		WakerNode.find().select({ lastSeenAt: 1, location: 1 }).lean().exec(),
+		mongoose.connection
+			.collection<{ _id: string; lastBackupAt?: { state?: Date } }>(
+				PLATFORM_META_COLLECTION
+			)
+			.findOne({ _id: BACKUPS_DOC_ID }),
+		// v4 F4: connected agents running another build than the current one.
+		agentBuildId
+			? GameServer.countDocuments({
+					"agent.buildId": { $ne: agentBuildId },
+					agentConnected: true,
+				}).exec()
+			: Promise.resolve(null),
+	]);
 	return {
+		agentsOutdated: outdated,
 		lastStateBackupAt: iso(meta?.lastBackupAt?.state ?? null),
 		oldestQueuedAgeSec: oldest
 			? Math.max(
@@ -123,6 +143,7 @@ async function readDbFacts(now: Date): Promise<DbFacts> {
 }
 
 const EMPTY_FACTS: DbFacts = {
+	agentsOutdated: null,
 	lastStateBackupAt: null,
 	oldestQueuedAgeSec: null,
 	pendingOlderThan1h: 0,
@@ -145,7 +166,7 @@ export async function readiness(
 	let facts = EMPTY_FACTS;
 	if (mongo.ok) {
 		try {
-			facts = await readDbFacts(now);
+			facts = await readDbFacts(now, deps.config.agentBuildId);
 		} catch (error) {
 			log.warn("readiness queries failed", { error: errorMessage(error) });
 		}
@@ -160,6 +181,9 @@ export async function readiness(
 			connected: deps.hub.connectedServerIds().length,
 			unreachable: facts.unreachable,
 		},
+		...(facts.agentsOutdated === null
+			? {}
+			: { agentsOutdated: facts.agentsOutdated }),
 		draining,
 		mongo,
 		ok: mongo.ok && stale.length === 0 && !draining,

@@ -8,7 +8,11 @@ icon: Server
 
 | Method | Path | Body | Response | Permission |
 | --- | --- | --- | --- | --- |
-| GET | `/api/catalog` (public) | | `{ billingMode, games, plans, locations, wakerLocations? }` | |
+| GET | `/api/catalog` (public) | | `{ billingMode, games, plans, locations, wakerLocations?, features? }` | |
+| GET | `/api/catalog/minecraft/versions?type=PAPER` (public) | | `MinecraftVersionsResponse` | |
+| GET | `/api/account` | | `AccountDto` (user, `isAdmin`, trial status) | |
+| GET | `/api/account/trial` | | `TrialStatusDto` | |
+| GET | `/api/subdomains/:label/available` | | `SubdomainAvailability` | |
 | GET | `/api/servers` | | `{ servers: GameServerDto[] }` (owned and shared, newest first) | |
 | POST | `/api/servers` | `CreateServerInput` | `CreateServerResponse` | |
 | GET | `/api/servers/:id` | | `GameServerDto` | any |
@@ -27,9 +31,33 @@ icon: Server
 | GET | `/api/servers/:id/jobs` | | `{ jobs: JobSummaryDto[] }` (no log) | any |
 | GET | `/api/servers/:id/jobs/:jobId` | | `JobDetailDto` (full, redacted log) | `settings` |
 | GET | `/api/servers/:id/activity?limit=100` | | `{ activity: ActivityEntryDto[] }` | any |
+| GET | `/api/servers/:id/metrics?range=24h&series=cpu,memory` | | `MetricsResponse` | `console.read` |
+| GET | `/api/servers/:id/sftp` | | `SftpServerInfoDto` | `files.read` |
+| GET, POST, DELETE | `/api/servers/:id/domains…` | | custom domains | `settings` |
+| GET, POST | `/api/servers/:id/version` | `ChangeVersionInput` | version switcher | `settings` (+ `power` to apply) |
+| GET, POST, DELETE | `/api/servers/:id/worlds…` | | worlds | `files.read` / `files.write` + `power` |
+
+Every route, with its full schemas, is in the [generated reference](/docs/api/reference).
 
 `wakerLocations` lists the locations where the platform runs a
 [waker](/docs/self-hosting/wakers), i.e. where auto-wake can be offered.
+`features` (v4) says which optional platform services are configured, so clients
+can hide the rest:
+
+```ts
+interface CatalogFeatures {
+  offsiteBackups: boolean;         // BACKUP_S3_* set
+  curseforge: boolean;             // CurseForge modpack search
+  vanityDomains: boolean;          // subdomains and custom domains
+  dnsZone: string | null;          // suffix of subdomains, e.g. "play.example.com"
+  publicStatus: boolean;           // public status pages
+  sftp: boolean;                   // SFTP on paid plans
+  trial: boolean;                  // free trials offered
+  turnstileSiteKey: string | null; // Cloudflare Turnstile widget key
+}
+```
+
+Treat a missing `features` (older APIs) as everything off.
 
 ## GameServerDto
 
@@ -65,6 +93,14 @@ interface GameServerDto {
   variables: Record<string, string>; // secrets are masked as "••••••"
   createdAt: string;
   updatedAt: string;
+  // ---- v4, all optional (absent from older APIs) ----
+  agentOutdated?: boolean;           // the agent's build is older than the current one; Redeploy updates it
+  subdomain?: string | null;         // vanity label, e.g. "castle"
+  platformHostname?: string | null;  // "castle.play.example.com" (or the slug host)
+  extraPorts?: { label: string; port: number; protocol: "tcp" | "udp"; preset: string | null }[];
+  sftpEnabled?: boolean;
+  publicStatus?: { enabled: boolean; publicWake: boolean; showPlayerNames: boolean };
+  trial?: { freeHoursRemaining: number; deletionScheduledAt: string | null } | null; // free trial servers
 }
 
 type ServerStatus =
@@ -104,6 +140,13 @@ Redirect the user to `checkoutUrl`. When billing is disabled, `checkoutUrl` is
 - A user can own at most `MAX_SERVERS_PER_USER` servers (default 5). Servers
   shared with them don't count.
 
+To create a [free trial](/docs/free-trial) server, send `"trial": true` with
+`"planId": "spark"` and a Minecraft game, plus `"turnstileToken"` when the catalog's
+`features.turnstileSiteKey` is set. The account needs a verified email
+(`403 email_unverified`) and must be eligible (`403 trial_unavailable`,
+`details.reason`: `already_has_trial`, `hours_exhausted` or `disabled`). Trial
+servers skip the checkout.
+
 ## Update a server
 
 ```json
@@ -128,6 +171,19 @@ Variables you send are merged into the existing overrides:
   infrastructure, which moves the Floating IP to or from the waker.
 - Members need `settings`. A member with only `mods` may change the variables in
   the `workshop` and `modpack` groups and nothing else.
+
+v4 adds these fields to `PATCH`:
+
+| Field | Effect |
+| --- | --- |
+| `subdomain` | Claim a [vanity label](/docs/panel/domains) (`null` releases it). `409 subdomain_taken` when someone else has it |
+| `extraPorts` | Full list of [extra ports](/docs/panel/extra-ports): `{ preset }` or `{ label, port, protocol }`, at most 5. `400 ports_invalid` with the reason in `details` |
+| `sftpEnabled` | Turn [SFTP](/docs/panel/sftp) on or off. `409 sftp_unavailable` on the trial or with an outdated agent |
+| `publicStatus` | `{ enabled, publicWake, showPlayerNames }` for the [status page](/docs/panel/public-status); enabling needs a subdomain |
+
+DNS, firewall and port changes queue a `redeploy` job with `scope: "network"`. It
+updates only the DNS records and the Firewall and keeps the game running (or
+asleep).
 
 ## Change the plan
 

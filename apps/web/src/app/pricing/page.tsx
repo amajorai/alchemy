@@ -24,12 +24,12 @@ import { Faq } from "@/components/marketing/faq";
 import { PlanCards } from "@/components/marketing/plan-cards";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
+import { shortGameNamesSentence } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import { isRecommendedPlan, POPULAR_PLAN_ID } from "@/lib/plans-view";
 
 export const metadata: Metadata = {
-	description:
-		"Monthly or usage-based pricing for Minecraft, CS2 and TF2 servers on dedicated Hetzner VMs.",
+	description: `Monthly or usage-based pricing for ${shortGameNamesSentence()} servers on dedicated machines.`,
 	title: "Pricing",
 };
 
@@ -62,7 +62,7 @@ const ROWS: Row[] = [
 			p.locations.length === LOCATION_LIST.length ? "All" : "EU only",
 	},
 	{
-		label: "Hetzner server type",
+		label: "Server type",
 		value: (p) => <code>{p.hetznerServerType}</code>,
 	},
 ];
@@ -73,7 +73,7 @@ export default function PricingPage() {
 			<Section className="pb-12">
 				<SectionHeading
 					align="center"
-					description="Every plan is a dedicated Hetzner Cloud VM. Pay a flat monthly price, or go serverless: pay per running hour and a fraction of a cent while hibernated."
+					description="Every plan is a dedicated virtual machine. Pay a flat monthly price, or go serverless: pay per running hour and a fraction of a cent while hibernated."
 					eyebrow="Pricing"
 					title="One VM per server. No surprises."
 				/>

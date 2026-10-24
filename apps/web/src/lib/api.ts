@@ -1,5 +1,7 @@
 import type {
+	AccountDto,
 	ApiError,
+	CatalogFeatures,
 	ChangePlanResponse,
 	CheckoutResponse,
 	CreateNotificationChannelResponse,
@@ -14,7 +16,43 @@ import type {
 	PowerAction,
 	UpdateServerInput,
 } from "@alchemy/shared/api";
+import type {
+	ApiKeyDto,
+	ApiKeysResponse,
+	CreateApiKeyInput,
+	CreateApiKeyResponse,
+	UpdateApiKeyInput,
+} from "@alchemy/shared/api-keys";
+import type {
+	BackupRecordDto,
+	BackupsResponse,
+	CreateBackupInput,
+	DeleteBackupScope,
+} from "@alchemy/shared/backups-offsite";
+import type {
+	CustomDomainDto,
+	DomainsResponse,
+	SubdomainAvailability,
+} from "@alchemy/shared/domains";
+import type {
+	FleetRedeployInput,
+	FleetResponse,
+	FleetRolloutDto,
+} from "@alchemy/shared/fleet";
 import type { GameDefinition } from "@alchemy/shared/games";
+import type {
+	MetricSeries,
+	MetricsRange,
+	MetricsResponse,
+} from "@alchemy/shared/metrics";
+import type {
+	InstallModpackInput,
+	InstallModpackResponse,
+	ModpackPreflight,
+	ModpackSearchResponse,
+	ModpackSource,
+	ModpackVersionsResponse,
+} from "@alchemy/shared/modpacks";
 import type {
 	InstalledModsResponse,
 	InstallModInput,
@@ -22,6 +60,7 @@ import type {
 	ModSearchQuery,
 	ModSearchResponse,
 	ModVersionsResponse,
+	PluginSource,
 } from "@alchemy/shared/mods";
 import type {
 	NotificationChannelInput,
@@ -47,19 +86,38 @@ import type {
 	PlayerActionResponse,
 	PlayersSnapshot,
 } from "@alchemy/shared/players";
+import type { FileEntry, PowerState, Stats } from "@alchemy/shared/protocol";
 import type {
-	Backup,
-	FileEntry,
-	PowerState,
-	Stats,
-} from "@alchemy/shared/protocol";
+	PublicServerStatusDto,
+	PublicWakeResponse,
+} from "@alchemy/shared/public-status";
 import type {
 	CreateScheduleInput,
 	ScheduleDto,
 	SchedulesResponse,
 	UpdateScheduleInput,
 } from "@alchemy/shared/schedules";
+import type {
+	SftpCredentialCreatedDto,
+	SftpCredentialDto,
+	SftpServerInfoDto,
+} from "@alchemy/shared/sftp";
+import type {
+	ChangeVersionInput,
+	ChangeVersionResponse,
+	MinecraftServerType,
+	MinecraftVersionsResponse,
+	ServerVersionDto,
+} from "@alchemy/shared/versions";
+import type {
+	ActivateWorldInput,
+	DownloadWorldResponse,
+	ImportWorldInput,
+	ResetWorldInput,
+	WorldsResponse,
+} from "@alchemy/shared/worlds";
 
+import { normalizeBackups, normalizeCreatedBackup } from "@/lib/panel/backups";
 import type { JobListResponse } from "@/lib/panel/jobs";
 
 export const SERVER_URL =
@@ -124,6 +182,11 @@ const enc = encodeURIComponent;
 
 export interface CatalogResponse {
 	billingMode: "subscription" | "usage" | "free";
+	/**
+	 * Optional platform services (v4). Absent from older APIs, which means
+	 * every v4 feature is off.
+	 */
+	features?: CatalogFeatures;
 	games: GameDefinition[];
 	locations: typeof LOCATION_LIST;
 	plans: Plan[];
@@ -148,24 +211,107 @@ function modSearchParams(query: ModSearchQuery): string {
 	if (query.sort) {
 		params.set("sort", query.sort);
 	}
+	// Modrinth is the default; older APIs ignore unknown params.
+	if (query.source && query.source !== "modrinth") {
+		params.set("source", query.source);
+	}
+	const qs = params.toString();
+	return qs ? `?${qs}` : "";
+}
+
+function queryString(
+	values: Record<string, string | number | boolean | undefined>
+): string {
+	const params = new URLSearchParams();
+	for (const [key, value] of Object.entries(values)) {
+		if (value !== undefined && value !== "") {
+			params.set(key, String(value));
+		}
+	}
 	const qs = params.toString();
 	return qs ? `?${qs}` : "";
 }
 
 export const api = {
+	/** The signed-in user's account (v4): admin flag, trial status, verified email. */
+	account: {
+		get: () => request<AccountDto>("GET", "/account"),
+	},
+
+	/** Operator fleet view (F4); 404 for non-operators. */
+	admin: {
+		cancelRollout: (rolloutId: string) =>
+			request<FleetRolloutDto>(
+				"POST",
+				`/admin/fleet/rollouts/${enc(rolloutId)}/cancel`
+			),
+		fleet: (
+			filters: { egress?: string; outdated?: boolean; q?: string } = {}
+		) => request<FleetResponse>("GET", `/admin/fleet${queryString(filters)}`),
+		haltRollout: (rolloutId: string) =>
+			request<FleetRolloutDto>(
+				"POST",
+				`/admin/fleet/rollouts/${enc(rolloutId)}/halt`
+			),
+		redeploy: (input: FleetRedeployInput) =>
+			request<FleetRolloutDto>("POST", "/admin/fleet/redeploy", input as Json),
+		resumeRollout: (rolloutId: string) =>
+			request<FleetRolloutDto>(
+				"POST",
+				`/admin/fleet/rollouts/${enc(rolloutId)}/resume`
+			),
+	},
+
 	aiUrl: (id: string) => `${SERVER_URL}/api/servers/${id}/ai`,
 
+	/** Personal API keys (F3, session only). */
+	apiKeys: {
+		create: (input: CreateApiKeyInput) =>
+			request<CreateApiKeyResponse>("POST", "/account/api-keys", input as Json),
+		list: () => request<ApiKeysResponse>("GET", "/account/api-keys"),
+		revoke: (keyId: string) =>
+			request<{ ok: true }>("DELETE", `/account/api-keys/${enc(keyId)}`),
+		update: (keyId: string, input: UpdateApiKeyInput) =>
+			request<ApiKeyDto>(
+				"PATCH",
+				`/account/api-keys/${enc(keyId)}`,
+				input as Json
+			),
+	},
+
 	backups: {
-		create: (id: string, name: string) =>
-			request<Backup>("POST", `/servers/${id}/backups`, { name }),
-		delete: (id: string, backupId: string) =>
-			request<{ ok: true }>("DELETE", `/servers/${id}/backups/${backupId}`),
-		list: (id: string) =>
-			request<{ backups: Backup[] }>("GET", `/servers/${id}/backups`),
+		/** v4: `{ name, offsite? }`; v3 APIs ignore `offsite` and answer a `Backup`. */
+		create: async (
+			id: string,
+			input: CreateBackupInput
+		): Promise<BackupRecordDto | null> =>
+			normalizeCreatedBackup(
+				await request<unknown>(
+					"POST",
+					`/servers/${id}/backups`,
+					(input.offsite === undefined ? { name: input.name } : input) as Json
+				)
+			),
+		delete: (id: string, backupId: string, scope?: DeleteBackupScope) =>
+			request<{ ok: true }>(
+				"DELETE",
+				`/servers/${id}/backups/${enc(backupId)}${scope ? `?scope=${scope}` : ""}`
+			),
+		/** 302 to a presigned GET of the offsite copy (v4). */
+		downloadUrl: (id: string, backupId: string) =>
+			`${SERVER_URL}/api/servers/${id}/backups/${enc(backupId)}/download`,
+		/** v4 `BackupsResponse`; v3 `{ backups: Backup[] }` bodies are normalized to it. */
+		list: async (id: string): Promise<BackupsResponse> =>
+			normalizeBackups(await request<unknown>("GET", `/servers/${id}/backups`)),
+		offsite: (id: string, backupId: string) =>
+			request<BackupRecordDto>(
+				"POST",
+				`/servers/${id}/backups/${enc(backupId)}/offsite`
+			),
 		restore: (id: string, backupId: string) =>
 			request<{ ok: true }>(
 				"POST",
-				`/servers/${id}/backups/${backupId}/restore`
+				`/servers/${id}/backups/${enc(backupId)}/restore`
 			),
 	},
 	catalog: () => request<CatalogResponse>("GET", "/catalog"),
@@ -186,6 +332,20 @@ export const api = {
 		request<CreateServerResponse>("POST", "/servers", input),
 	deleteServer: (id: string) =>
 		request<GameServerDto>("DELETE", `/servers/${id}`),
+	/** Custom domains (F5) [settings]. */
+	domains: {
+		add: (id: string, host: string) =>
+			request<CustomDomainDto>("POST", `/servers/${id}/domains`, { host }),
+		list: (id: string) =>
+			request<DomainsResponse>("GET", `/servers/${id}/domains`),
+		remove: (id: string, host: string) =>
+			request<{ ok: true }>("DELETE", `/servers/${id}/domains/${enc(host)}`),
+		verify: (id: string, host: string) =>
+			request<CustomDomainDto>(
+				"POST",
+				`/servers/${id}/domains/${enc(host)}/verify`
+			),
+	},
 
 	files: {
 		chmod: (id: string, path: string, mode: string) =>
@@ -330,13 +490,72 @@ export const api = {
 			}),
 	},
 
+	/** Metrics history (F11) [console.read]. */
+	metrics: (
+		id: string,
+		range: MetricsRange,
+		series?: readonly MetricSeries[]
+	) =>
+		request<MetricsResponse>(
+			"GET",
+			`/servers/${id}/metrics${queryString({ range, series: series?.join(",") })}`
+		),
+	/** Minecraft software versions per server type (F7, public, cached upstream). */
+	minecraftVersions: (type: MinecraftServerType, snapshots = false) =>
+		request<MinecraftVersionsResponse>(
+			"GET",
+			`/catalog/minecraft/versions${queryString({ snapshots, type })}`
+		),
+
+	/** One-click modpacks (F6) [mods]. */
+	modpacks: {
+		install: (id: string, input: InstallModpackInput) =>
+			request<InstallModpackResponse>(
+				"POST",
+				`/servers/${id}/modpacks/install`,
+				input as Json
+			),
+		preflight: (id: string, input: InstallModpackInput) =>
+			request<ModpackPreflight>(
+				"POST",
+				`/servers/${id}/modpacks/preflight`,
+				input as Json
+			),
+		search: (
+			id: string,
+			query: {
+				limit?: number;
+				offset?: number;
+				query?: string;
+				source?: ModpackSource;
+			}
+		) =>
+			request<ModpackSearchResponse>(
+				"GET",
+				`/servers/${id}/modpacks/search${queryString({
+					limit: query.limit,
+					offset: query.offset,
+					query: query.query,
+					source: query.source,
+				})}`
+			),
+		versions: (id: string, source: ModpackSource, packId: string) =>
+			request<ModpackVersionsResponse>(
+				"GET",
+				`/servers/${id}/modpacks/${source}/${enc(packId)}/versions`
+			),
+	},
+
 	/** Mods & plugins, Minecraft Java (F4). */
 	mods: {
 		install: (id: string, input: InstallModInput) =>
 			request<InstallModResponse>(
 				"POST",
 				`/servers/${id}/mods/install`,
-				input as Json
+				// Older APIs reject unknown keys; only send a non-default source.
+				(input.source && input.source !== "modrinth"
+					? input
+					: { projectId: input.projectId, versionId: input.versionId }) as Json
 			),
 		list: (id: string) =>
 			request<InstalledModsResponse>("GET", `/servers/${id}/mods`),
@@ -349,10 +568,12 @@ export const api = {
 				"GET",
 				`/servers/${id}/mods/search${modSearchParams(query)}`
 			),
-		versions: (id: string, projectId: string) =>
+		versions: (id: string, projectId: string, source?: PluginSource) =>
 			request<ModVersionsResponse>(
 				"GET",
-				`/servers/${id}/mods/projects/${enc(projectId)}/versions`
+				`/servers/${id}/mods/projects/${enc(projectId)}/versions${
+					source && source !== "modrinth" ? `?source=${source}` : ""
+				}`
 			),
 	},
 
@@ -406,6 +627,27 @@ export const api = {
 	},
 	power: (id: string, action: PowerAction) =>
 		request<{ ok: true }>("POST", `/servers/${id}/power`, { action }),
+	/** Public status page API (F12, no auth). */
+	public: {
+		badgeUrl: (label: string) =>
+			`${SERVER_URL}/api/public/servers/${enc(label)}/badge.svg`,
+		status: (label: string) =>
+			request<PublicServerStatusDto>(
+				"GET",
+				`/public/servers/${enc(label)}`,
+				undefined,
+				{
+					credentials: "omit",
+				}
+			),
+		wake: (label: string, turnstileToken?: string) =>
+			request<PublicWakeResponse>(
+				"POST",
+				`/public/servers/${enc(label)}/wake`,
+				turnstileToken ? { turnstileToken } : {},
+				{ credentials: "omit" }
+			),
+	},
 	/** Re-run provisioning for a server whose deploy failed or whose agent is gone. */
 	redeploy: (id: string) =>
 		request<GameServerDto>("POST", `/servers/${id}/redeploy`),
@@ -433,6 +675,16 @@ export const api = {
 			),
 	},
 
+	/** SFTP (F9): the caller's credential and per-server connection details. */
+	sftp: {
+		credential: () => request<SftpCredentialDto>("GET", "/account/sftp"),
+		/** Create or rotate; the password is returned only here. */
+		generate: () => request<SftpCredentialCreatedDto>("POST", "/account/sftp"),
+		revoke: () => request<{ ok: true }>("DELETE", "/account/sftp"),
+		server: (id: string) =>
+			request<SftpServerInfoDto>("GET", `/servers/${id}/sftp`),
+	},
+
 	/** WebSocket URL for the live panel channel. */
 	socketUrl: (id: string) =>
 		`${SERVER_URL.replace(HTTP_PREFIX, "ws")}/api/servers/${id}/ws`,
@@ -441,7 +693,56 @@ export const api = {
 			"GET",
 			`/servers/${id}/stats`
 		),
+	/** Vanity label availability (F5). */
+	subdomainAvailable: (label: string) =>
+		request<SubdomainAvailability>(
+			"GET",
+			`/subdomains/${enc(label)}/available`
+		),
+	/** Trial status of the signed-in user (F10). */
+	trial: () => request<AccountDto["trial"]>("GET", "/account/trial"),
 	updateServer: (id: string, input: UpdateServerInput) =>
 		request<GameServerDto>("PATCH", `/servers/${id}`, input as Json),
+	/** Minecraft version switcher (F7). */
+	version: {
+		change: (id: string, input: ChangeVersionInput) =>
+			request<ChangeVersionResponse>(
+				"POST",
+				`/servers/${id}/version`,
+				input as Json
+			),
+		get: (id: string) =>
+			request<ServerVersionDto>("GET", `/servers/${id}/version`),
+	},
 	wake: (id: string) => request<GameServerDto>("POST", `/servers/${id}/wake`),
+
+	/** World management (F8). */
+	worlds: {
+		activate: (id: string, input: ActivateWorldInput) =>
+			request<WorldsResponse>(
+				"POST",
+				`/servers/${id}/worlds/activate`,
+				input as Json
+			),
+		delete: (id: string, name: string) =>
+			request<WorldsResponse>("DELETE", `/servers/${id}/worlds/${enc(name)}`),
+		download: (id: string, name: string) =>
+			request<DownloadWorldResponse>("POST", `/servers/${id}/worlds/download`, {
+				name,
+			}),
+		import: (id: string, input: ImportWorldInput) =>
+			request<WorldsResponse>(
+				"POST",
+				`/servers/${id}/worlds/import`,
+				input as Json
+			),
+		list: (id: string) =>
+			request<WorldsResponse>("GET", `/servers/${id}/worlds`),
+		reset: (id: string, input: ResetWorldInput) =>
+			request<WorldsResponse>(
+				"POST",
+				`/servers/${id}/worlds/reset`,
+				input as Json
+			),
+	},
 };

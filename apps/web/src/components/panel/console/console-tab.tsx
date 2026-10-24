@@ -2,22 +2,42 @@
 
 import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
+import { Label } from "@alchemy/ui/components/label";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
+import { Switch } from "@alchemy/ui/components/switch";
 import {
 	Tooltip,
 	TooltipContent,
 	TooltipTrigger,
 } from "@alchemy/ui/components/tooltip";
 import { cn } from "@alchemy/ui/lib/utils";
-import { ChevronRight, Copy, Download, Eraser, Send } from "lucide-react";
+import {
+	Check,
+	ChevronRight,
+	Copy,
+	Download,
+	Eraser,
+	Send,
+} from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { errorMessage } from "@/lib/errors";
 import { stripAnsi } from "@/lib/panel/ansi";
+import {
+	appendPlainLog,
+	connectionAnnouncement,
+	consolePlaceholder,
+	loadScreenReaderMode,
+	type PlainLogLine,
+	saveScreenReaderMode,
+} from "@/lib/panel/console";
 import { type QuickCommand, quickCommands } from "@/lib/panel/game-helpers";
-import { useServerSocket } from "@/lib/panel/use-server-socket";
+import {
+	type ConsoleListener,
+	useServerSocket,
+} from "@/lib/panel/use-server-socket";
 
 import { usePanel } from "../panel-context";
 import { AgentGate } from "../state-screens";
@@ -28,6 +48,8 @@ const XtermView = dynamic(() => import("./xterm-view"), {
 });
 
 const HISTORY_LIMIT = 100;
+/** How long a quick-command chip shows its check mark after sending. */
+const CHIP_SENT_MS = 1500;
 const ARG_PLACEHOLDER = "{arg}";
 
 function historyKey(serverId: string) {
@@ -66,9 +88,19 @@ function QuickChip({
 }: {
 	command: QuickCommand;
 	disabled: boolean;
-	onPick: (command: QuickCommand) => void;
+	onPick: (command: QuickCommand) => Promise<boolean> | undefined;
 }) {
-	const onClick = useCallback(() => onPick(command), [command, onPick]);
+	const [sent, setSent] = useState(false);
+	useEffect(() => {
+		if (!sent) {
+			return;
+		}
+		const timer = window.setTimeout(() => setSent(false), CHIP_SENT_MS);
+		return () => window.clearTimeout(timer);
+	}, [sent]);
+	const onClick = useCallback(() => {
+		onPick(command)?.then((ok) => setSent(ok));
+	}, [command, onPick]);
 	const button = (
 		<Button
 			className="rounded-full font-mono"
@@ -77,7 +109,9 @@ function QuickChip({
 			size="xs"
 			variant="outline"
 		>
+			{sent ? <Check aria-hidden /> : null}
 			{command.label}
+			{sent ? <span className="sr-only">(sent)</span> : null}
 			{command.argPlaceholder ? (
 				<span className="text-muted-foreground">…</span>
 			) : null}
@@ -96,20 +130,74 @@ function QuickChip({
 	);
 }
 
-function consolePlaceholder(canWrite: boolean, running: boolean): string {
-	if (!canWrite) {
-		return "You don't have permission to run commands";
-	}
-	return running
-		? "Type a command… (↑/↓ for history)"
-		: "Start the server to send commands";
+/** Plain-text console for screen readers (U5): one list item per line, polite live region. */
+function ScreenReaderLog({
+	subscribe,
+}: {
+	subscribe: (listener: ConsoleListener) => () => void;
+}) {
+	const [lines, setLines] = useState<PlainLogLine[]>([]);
+	const nextIdRef = useRef(0);
+	const endRef = useRef<HTMLLIElement>(null);
+	useEffect(
+		() =>
+			subscribe((event) => {
+				setLines((prev) => {
+					const base = event.type === "reset" ? [] : prev;
+					const result = appendPlainLog(base, event.lines, nextIdRef.current);
+					nextIdRef.current = result.nextId;
+					return result.lines;
+				});
+			}),
+		[subscribe]
+	);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: follow the newest line.
+	useEffect(() => {
+		endRef.current?.scrollIntoView({ block: "nearest" });
+	}, [lines]);
+	return (
+		<ol
+			aria-label="Server console output"
+			aria-live="polite"
+			aria-relevant="additions"
+			className="h-[55vh] min-h-72 w-full overflow-y-auto bg-black p-3 font-mono text-[13px] text-neutral-200 leading-relaxed"
+			role="log"
+		>
+			{lines.length === 0 ? (
+				<li className="text-neutral-500">No console output yet.</li>
+			) : null}
+			{lines.map((line, index) => (
+				<li
+					className="whitespace-pre-wrap break-words"
+					key={line.id}
+					ref={index === lines.length - 1 ? endRef : undefined}
+				>
+					{line.text}
+				</li>
+			))}
+		</ol>
+	);
 }
 
 function ConsolePanel() {
 	const { server, game, can } = usePanel();
 	const socket = useServerSocket();
-	const { subscribeConsole, getConsoleLines, clearConsole, sendCommand } =
-		socket;
+	const {
+		subscribeConsole,
+		getConsoleLines,
+		clearConsole,
+		sendCommand,
+		echoCommand,
+	} = socket;
+	const [screenReader, setScreenReader] = useState(false);
+	const screenReaderId = useId();
+	useEffect(() => {
+		setScreenReader(loadScreenReaderMode());
+	}, []);
+	const onScreenReader = useCallback((checked: boolean) => {
+		setScreenReader(checked);
+		saveScreenReaderMode(checked);
+	}, []);
 	const powerState = socket.powerState ?? server.powerState;
 	const canWrite = can("console.write");
 	const running = powerState === "running" || powerState === "starting";
@@ -136,6 +224,7 @@ function ConsolePanel() {
 			setSending(true);
 			try {
 				await sendCommand(command);
+				echoCommand(command);
 				const history = historyRef.current.filter((c) => c !== command);
 				history.push(command);
 				historyRef.current = history.slice(-HISTORY_LIMIT);
@@ -149,7 +238,7 @@ function ConsolePanel() {
 				inputRef.current?.focus();
 			}
 		},
-		[input, sendCommand, sending, server.id]
+		[echoCommand, input, sendCommand, sending, server.id]
 	);
 
 	const onKeyDown = useCallback(
@@ -210,11 +299,17 @@ function ConsolePanel() {
 				});
 				return;
 			}
-			sendCommand(command.command).catch((error: unknown) =>
-				toast.error(`Command failed: ${errorMessage(error)}`)
-			);
+			return sendCommand(command.command)
+				.then(() => {
+					echoCommand(command.command);
+					return true;
+				})
+				.catch((error: unknown) => {
+					toast.error(`Command failed: ${errorMessage(error)}`);
+					return false;
+				});
 		},
-		[sendCommand]
+		[echoCommand, sendCommand]
 	);
 
 	const copyLog = useCallback(async () => {
@@ -245,16 +340,37 @@ function ConsolePanel() {
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
 				<div className="flex items-center gap-2 font-mono text-xs">
 					<span
+						aria-hidden
 						className={cn(
 							"size-1.5 rounded-full",
 							socket.connected ? "bg-emerald-500" : "bg-muted-foreground/50"
 						)}
 					/>
-					<span className="text-muted-foreground">
-						{socket.connected ? "Streaming live" : "Reconnecting…"}
+					<span
+						aria-live="polite"
+						className="text-muted-foreground"
+						role="status"
+					>
+						<span aria-hidden>
+							{socket.connected ? "Streaming live" : "Reconnecting…"}
+						</span>
+						<span className="sr-only">
+							{connectionAnnouncement(socket.connected)}
+						</span>
 					</span>
 				</div>
-				<div className="flex items-center gap-1">
+				<div className="flex flex-wrap items-center gap-1">
+					<div className="mr-1 flex items-center gap-1.5">
+						<Switch
+							checked={screenReader}
+							id={screenReaderId}
+							onCheckedChange={onScreenReader}
+							size="sm"
+						/>
+						<Label className="font-normal text-xs" htmlFor={screenReaderId}>
+							Screen reader mode
+						</Label>
+					</div>
 					<Button onClick={copyLog} size="xs" variant="ghost">
 						<Copy /> Copy
 					</Button>
@@ -266,10 +382,16 @@ function ConsolePanel() {
 					</Button>
 				</div>
 			</div>
-			<XtermView
-				className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-2 sm:p-3"
-				subscribe={subscribeConsole}
-			/>
+			{screenReader ? (
+				<ScreenReaderLog subscribe={subscribeConsole} />
+			) : (
+				<div aria-label="Server console output" role="log">
+					<XtermView
+						className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-2 sm:p-3"
+						subscribe={subscribeConsole}
+					/>
+				</div>
+			)}
 			<div className="space-y-2 border-t p-3">
 				<div className="flex flex-wrap gap-1.5">
 					{chips.map((command) => (
@@ -285,6 +407,8 @@ function ConsolePanel() {
 					<div className="relative flex-1">
 						<ChevronRight className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
 						<Input
+							aria-describedby={`${screenReaderId}-hint`}
+							aria-keyshortcuts="ArrowUp ArrowDown Escape"
 							aria-label="Console command"
 							autoCapitalize="off"
 							autoComplete="off"
@@ -308,6 +432,10 @@ function ConsolePanel() {
 						<Send /> Send
 					</Button>
 				</form>
+				<p className="sr-only" id={`${screenReaderId}-hint`}>
+					Up and down arrows browse the command history. Escape clears the
+					input.
+				</p>
 			</div>
 		</div>
 	);

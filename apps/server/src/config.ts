@@ -1,6 +1,14 @@
 import { resolve } from "node:path";
 
 import { parsePolarProducts } from "@alchemy/auth/lib/payments";
+import {
+	type BackupS3Config,
+	parseBackupS3Config,
+} from "@alchemy/shared/backups-offsite";
+import {
+	DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
+	parseAdminEmails,
+} from "@alchemy/shared/fleet";
 import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
 
 import type { CoercedEnvSchema } from "./env";
@@ -9,6 +17,16 @@ export type ProvisionerDriverName = "local" | "alchemy";
 export type BillingMode = "subscription" | "usage" | "disabled";
 
 export interface AppConfig {
+	/** v4 F4: operators (ADMIN_EMAILS, lower-cased); empty = no /admin. */
+	adminEmails: ReadonlySet<string>;
+	/** v4 F4: bearer token of /internal/admin/v1/fleet/*; null = not mounted. */
+	adminToken: string | null;
+	/**
+	 * v4 F4: build id of the current agent bundle (AGENT_BUILD_ID, else
+	 * computed from the sources at boot); null when unknown (nothing is
+	 * reported outdated).
+	 */
+	agentBuildId: string | null;
 	/** AGENT_IP_BINDING (v3 H10): bind agent tokens to their VM's addresses. */
 	agentIpBinding: boolean;
 	aiModel: string;
@@ -16,11 +34,15 @@ export interface AppConfig {
 	alchemyState: { kind: string; url: string | null };
 	/** SameSite of the Better Auth session cookies (v3 H14). */
 	authCookieSameSite: "lax" | "none" | "strict";
+	/** v4 F2: offsite backup bucket; null disables offsite backups. */
+	backupS3: BackupS3Config | null;
 	betterAuthSecret: string;
 	betterAuthUrl: string;
 	billingMode: BillingMode;
 	/** Origins allowed for CORS, Better Auth trusted origins and browser WebSocket Origin checks. */
 	corsOrigins: string[];
+	/** v4 F6: CurseForge API key of the search proxy (never sent to agents). */
+	curseforgeApiKey: string | null;
 	databaseUrl: string;
 	dnsZone: string | null;
 	/** Sender of invitation emails (with `resendApiKey`). */
@@ -40,6 +62,8 @@ export interface AppConfig {
 	/** SIGTERM: wait this long for running provision jobs, then abort (v3 H12). */
 	provisionerDrainMs: number;
 	provisionerDriver: ProvisionerDriverName;
+	/** v4 F4: provision jobs running at once across all API instances. */
+	provisionerGlobalConcurrency: number;
 	/** http(s) base URL agents dial. */
 	publicApiUrl: string;
 	/** Public base URL of the web app (invite links). */
@@ -48,6 +72,10 @@ export interface AppConfig {
 	/** Resend API key for invitation emails; null = links are copied by hand. */
 	resendApiKey: string | null;
 	sshKeys: string | null;
+	/** v4 F10: free trials offered (TRIAL_ENABLED not "0"). */
+	trialEnabled: boolean;
+	/** v4 F10/F12: Cloudflare Turnstile; null secret skips verification. */
+	turnstile: { secretKey: string | null; siteKey: string | null };
 	/** Operator override: Hetzner server id of the waker per location (F1). */
 	wakerServerIds: Partial<Record<LocationId, string>>;
 	/** Shared secret of the waker VMs; null disables the waker routes (503). */
@@ -105,6 +133,9 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 	const extraOrigins = splitList(env.CORS_EXTRA_ORIGINS);
 	const nativeAppOrigins = splitList(env.NATIVE_APP_ORIGINS);
 	const config: AppConfig = {
+		adminEmails: parseAdminEmails(env.ADMIN_EMAILS),
+		adminToken: blank(env.ADMIN_TOKEN),
+		agentBuildId: blank(env.AGENT_BUILD_ID),
 		agentIpBinding: env.AGENT_IP_BINDING === true,
 		aiModel: blank(env.AI_MODEL) ?? "gemini-2.5-flash",
 		alchemyState: {
@@ -112,10 +143,21 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 			url: blank(env.ALCHEMY_STATE_URL),
 		},
 		authCookieSameSite: env.AUTH_COOKIE_SAME_SITE ?? "lax",
+		backupS3: parseBackupS3Config({
+			BACKUP_S3_ACCESS_KEY_ID: env.BACKUP_S3_ACCESS_KEY_ID,
+			BACKUP_S3_BUCKET: env.BACKUP_S3_BUCKET,
+			BACKUP_S3_ENDPOINT: env.BACKUP_S3_ENDPOINT,
+			BACKUP_S3_FORCE_PATH_STYLE: (blank(env.BACKUP_S3_FORCE_PATH_STYLE) ??
+				undefined) as "0" | "1" | undefined,
+			BACKUP_S3_PREFIX: env.BACKUP_S3_PREFIX,
+			BACKUP_S3_REGION: env.BACKUP_S3_REGION,
+			BACKUP_S3_SECRET_ACCESS_KEY: env.BACKUP_S3_SECRET_ACCESS_KEY,
+		}),
 		betterAuthSecret: env.BETTER_AUTH_SECRET,
 		betterAuthUrl: env.BETTER_AUTH_URL,
 		billingMode: env.BILLING_MODE,
 		corsOrigins: [env.CORS_ORIGIN, ...extraOrigins],
+		curseforgeApiKey: blank(env.CF_API_KEY),
 		databaseUrl: env.DATABASE_URL,
 		dnsZone: blank(env.GS_DNS_ZONE),
 		emailFrom: blank(env.EMAIL_FROM),
@@ -136,6 +178,9 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		provisionerDrainMs:
 			env.PROVISIONER_DRAIN_MS ?? DEFAULT_PROVISIONER_DRAIN_MS,
 		provisionerDriver: env.PROVISIONER_DRIVER,
+		provisionerGlobalConcurrency:
+			env.PROVISIONER_GLOBAL_CONCURRENCY ??
+			DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
 		publicApiUrl: (blank(env.PUBLIC_API_URL) ?? env.BETTER_AUTH_URL).replace(
 			TRAILING_SLASHES,
 			""
@@ -147,6 +192,11 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		repoRoot: resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT),
 		resendApiKey: blank(env.RESEND_API_KEY),
 		sshKeys: blank(env.GS_SSH_KEYS),
+		trialEnabled: String(env.TRIAL_ENABLED ?? "1").trim() !== "0",
+		turnstile: {
+			secretKey: blank(env.TURNSTILE_SECRET_KEY),
+			siteKey: blank(env.TURNSTILE_SITE_KEY),
+		},
 		wakerServerIds: parseWakerServerIds(env.WAKER_SERVER_IDS),
 		wakerToken: blank(env.WAKER_TOKEN),
 	};

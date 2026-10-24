@@ -18,10 +18,15 @@ import type { ServerBus } from "../realtime/bus";
 export class ServerStore {
 	private readonly bus: ServerBus;
 	private readonly dnsZone: string | null;
+	private readonly agentBuildId: string | null;
 
-	constructor(bus: ServerBus, options: { dnsZone: string | null }) {
+	constructor(
+		bus: ServerBus,
+		options: { agentBuildId?: string | null; dnsZone: string | null }
+	) {
 		this.bus = bus;
 		this.dnsZone = options.dnsZone;
+		this.agentBuildId = options.agentBuildId ?? null;
 	}
 
 	/** Public DTO as seen with `access` (default: the owner's). */
@@ -31,7 +36,11 @@ export class ServerStore {
 			| (GameServerFields & { _id: { toString: () => string } }),
 		access?: ServerAccess
 	): GameServerDto {
-		return toGameServerDto(server, { access, dnsZone: this.dnsZone });
+		return toGameServerDto(server, {
+			access,
+			agentBuildId: this.agentBuildId,
+			dnsZone: this.dnsZone,
+		});
 	}
 
 	findById(id: string): Promise<GameServerDoc | null> {

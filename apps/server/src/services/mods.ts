@@ -15,6 +15,7 @@ import {
 	type ModTarget,
 	type ModVersion,
 	modTargetFor,
+	type PluginSource,
 	primaryModFile,
 } from "@alchemy/shared/mods";
 import { FILE_CHUNK_BYTES, type FileEntry } from "@alchemy/shared/protocol";
@@ -96,6 +97,8 @@ export interface ModInstallPlan {
 	file: { filename: string; sha1: string; size: number; url: string };
 	path: string;
 	projectTitle: string;
+	/** v4 F6: where the file comes from (default modrinth). */
+	source?: PluginSource;
 	version: ModVersion;
 }
 
@@ -169,6 +172,7 @@ export async function installMod(
 				installedBy: deps.userId,
 				projectId: plan.version.projectId,
 				sha1: plan.file.sha1,
+				source: plan.source ?? "modrinth",
 				title: plan.projectTitle,
 				versionId: plan.version.id,
 				versionNumber: plan.version.versionNumber,
@@ -176,18 +180,21 @@ export async function installMod(
 		},
 		{ upsert: true }
 	).exec();
+	const record = {
+		projectId: plan.version.projectId,
+		title: plan.projectTitle,
+		versionId: plan.version.id,
+		versionNumber: plan.version.versionNumber,
+	};
+	const source = plan.source ?? "modrinth";
 	return {
 		disabled: false,
 		fileName: plan.file.filename,
 		modifiedAt: Date.now(),
-		modrinth: {
-			projectId: plan.version.projectId,
-			title: plan.projectTitle,
-			versionId: plan.version.id,
-			versionNumber: plan.version.versionNumber,
-		},
+		modrinth: source === "modrinth" ? record : null,
 		path: plan.path,
 		sizeBytes: plan.file.size,
+		source: { kind: source, ...record },
 	};
 }
 
@@ -253,16 +260,26 @@ export async function listInstalledMods(
 			disabled: DISABLED_SUFFIX.test(entry.name),
 			fileName: entry.name,
 			modifiedAt: entry.modifiedAt,
-			modrinth: record
+			modrinth:
+				record && (record.source ?? "modrinth") === "modrinth"
+					? {
+							projectId: record.projectId,
+							title: record.title,
+							versionId: record.versionId,
+							versionNumber: record.versionNumber,
+						}
+					: null,
+			path: entry.path,
+			sizeBytes: entry.size,
+			source: record
 				? {
+						kind: record.source ?? "modrinth",
 						projectId: record.projectId,
 						title: record.title,
 						versionId: record.versionId,
 						versionNumber: record.versionNumber,
 					}
 				: null,
-			path: entry.path,
-			sizeBytes: entry.size,
 		};
 	});
 	await identifyUnknown(deps, mods);
@@ -279,7 +296,10 @@ async function identifyUnknown(
 	mods: InstalledMod[]
 ): Promise<void> {
 	const unknown = mods
-		.filter((mod) => !mod.modrinth && mod.sizeBytes <= IDENTIFY_MAX_BYTES)
+		.filter(
+			(mod) =>
+				!(mod.modrinth || mod.source) && mod.sizeBytes <= IDENTIFY_MAX_BYTES
+		)
 		.slice(0, IDENTIFY_MAX_FILES);
 	if (unknown.length === 0) {
 		return;

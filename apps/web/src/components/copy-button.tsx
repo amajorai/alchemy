@@ -9,10 +9,13 @@ export function CopyButton({
 	value,
 	label = "Copy",
 	className,
+	onCopied,
 }: {
 	value: string;
 	label?: string;
 	className?: string;
+	/** Called after a successful copy. */
+	onCopied?: () => void;
 }) {
 	const [copied, setCopied] = useState(false);
 
@@ -31,11 +34,12 @@ export function CopyButton({
 			try {
 				await navigator.clipboard.writeText(value);
 				setCopied(true);
+				onCopied?.();
 			} catch {
 				toast.error("Could not access the clipboard");
 			}
 		},
-		[value]
+		[onCopied, value]
 	);
 
 	return (

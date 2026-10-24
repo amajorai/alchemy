@@ -1,11 +1,13 @@
 "use client";
 
-import type {
-	InstalledMod,
-	ModSearchHit,
-	ModSort,
-	ModTarget,
-	ModVersion,
+import {
+	type InstalledMod,
+	type ModSearchHit,
+	type ModSort,
+	type ModTarget,
+	type ModVersion,
+	type PluginSource,
+	pluginSourcesFor,
 } from "@alchemy/shared/mods";
 import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
@@ -25,6 +27,7 @@ import {
 	SelectValue,
 } from "@alchemy/ui/components/select";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@alchemy/ui/components/tabs";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
 	ChevronLeft,
@@ -40,7 +43,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
-import { formatCount } from "@/lib/panel/mods";
+import {
+	formatCount,
+	installedProjectKeys,
+	PLUGIN_SOURCE_LABELS,
+	projectKey,
+	projectPageUrl,
+} from "@/lib/panel/mods";
 import { panelKeys } from "@/lib/panel/queries";
 
 import { usePanel } from "../panel-context";
@@ -121,7 +130,7 @@ function ResultCard({
 					<p className="flex items-center gap-2 truncate font-medium text-sm">
 						<a
 							className="truncate hover:underline"
-							href={`https://modrinth.com/project/${hit.slug}`}
+							href={projectPageUrl(hit)}
 							rel="noopener noreferrer"
 							target="_blank"
 						>
@@ -142,10 +151,12 @@ function ResultCard({
 					<Download className="size-3" />
 					{formatCount(hit.downloads)}
 				</span>
-				<span className="inline-flex items-center gap-1">
-					<Heart className="size-3" />
-					{formatCount(hit.follows)}
-				</span>
+				{hit.follows > 0 ? (
+					<span className="inline-flex items-center gap-1">
+						<Heart className="size-3" />
+						{formatCount(hit.follows)}
+					</span>
+				) : null}
 				{categories.map((category) => (
 					<Badge className="capitalize" key={category} variant="outline">
 						{category}
@@ -186,14 +197,16 @@ export function ModSearch({
 	const { server } = usePanel();
 	const [text, setText] = useState("");
 	const [sort, setSort] = useState<ModSort>("relevance");
+	const sources = pluginSourcesFor(target);
+	const [source, setSource] = useState<PluginSource>("modrinth");
 	const [offset, setOffset] = useState(0);
 	const [versionsFor, setVersionsFor] = useState<ModSearchHit | null>(null);
 	const query = useDebounced(text.trim(), DEBOUNCE_MS);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query or sort starts at page 1.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new query, sort or source starts at page 1.
 	useEffect(() => {
 		setOffset(0);
-	}, [query, sort]);
+	}, [query, sort, source]);
 
 	const search = useQuery({
 		placeholderData: keepPreviousData,
@@ -203,18 +216,14 @@ export function ModSearch({
 				offset,
 				query,
 				sort,
+				source,
 			}),
-		queryKey: panelKeys.modSearch(server.id, { offset, query, sort }),
+		queryKey: panelKeys.modSearch(server.id, { offset, query, sort, source }),
 		staleTime: 60_000,
 	});
 
 	const installedProjects = useMemo(
-		() =>
-			new Set(
-				installed.flatMap((mod) =>
-					mod.modrinth ? [mod.modrinth.projectId] : []
-				)
-			),
+		() => installedProjectKeys(installed),
 		[installed]
 	);
 	const installedVersions = useMemo(
@@ -231,6 +240,11 @@ export function ModSearch({
 		(event: React.ChangeEvent<HTMLInputElement>) => setText(event.target.value),
 		[]
 	);
+	const onSource = useCallback((value: unknown) => {
+		if (value === "modrinth" || value === "hangar" || value === "spiget") {
+			setSource(value);
+		}
+	}, []);
 	const onSort = useCallback((value: ModSort | null) => {
 		if (value) {
 			setSort(value);
@@ -287,7 +301,7 @@ export function ModSearch({
 				{data.hits.map((hit) => (
 					<ResultCard
 						hit={hit}
-						installed={installedProjects.has(hit.projectId)}
+						installed={installedProjects.has(projectKey(hit))}
 						installing={installingProjectId === hit.projectId}
 						key={hit.projectId}
 						onInstall={quickInstall}
@@ -304,13 +318,25 @@ export function ModSearch({
 			<CardHeader>
 				<CardTitle>Browse {kindLabel}</CardTitle>
 				<CardDescription>
-					From Modrinth, filtered to {target.loaders.join(" / ")}
+					From {PLUGIN_SOURCE_LABELS[source]}, filtered to{" "}
+					{target.loaders.join(" / ")}
 					{target.gameVersion ? ` for Minecraft ${target.gameVersion}` : ""}.
 					Files install into{" "}
 					<code className="font-mono">{target.directory}/</code>.
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="grid gap-4 py-4">
+				{sources.length > 1 ? (
+					<Tabs onValueChange={onSource} value={source}>
+						<TabsList aria-label="Plugin source">
+							{sources.map((item) => (
+								<TabsTrigger key={item} value={item}>
+									{PLUGIN_SOURCE_LABELS[item]}
+								</TabsTrigger>
+							))}
+						</TabsList>
+					</Tabs>
+				) : null}
 				<div className="flex flex-col gap-2 sm:flex-row">
 					<div className="relative flex-1">
 						<Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -324,7 +350,11 @@ export function ModSearch({
 							value={text}
 						/>
 					</div>
-					<Select onValueChange={onSort} value={sort}>
+					<Select
+						disabled={source !== "modrinth"}
+						onValueChange={onSort}
+						value={source === "modrinth" ? sort : "relevance"}
+					>
 						<SelectTrigger aria-label="Sort by" className="w-full sm:w-48">
 							<SelectValue>{sortLabel}</SelectValue>
 						</SelectTrigger>

@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "../index.css";
 import Header from "@/components/header";
 import Providers from "@/components/providers";
+import { gameNamesSentence, READY_IN } from "@/lib/copy";
 
 const geistSans = Geist({
 	subsets: ["latin"],
@@ -16,8 +17,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-	description:
-		"Deploy Minecraft, Counter-Strike 2 and Team Fortress 2 servers in about a minute. Isolated Hetzner VMs, scale-to-zero hibernation and a full control panel.",
+	description: `Deploy ${gameNamesSentence()} servers in ${READY_IN}. Isolated machines, scale-to-zero hibernation and a full control panel.`,
 	title: {
 		default: "Alchemy — Game servers that deploy like Vercel",
 		template: "%s · Alchemy",

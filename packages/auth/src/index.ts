@@ -1,4 +1,15 @@
 import type { Database } from "@alchemy/db";
+import {
+	API_KEY_HEADER,
+	API_KEY_LENGTH,
+	API_KEY_MAX_EXPIRES_DAYS,
+	API_KEY_NAME_MAX_CHARS,
+	API_KEY_PREFIX,
+	API_KEY_RATE_LIMIT_MAX_REQUESTS,
+	API_KEY_RATE_LIMIT_WINDOW_MS,
+	API_KEY_START_CHARS,
+} from "@alchemy/shared/api-keys";
+import { apiKey } from "@better-auth/api-key";
 import { expo } from "@better-auth/expo";
 import {
 	polar,
@@ -74,6 +85,38 @@ export const SESSION_COOKIE_CACHE_SECONDS = 300;
 /** Expo dev client / Metro origins, trusted outside production only. */
 export const DEV_NATIVE_ORIGINS = ["exp://", "http://localhost:8081"] as const;
 export const DEFAULT_NATIVE_ORIGINS = ["alchemy://"] as const;
+
+/**
+ * v4 F3: personal API keys (`agc_…`), stored hashed in the `apikey`
+ * collection with the key scope in `metadata`. Sessions are never created
+ * from keys (`enableSessionForAPIKeys` off): the API server's middleware
+ * verifies them itself and intersects the scope with live access.
+ */
+export function apiKeyPlugin() {
+	return apiKey({
+		apiKeyHeaders: API_KEY_HEADER,
+		defaultKeyLength: API_KEY_LENGTH,
+		defaultPrefix: API_KEY_PREFIX,
+		enableMetadata: true,
+		enableSessionForAPIKeys: false,
+		keyExpiration: {
+			defaultExpiresIn: null,
+			maxExpiresIn: API_KEY_MAX_EXPIRES_DAYS,
+			minExpiresIn: 1,
+		},
+		maximumNameLength: API_KEY_NAME_MAX_CHARS,
+		rateLimit: {
+			enabled: true,
+			maxRequests: API_KEY_RATE_LIMIT_MAX_REQUESTS,
+			timeWindow: API_KEY_RATE_LIMIT_WINDOW_MS,
+		},
+		requireName: true,
+		startingCharactersConfig: {
+			charactersLength: API_KEY_START_CHARS,
+			shouldStore: true,
+		},
+	});
+}
 
 /** Better Auth `trustedOrigins` (v3 H14). */
 export function trustedOrigins(
@@ -179,7 +222,7 @@ export function createAuth(
 					},
 				}
 			: {}),
-		plugins: [...polarPlugins(env, options), expo(), bearer()],
+		plugins: [...polarPlugins(env, options), expo(), bearer(), apiKeyPlugin()],
 		// v3 H14: limits sign-in / sign-up attempts across API instances.
 		rateLimit: { enabled: true, storage: "database" },
 		secret: env.BETTER_AUTH_SECRET,

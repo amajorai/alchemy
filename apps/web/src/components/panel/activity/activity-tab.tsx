@@ -121,6 +121,7 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 							</span>
 						</>
 					) : null}
+					{actorVia(entry) ? <> · {actorVia(entry)}</> : null}
 					{" · "}
 					<code className="font-mono">{entry.type}</code>
 				</p>
@@ -130,7 +131,22 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 }
 
 const ACTIVITY_POLL_MS = 30_000;
-const ACTIVITY_CONNECTED_POLL_MS = 120_000;
+
+/** "via API key" / "via SFTP" / "by a schedule" for v4 entries (`actorType`). */
+function actorVia(entry: ActivityEntry): string | null {
+	switch (entry.actorType) {
+		case "api_key":
+			return "via API key";
+		case "sftp":
+			return "via SFTP";
+		case "schedule":
+			return "by a schedule";
+		case "waker":
+			return "by a player joining";
+		default:
+			return null;
+	}
+}
 
 export function ActivityTab() {
 	const { server } = usePanel();
@@ -139,9 +155,9 @@ export function ActivityTab() {
 	const query = useQuery({
 		queryFn: () => fetchActivity(server.id),
 		queryKey: panelKeys.activity(server.id),
-		// Socket frames (status, backups, schedules, disk) invalidate this list;
-		// while connected only a slow safety-net poll remains for other entries.
-		refetchInterval: connected ? ACTIVITY_CONNECTED_POLL_MS : ACTIVITY_POLL_MS,
+		// Socket frames (status, backups, schedules, disk) invalidate this list,
+		// so it only polls while the socket is down (v4 U10).
+		refetchInterval: connected ? false : ACTIVITY_POLL_MS,
 		refetchIntervalInBackground: false,
 	});
 	const onFilter = useCallback(

@@ -251,12 +251,18 @@ export function autoWakeAvailable(
 	);
 }
 
-/** Hibernated server that wakes when a player tries to join (F1). */
+/**
+ * Hibernated server that wakes when a player tries to join (F1). A free
+ * trial with no hours left never wakes (v4 F10: the waker refuses it).
+ */
 export function wakesOnConnect(
 	server: GameServerDto,
 	wakerLocations: readonly string[] | undefined
 ): boolean {
+	const trialExhausted = (server.trial?.freeHoursRemaining ?? 1) <= 0;
 	return (
-		server.status === "hibernated" && autoWakeAvailable(server, wakerLocations)
+		server.status === "hibernated" &&
+		!trialExhausted &&
+		autoWakeAvailable(server, wakerLocations)
 	);
 }

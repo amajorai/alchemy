@@ -83,10 +83,12 @@ export function stepSummary(step: ScheduleStep): string {
 			return `${step.action[0]?.toUpperCase()}${step.action.slice(1)} the game`;
 		case "command":
 			return `Run \`${step.command}\``;
-		case "backup":
-			return step.keepLast === undefined
-				? `Back up as "${step.nameTemplate}"`
-				: `Back up as "${step.nameTemplate}", keep the last ${step.keepLast}`;
+		case "backup": {
+			const keep =
+				step.keepLast === undefined ? "" : `, keep the last ${step.keepLast}`;
+			const offsite = step.offsite ? " (+ offsite)" : "";
+			return `Back up as "${step.nameTemplate}"${keep}${offsite}`;
+		}
 		case "wait":
 			return `Wait ${formatSeconds(step.seconds)}`;
 		case "hibernate":

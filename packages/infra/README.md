@@ -22,13 +22,14 @@ dependency and `bun x` would download whatever version npm serves.
 
 | File | Purpose |
 | --- | --- |
-| `src/game-server.ts` | `GameServer` stack (default export) + `readGameServerInputs`, `gameFirewallRules`. |
+| `src/game-server.ts` | `GameServer` stack (default export) + `readGameServerInputs`, `gameFirewallRules`, `gameServerPlan`. |
+| `src/game-network.ts` | v4 network knobs (`GS_EXTRA_PORTS`, `GS_SFTP_ENABLED`) and the DNS record plan (`gameDnsRecords`: slug, vanity, SRV, AAAA). Pure. |
 | `src/commands.ts` | `buildGameServerCommand`, `stageForSlug` for the provisioner (`@alchemy/infra/commands`). Side-effect free. |
 | `src/platform.ts` | `Platform` stack. |
 | `src/platform-supervisor.ts` | `Hetzner.Service` on the control VM: git checkout, `bun install`, Caddy, runs + restarts the API. |
 | `src/agent-bundle.ts`, `src/agent-entry.ts` | Builds the agent (`runAgent(loadAgentConfigFromEnv())`) into one Bun file at plan time. |
 | `src/waker-bundle.ts`, `src/waker-entry.ts` | Same for the waker daemon (`runWaker(loadWakerConfigFromEnv())`, `apps/waker`). |
-| `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles (defines, `ALCHEMY_BUNDLE_CACHE`). |
+| `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles (defines, `ALCHEMY_BUNDLE_CACHE`, native addon stubs). |
 | `src/bundle-hash.ts` | Content hash of a bundle's sources; `agentBuildId()` (side-effect free). |
 | `src/cloud-init.ts` | First-boot scripts (Docker, Bun, egress policy, Floating IP, Caddy, …). |
 | `src/platform-paths.ts` | Layout of the control VM's state Volume (releases, `current`, shared state). |
@@ -54,6 +55,9 @@ Validated with `GameServerStackEnvSchema` (`@alchemy/shared/api`) from
 | `GS_RUNNING` | `"true"` = VM up, `"false"` = hibernated |
 | `GS_WAKER_SERVER_ID` | optional, hibernate only: Hetzner id of the waker VM of **this server's location**; the Floating IP is routed to it while hibernated (wake-on-connect, see below). Ignored while running and without a Floating IP. |
 | `GS_DNS_ZONE` | optional: creates `A <slug>.<GS_DNS_ZONE>`; may be a subdomain of a Hetzner zone (`play.example.com` in zone `example.com`). The zone must already exist in Hetzner DNS (same project as `HCLOUD_TOKEN`); it is looked up, never created/deleted. |
+| `GS_HOSTNAME_LABEL` | optional (v4 F5), with `GS_DNS_ZONE`: vanity label (`SubdomainSchema`), adds `<label>.<GS_DNS_ZONE>` records next to the slug's; the `hostname` output becomes the vanity name. Removing it removes exactly its records. |
+| `GS_EXTRA_PORTS` | optional (v4 F13): `"19132/udp,8100/tcp"` (`formatExtraPortsEnv`), opened on the Firewall from anywhere |
+| `GS_SFTP_ENABLED` | optional (v4 F9): `"1"` opens `2022/tcp` (the agent's SFTP server) on the Firewall. The control plane sets it only for agents with the `sftp` feature. |
 | `GS_SSH_KEYS` | optional comma/newline separated operator public keys, appended to root's `authorized_keys` by cloud-init (not `Hetzner.SshKey`s: Hetzner keys are unique per fingerprint per project, so per-server stages cannot each own one) |
 
 Optional, additive knobs (not part of the shared contract; the provisioner's
@@ -73,7 +77,8 @@ Optional, additive knobs (not part of the shared contract; the provisioner's
 Always declared (they survive hibernation):
 
 - `Firewall` — inbound only: every `public` port of the game (tcp/udp from the
-  catalog, deduplicated), ICMP, and tcp/22. **SSH is always open (to
+  catalog, deduplicated), the `GS_EXTRA_PORTS`, `2022/tcp` with
+  `GS_SFTP_ENABLED=1`, ICMP, and tcp/22. **SSH is always open (to
   `GS_SSH_ALLOWED_CIDRS`)**, not only when `GS_SSH_KEYS` is set: Alchemy deploys
   and updates the agent unit over SSH with the Server's Alchemy-managed deploy
   key. Password auth is disabled (Hetzner + our sshd drop-in).
@@ -88,6 +93,13 @@ Always declared (they survive hibernation):
 - `RecordSet "Dns"` — `A <slug>[.<prefix>]` → the Floating IP, TTL 60 (only with
   `GS_DNS_ZONE`; without a Floating IP it points at the VM IPv4 and is removed
   while hibernated).
+- `RecordSet "Srv"` (Minecraft Java only) — `SRV _minecraft._tcp.<slug>` =
+  `0 5 25565 <slug>.<zone>.`.
+- With `GS_HOSTNAME_LABEL` (v4 F5): `RecordSet "VanityDns"` (`A <label>`, same
+  target as `Dns`), `"VanitySrv"` (Minecraft Java) and, only while running,
+  `"VanityDnsV6"` (`AAAA <label>` → the VM's `<IPv6 /64>::1`; it changes on
+  every wake and the waker only answers on the Floating IPv4). Every record
+  is declared by `gameDnsRecords` (`src/game-network.ts`).
 
 Only when `GS_RUNNING=true`:
 
@@ -103,7 +115,7 @@ Only when `GS_RUNNING=true`:
   env `AGENT_SERVER_ID`, `AGENT_TOKEN`, `AGENT_CONTROL_PLANE_URL`,
   `AGENT_DATA_DIR=/mnt/gamevol/data`, `AGENT_BACKUP_DIR=/mnt/gamevol/backups`,
   `AGENT_RUNTIME=docker`, `AGENT_STATE_DIR=/var/lib/alchemy-agent`,
-  `AGENT_LOG_LEVEL=info`.
+  `AGENT_LOG_LEVEL=info` (`agentUnitEnv`).
 
 Depending on the mode:
 
@@ -113,6 +125,17 @@ Depending on the mode:
   hibernated without one. It is the same logical id in every mode, so
   hibernate and wake retarget it **in place** (Alchemy unassigns, then
   assigns) instead of deleting and recreating it.
+
+### Network-only redeploys (v4)
+
+A change of `GS_EXTRA_PORTS`, `GS_SFTP_ENABLED` or `GS_HOSTNAME_LABEL` is a
+`redeploy` job with `scope: "network"` that keeps `GS_RUNNING` as it is. None
+of these variables reaches the Server's props (server type, image, labels,
+user data), the agent unit env or the Volume: `gameServerPlan()` in
+`src/game-server.ts` lists the props of every resource, the program declares
+exactly those, and `test/v4-infra.test.ts` asserts that only the Firewall
+rules (and the RecordSets) differ. The Server references the Firewall by id,
+which stays stable while its rules are updated in place.
 
 ### Why a Floating IP
 
@@ -190,6 +213,14 @@ player joins → POST /internal/waker/v1/wake → wake job: GS_RUNNING=true → 
   for every server whose `wakerServerId` is not the new id.
 - Without a Floating IP (`GS_STABLE_IP=false`) there is nothing to route;
   `GS_WAKER_SERVER_ID` is ignored.
+- **Disabled servers** (v4 F10): an assignment with `state: "disabled"` is
+  answered as sleeping but never woken. With `disabledReason` the player
+  sees why: `WAKER_TEXT.trialExhausted` for `trial_exhausted`, else
+  `WAKER_TEXT.wakeDisabled` (Java Disconnect and the second MOTD line,
+  Bedrock MOTD, Source connect reject); without a reason (older control
+  planes) the v2 texts stay. A wake rejected with a `reason` marks the IP
+  disabled locally until the next poll. Extra ports (F13) and SFTP never
+  wake a server: the waker only listens on catalog game ports.
 
 ### Plan changes (F6)
 
@@ -241,6 +272,16 @@ stack provides — inside the bundle it is absent, so the runtime needs no
 unit env file as a plain string (Alchemy's Service env file does not unwrap
 `Redacted`).
 
+Persistent agent state (v4 F9): the state dir stays on the root disk (a
+fresh VM must take its runtime config from the control plane, never from a
+stale `state.json`), but the files in `PERSISTENT_STATE_FILES` (the SFTP host
+key `sftp_host_ed25519`) must survive hibernation and VM replacement. Under
+systemd the launcher waits (up to 120 s) for the Volume, restores them from
+`/mnt/gamevol/.alchemy-agent/` (root-only, outside the game data dir) before
+the agent starts, and mirrors a newly generated file there every 15 s
+(`syncPersistentState`). The Volume copy is the identity: it is never
+overwritten by a differing local file, and symlinks are never followed.
+
 Logs: `ssh root@<ip> journalctl -u <unitName> -f`.
 
 ### Host hardening (v3 H2 / H4 / H5)
@@ -287,6 +328,13 @@ id without building (`@alchemy/infra/bundle-hash`). With
 shared by every provisioner job: a miss builds into a temp directory inside
 the cache and renames it into place atomically. Hibernate deploys
 (`GS_RUNNING=false`) never bundle.
+
+Native addons (v4 F9): `ssh2` (the agent's SFTP server) requires
+`sshcrypto.node` and `cpu-features` inside `try`/`catch`; Bun cannot load
+them and would emit them as hashed assets next to `agent.js`. The
+`nativeAddonStubPlugin` of `buildBunBundle` resolves every `*.node` import to
+a module that throws when required, so ssh2 falls back to pure JS and the
+bundle stays one deterministic file; any other emitted asset fails the build.
 
 ### State
 
@@ -407,21 +455,34 @@ provisioner first).
 | `PROVISIONER_DRAIN_MS` | `1200000` | API drain window on stop; the supervisor's `TimeoutStopSec` is this + 60 s |
 | `PLATFORM_BACKUP_S3_*`, `PLATFORM_BACKUP_PASSWORD`, `MONGO_HAS_PITR` | – (off) | control-plane backups, see below |
 | `WAKER_TOKEN` | required with wakers | ≥ 32 chars master secret; passed through to the API. Each waker only gets its derived token (`wakerNodeToken(master, location, serverId)`) |
+| `BACKUP_S3_ENDPOINT`, `_REGION`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` (+ `_PREFIX`, `_FORCE_PATH_STYLE`) | – (off) | v4 F2 offsite game backups (Hetzner Object Storage, R2, MinIO). A partial set fails the deploy at plan time. **The operator creates the bucket** (Hetzner Object Storage has no API in the provider yet); give the key access to that bucket only and add a lifecycle rule that aborts incomplete multipart uploads. |
+| `CF_API_KEY` | – (off) | v4 F6 CurseForge search proxy; API only, never written to a game container |
+| `TURNSTILE_SECRET_KEY`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | – (off) | v4 F10/F12 Cloudflare Turnstile; the site key also goes to the web build |
+| `ADMIN_EMAILS`, `ADMIN_TOKEN` | – (off) | v4 F4 operator `/admin` page and internal fleet routes |
+| `TRIAL_ENABLED` | on | v4 F10: `0` stops offering free trials |
+| `PROVISIONER_GLOBAL_CONCURRENCY` | `4` | v4 F4 platform-wide provisioner slots (via the `PROVISIONER_*` prefix) |
+| `AGENT_BUILD_ID` | computed | override of the current agent build id the API compares agents against |
+| `GS_DNS_ZONE` | – (off) | game-server DNS zone (via the `GS_*` prefix): slug, vanity and SRV records |
 
 API process env: computed defaults (`BETTER_AUTH_URL`, `CONTROL_PLANE_URL`,
 `PUBLIC_API_URL` = `https://api.<d>`; `CORS_ORIGIN`, `PUBLIC_WEB_URL` =
 `https://app.<d>`; `POLAR_SUCCESS_URL`; `PROVISIONER_DRIVER=alchemy`;
 `GS_SSH_ALLOWED_CIDRS=<control ipv4>/32`), then pass-through from the deploy
 env (`DATABASE_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY`,
-`ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`, `BETTER_AUTH_*`, `BILLING_*`,
-`PROVISIONER_*`, `GS_*`, `AI_*`, `EVLOG_*` var), then explicit
+`ALCHEMY_STATE*`, `WAKER_TOKEN`, the v4 variables above (`CF_API_KEY`,
+`TURNSTILE_SECRET_KEY`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `ADMIN_EMAILS`,
+`ADMIN_TOKEN`, `TRIAL_ENABLED`, `AGENT_BUILD_ID`), and every `POLAR_*`,
+`BETTER_AUTH_*`, `BILLING_*`, `PROVISIONER_*`, `GS_*`, `AI_*`, `EVLOG_*`,
+`BACKUP_S3_*` var), then explicit
 `PLATFORM_API_ENV_<NAME>=…` overrides, then fixed values: `PORT=3001`,
 `NODE_ENV=production`, `HCLOUD_TOKEN`, `ALCHEMY_REPO_ROOT` (the release
 directory), plus `ALCHEMY_BUNDLE_CACHE` (default
 `/mnt/platform/shared/bundle-cache`). Log shipping uses the passed-through
 `EVLOG_*` variables.
 The API env is shipped base64-encoded in the supervisor's unit env file
-(chmod 600 on start).
+(chmod 600 on start). The web unit gets `NEXT_PUBLIC_SERVER_URL`,
+`NODE_ENV` and, only when set, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`
+(`collectWebEnv`), so the web build of an existing deploy does not change.
 
 CI: `.github/workflows/platform.yml` typechecks/tests/lints this package on
 changes and deploys/destroys the platform on `workflow_dispatch` with

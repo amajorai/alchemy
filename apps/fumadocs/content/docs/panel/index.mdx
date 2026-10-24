@@ -17,15 +17,16 @@ Open a server from **Servers** to get to its panel. The header always shows:
 
 | Tab | What it does |
 | --- | --- |
-| Overview | Live CPU, memory, disk, network, players and uptime, plus the provisioning jobs (the full log needs **Settings**) |
+| Overview | Connect card, getting-started checklist, [metrics history](/docs/panel/metrics) and the deployments (the full log needs **Settings**) |
 | [Console](/docs/panel/console) | Live output and command input |
-| [Files](/docs/panel/files) | File manager, uploads, archives, pull from URL and the editor |
-| [Backups](/docs/panel/backups) | Create, restore and delete snapshots |
+| [Files](/docs/panel/files) | File manager, uploads, archives, pull from URL and the editor. [SFTP](/docs/panel/sftp) for your own client |
+| [Backups](/docs/panel/backups) | Create, restore, download and delete local and offsite snapshots |
+| [Worlds](/docs/panel/worlds) | Minecraft worlds: switch, reset, import, download, delete |
 | [Schedules](/docs/panel/schedules) | Cron-scheduled restarts, commands, backups, hibernation and wake-ups |
 | [Players](/docs/panel/players) | Online players, kick, ban, op, whitelist, and the list files |
-| [Mods](/docs/panel/mods) | Modrinth plugins and mods, modpacks, Steam Workshop maps |
-| [Settings](/docs/panel/startup-variables) | Name, startup variables, auto-hibernate, auto-wake, [plan](/docs/billing#changing-plans), [members](/docs/panel/members), [notifications](/docs/panel/notifications), reinstall, delete |
-| Activity | Audit log of power actions, file changes, backups, billing and hibernation |
+| [Mods](/docs/panel/mods) | Plugins and mods from Modrinth, Hangar and Spigot, modpacks from Modrinth, CurseForge and FTB, Steam Workshop maps |
+| [Settings](/docs/panel/startup-variables) | Name, startup variables, [Minecraft version](/docs/panel/versions), auto-hibernate, auto-wake, [addresses and domains](/docs/panel/domains), [extra ports](/docs/panel/extra-ports), [SFTP](/docs/panel/sftp), [public status page](/docs/panel/public-status), [plan](/docs/billing#changing-plans), [members](/docs/panel/members), [notifications](/docs/panel/notifications), reinstall, delete |
+| Activity | Audit log of power actions, file changes, backups, billing and hibernation, with who did it (a person, an API key, a schedule, SFTP or the waker) |
 | [AI assistant](/docs/panel/ai-assistant) | Chat with an assistant that can read logs and files and run actions |
 
 Members of a shared server only see the tabs their [permissions](/docs/panel/members)
@@ -63,17 +64,22 @@ The agent samples the container every few seconds and streams the results:
 ## Other clients
 
 - **Mobile app (iOS and Android):** server list with pull-to-refresh (shared
-  servers carry a **Shared** badge), live status and stats, power, hibernate and
-  wake, copy address, a live console with command history, a Players tab with
-  kick, **Complete payment** for unpaid servers and a banner while a plan change
-  runs. The server screen also shows recent provisioning jobs, a low-disk banner
-  and, for owners, the game's plans cheapest first with the recommended plan.
-  Controls you don't have permission for are hidden.
+  servers carry a **Shared** badge, free servers their remaining hours), live
+  status and stats, power, hibernate and wake, copy address, a live console with
+  command history, a Players tab with kick, **Complete payment** for unpaid servers
+  and a banner while a plan change runs. The server screen also shows recent
+  provisioning jobs, a low-disk banner, a free-trial banner, an "update available"
+  hint when the server's agent is outdated, a link to the
+  [public status page](/docs/panel/public-status) when it's published and, for
+  owners, the game's plans cheapest first with the recommended plan. Controls you
+  don't have permission for are hidden.
 - **Browser extension (Chrome and Firefox):** toolbar badge with the number of
-  running servers, a popup with status badges, a **Shared** badge, copy address,
-  Start, Stop, Restart and Wake buttons (with the Power permission), a "Wakes when
-  a player joins" hint for hibernated servers, the latest provisioning job of
-  servers that are changing or failed, and **Complete payment**. With no servers
-  yet, it lists the recommended plan of each game and opens the deploy wizard with
-  it. It reuses your web session. Set the API and web URLs in its options page if
-  you self-host.
+  running servers, a popup with status badges, a **Shared** badge, a chip with the
+  free hours left on trial servers, copy address, Start, Stop, Restart and Wake
+  buttons (with the Power permission), a "Wakes on join" footer for hibernated
+  servers with auto-wake, the latest provisioning job of servers that are changing
+  or failed, and **Complete payment**. With no servers yet, it lists the
+  recommended plan of each game and opens the deploy wizard with it. It reuses your
+  web session. Set the API and web URLs in its options page if you self-host.
+- **Your own scripts:** create a personal [API key](/docs/api/api-keys) under
+  **Account → API keys**.

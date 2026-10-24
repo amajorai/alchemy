@@ -10,6 +10,7 @@ import z from "zod";
 
 import { authClient } from "@/lib/auth-client";
 import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
+import { READY_IN } from "@/lib/copy";
 import { routes } from "@/lib/routes";
 
 import { AuthField, FormError } from "./auth-field";
@@ -128,7 +129,7 @@ export default function SignUpForm({
 				Create your account
 			</h1>
 			<p className="mb-8 text-center text-muted-foreground text-sm">
-				Deploy your first game server in about a minute.
+				Deploy your first game server in {READY_IN}.
 			</p>
 			<form className="space-y-4" noValidate onSubmit={onSubmit}>
 				<form.Field name="name">

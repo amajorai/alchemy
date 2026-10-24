@@ -11,6 +11,7 @@ import {
 } from "@alchemy/shared/games";
 import { gameMemoryMb, PLANS } from "@alchemy/shared/plans";
 import type { GameRuntimeConfig } from "@alchemy/shared/protocol";
+import { SFTP_PORT } from "@alchemy/shared/sftp";
 
 /** `startedPattern` printed by apps/agent/src/dev/fake-game.ts. */
 const FAKE_GAME_STARTED_PATTERN = String.raw`Done \([\d.]+s\)! For help, type "help"`;
@@ -18,17 +19,35 @@ const FAKE_GAME_STARTED_PATTERN = String.raw`Done \([\d.]+s\)! For help, type "h
 type ServerLike = Pick<
 	GameServerFields,
 	"desiredState" | "gameId" | "localPort" | "planId" | "variables"
-> & {
-	/** Needed for the generated-secret fallback (v3 H1). */
-	_id?: { toString: () => string };
-};
+> &
+	Partial<Pick<GameServerFields, "extraPorts" | "sftpEnabled" | "trial">> & {
+		/** Needed for the generated-secret fallback (v3 H1). */
+		_id?: { toString: () => string };
+	};
 
 export interface RuntimeConfigOptions {
+	/**
+	 * v4: features of the agent the config is for. SFTP settings are only
+	 * sent to agents with "sftp" (absent = disabled for older agents).
+	 */
+	features?: readonly string[];
 	/**
 	 * Platform secret (BETTER_AUTH_SECRET). A `generate` variable that still
 	 * resolves empty gets `HMAC(secret, "<serverId>|<key>")` (v3 H1).
 	 */
 	secret?: string | null;
+}
+
+/** Whether a server's agent should run the SFTP listener (v4 F9). */
+export function sftpActive(
+	server: Partial<Pick<GameServerFields, "sftpEnabled" | "trial">>,
+	features: readonly string[] | undefined
+): boolean {
+	return (
+		Boolean(server.sftpEnabled) &&
+		!server.trial?.active &&
+		(features ?? []).includes("sftp")
+	);
 }
 
 /** Thrown when a public-RCON game would start with a guessable password (v3 H1). */
@@ -131,12 +150,24 @@ export function buildRuntimeConfig(
 		gameId: game.id,
 		image: game.image,
 		memoryLimitMb: memoryMb,
-		ports: game.ports.map((p) => ({
-			port: p.port,
-			protocol: p.protocol,
-			public: p.public,
-		})),
+		ports: [
+			...game.ports.map((p) => ({
+				port: p.port,
+				protocol: p.protocol,
+				public: p.public,
+			})),
+			// v4 F13: every agent publishes these (older ones ignore `name`).
+			...(server.extraPorts ?? []).map((p) => ({
+				name: p.label,
+				port: p.port,
+				protocol: p.protocol,
+				public: true,
+			})),
+		],
 		query: game.query,
+		...(sftpActive(server, options.features)
+			? { sftp: { enabled: true, port: SFTP_PORT } }
+			: {}),
 		startedPattern: game.startedPattern,
 		stopCommand: game.stopCommand,
 	};

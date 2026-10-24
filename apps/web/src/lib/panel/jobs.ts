@@ -36,6 +36,16 @@ export const ACTION_LABELS: Record<ProvisionAction, string> = {
 	wake: "Wake",
 };
 
+/** Row label of a job; v4 network-only redeploys read "Network update". */
+export function jobActionLabel(
+	job: Pick<JobSummaryDto, "action"> & { scope?: JobSummaryDto["scope"] }
+): string {
+	if (job.action === "redeploy" && job.scope === "network") {
+		return "Network update";
+	}
+	return ACTION_LABELS[job.action];
+}
+
 /** Member-safe explanation of a failed job's `errorClass` (v3 H7). */
 export const ERROR_CLASS_LABELS: Record<JobErrorClass, string> = {
 	canceled: "The job was canceled.",

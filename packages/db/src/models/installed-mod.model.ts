@@ -1,3 +1,4 @@
+import type { PluginSource } from "@alchemy/shared/mods";
 import mongoose, {
 	type HydratedDocument,
 	type Model,
@@ -15,6 +16,8 @@ export interface InstalledModRecordFields {
 	projectId: string;
 	serverId: Types.ObjectId;
 	sha1: string;
+	/** v4 F6: where the file came from (absent on older records = modrinth). */
+	source?: PluginSource;
 	title: string;
 	updatedAt: Date;
 	versionId: string;
@@ -32,6 +35,7 @@ const installedModSchema = new Schema<InstalledModRecordFields>(
 			type: Schema.Types.ObjectId,
 		},
 		sha1: { default: "", type: String },
+		source: { default: "modrinth", type: String },
 		title: { required: true, type: String },
 		versionId: { required: true, type: String },
 		versionNumber: { required: true, type: String },

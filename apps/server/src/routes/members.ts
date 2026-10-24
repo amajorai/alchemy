@@ -32,7 +32,11 @@ import {
 } from "../lib/errors";
 import { hashToken } from "../lib/tokens";
 import { readJson } from "../lib/validate";
-import { assertPermission, serverFor } from "../services/access";
+import {
+	assertAccountScope,
+	assertPermission,
+	serverFor,
+} from "../services/access";
 import { logActivity } from "../services/activity";
 import { disableChannelsOnRevoke } from "../services/notification-access";
 import { disableSchedulesOnRevoke } from "../services/schedule-access";
@@ -260,7 +264,9 @@ export function createMemberRoutes(deps: AppDeps) {
 			throw notFound("Member not found");
 		}
 		const leaving = member.userId === user.id;
-		if (!leaving) {
+		if (leaving) {
+			assertAccountScope(c.var.principal?.scope, "leave a server");
+		} else {
 			assertPermission(access, "owner");
 		}
 		await ServerMember.deleteOne({ _id: member._id }).exec();

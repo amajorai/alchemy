@@ -115,7 +115,11 @@ function diskNotification(
 /** Activity type -> notification (v3 F1). */
 const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 	"backup.failed": (entry, metadata) => ({
-		data: { backupId: metadata.backupId ?? null },
+		data: {
+			backupId: metadata.backupId ?? null,
+			// v4 F2: the offsite copy failed (the local backup may be fine).
+			...(metadata.offsite === true ? { offsite: true } : {}),
+		},
 		event: "backup.failed",
 		message: entry.message,
 	}),
@@ -127,6 +131,14 @@ const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 					message: `${entry.message}. Update the payment method to bring the server back.`,
 				}
 			: null,
+	"metrics.memory_high": (entry, metadata) => ({
+		data: {
+			minutesAbove: metadata.minutesAbove ?? null,
+			suggestedPlanId: metadata.suggestedPlanId ?? null,
+		},
+		event: "metrics.memory_high",
+		message: entry.message,
+	}),
 	"power.crashed": (entry) => ({
 		data: {},
 		event: "server.crashed",
@@ -166,7 +178,18 @@ const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 		event: "schedule.failed",
 		message: entry.message,
 	}),
+	"server.deletion_scheduled": (entry, metadata) => ({
+		data: { deletionAt: metadata.deletionAt ?? null },
+		event: "server.deletion_scheduled",
+		message: entry.message,
+	}),
 	"server.disk_low": diskNotification,
+	"trial.hours_low": (entry, metadata) => ({
+		data: { freeHoursRemaining: metadata.freeHoursRemaining ?? null },
+		event: "trial.hours_low",
+		message: entry.message,
+		severity: metadata.freeHoursRemaining === 0 ? "critical" : "warning",
+	}),
 };
 
 /**

@@ -16,6 +16,16 @@ export class RpcError extends Error {
 	}
 }
 
+/** v4: a feature-gated RPC was refused locally (the agent predates it): 409 `agent_outdated`. */
+export class FeatureMissingError extends Error {
+	readonly feature: string;
+	constructor(feature: string) {
+		super(`The agent does not support ${feature}`);
+		this.name = "FeatureMissingError";
+		this.feature = feature;
+	}
+}
+
 const MINUTE = 60_000;
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const LONG_RPC_TIMEOUT_MS = 15 * MINUTE;
@@ -23,13 +33,21 @@ const LONG_RPC_TIMEOUT_MS = 15 * MINUTE;
 /** Per-method default timeouts (everything else: 30s). */
 export const RPC_TIMEOUTS: Partial<Record<RpcMethod, number>> = {
 	"backup.create": LONG_RPC_TIMEOUT_MS,
+	"backup.fetch": 2 * 60 * MINUTE,
 	"backup.restore": LONG_RPC_TIMEOUT_MS,
+	/** One batch of at most 100 parts (the control plane re-presigns per batch). */
+	"backup.upload": 30 * MINUTE,
 	"fs.compress": LONG_RPC_TIMEOUT_MS,
 	"fs.extract": LONG_RPC_TIMEOUT_MS,
 	"fs.pull": LONG_RPC_TIMEOUT_MS,
 	"game.reinstall": LONG_RPC_TIMEOUT_MS,
 	"power.restart": 2 * MINUTE,
 	"power.stop": 2 * MINUTE,
+	"world.activate": 2 * MINUTE,
+	"world.delete": 5 * MINUTE,
+	"world.import": LONG_RPC_TIMEOUT_MS,
+	"world.list": 2 * MINUTE,
+	"world.reset": 5 * MINUTE,
 };
 
 export function rpcTimeoutFor(method: RpcMethod): number {

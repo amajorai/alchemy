@@ -5,6 +5,12 @@ import type { Route } from "next";
  * happy even for paths with query strings or routes owned by other modules.
  */
 export const routes = {
+	/** Personal API keys (v4 F3). */
+	accountApiKeys: "/account/api-keys" as Route,
+	/** SFTP password (v4 F9). */
+	accountSftp: "/account/sftp" as Route,
+	/** Operator fleet view (v4 F4), only for `AccountDto.isAdmin`. */
+	admin: "/admin" as Route,
 	dashboard: "/dashboard" as Route,
 	deploy: (params?: { game?: string; plan?: string }) => {
 		const search = new URLSearchParams();
@@ -24,6 +30,8 @@ export const routes = {
 	login: (next?: string) =>
 		(next ? `/login?next=${encodeURIComponent(next)}` : "/login") as Route,
 	pricing: "/pricing" as Route,
+	/** Public status page (v4 F12). */
+	publicStatus: (label: string) => `/s/${encodeURIComponent(label)}` as Route,
 	server: (id: string) => `/servers/${id}` as Route,
 	success: (serverId: string) =>
 		`/success?serverId=${encodeURIComponent(serverId)}` as Route,

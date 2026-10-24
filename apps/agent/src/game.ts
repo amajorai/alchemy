@@ -39,6 +39,8 @@ export interface GameManagerOptions {
 	dataDir: string;
 	driver: RuntimeDriver;
 	emit: (event: AgentEvent) => void;
+	/** Called whenever the runtime config is replaced (persisted, welcome, config.apply). */
+	onConfig?: (config: GameRuntimeConfig | null) => void;
 	stateDir: string;
 	/** Overrides for tests. */
 	timings?: Partial<{
@@ -164,6 +166,11 @@ export class GameManager {
 
 	private setConfig(config: GameRuntimeConfig | null): void {
 		this._config = config;
+		try {
+			this.options.onConfig?.(config);
+		} catch (error) {
+			log.warn("config listener failed", error);
+		}
 		this.startedPattern = null;
 		if (config?.startedPattern) {
 			try {

@@ -5,10 +5,12 @@ import mongoose, { type Types } from "mongoose";
 /** Better Auth's `user` collection (MongoDB adapter: `_id` ObjectId). */
 interface UserRow {
 	_id: Types.ObjectId;
+	createdAt?: Date;
 	email?: string;
 	emailVerified?: boolean;
 	image?: string | null;
 	name?: string;
+	updatedAt?: Date;
 }
 
 function users() {
@@ -58,4 +60,32 @@ export async function findUserByEmail(
 		{ collation: { locale: "en", strength: 2 } }
 	);
 	return row ? summary(row) : null;
+}
+
+/** Session-shaped user for API key requests (v4 F3); null when unknown. */
+export async function findSessionUser(id: string): Promise<{
+	createdAt: Date;
+	email: string;
+	emailVerified: boolean;
+	id: string;
+	image: string | null;
+	name: string;
+	updatedAt: Date;
+} | null> {
+	if (!isObjectIdString(id)) {
+		return null;
+	}
+	const row = await users().findOne({ _id: toObjectId(id) });
+	if (!row) {
+		return null;
+	}
+	return {
+		createdAt: row.createdAt ?? new Date(0),
+		email: row.email ?? "",
+		emailVerified: Boolean(row.emailVerified),
+		id: row._id.toString(),
+		image: row.image ?? null,
+		name: row.name || row.email || "Unknown user",
+		updatedAt: row.updatedAt ?? new Date(0),
+	};
 }

@@ -1,11 +1,18 @@
 import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
 import type { GameServerStackEnv } from "@alchemy/shared/api";
+import { formatExtraPortsEnv } from "@alchemy/shared/ports";
 
 import { createLogger } from "../../lib/logger";
+import { sftpActive } from "../../lib/runtime-config";
 import { stripAnsi } from "../job-log";
 import { startsVm } from "../lifecycle";
 import { pipeLines } from "./process-output";
-import type { DriverContext, DriverResult, ProvisionDriver } from "./types";
+import {
+	type DriverContext,
+	type DriverResult,
+	hibernatedForStack,
+	type ProvisionDriver,
+} from "./types";
 
 const log = createLogger("provisioner.alchemy");
 
@@ -50,6 +57,19 @@ export interface AlchemyDriverOptions {
 	timeoutMs?: number;
 }
 
+/**
+ * Whether the deploy leaves no VM: a hibernate, or a network job of a
+ * hibernated server (v4).
+ */
+export function keepsVmDown(
+	ctx: Pick<DriverContext, "action" | "scope" | "server">
+): boolean {
+	return (
+		ctx.action === "hibernate" ||
+		(ctx.scope === "network" && hibernatedForStack(ctx.server))
+	);
+}
+
 /** A real Hetzner server id: positive, no leading zero (rejects "0"). */
 const NUMERIC_ID = /^[1-9]\d{0,11}$/;
 
@@ -70,7 +90,7 @@ export function parseStackOutputs(
 
 /** DriverResult of a successful deploy from the parsed stack outputs. */
 export function deployResult(
-	ctx: Pick<DriverContext, "action" | "server">,
+	ctx: Pick<DriverContext, "action" | "scope" | "server">,
 	outputs: Partial<Record<OutputKey, string>>,
 	wakerServerId: string | null
 ): DriverResult {
@@ -80,10 +100,9 @@ export function deployResult(
 			...(outputs.floatingIpId ? { floatingIpId: outputs.floatingIpId } : {}),
 			...(outputs.volumeId ? { volumeId: outputs.volumeId } : {}),
 			...volumeGbOutput(outputs.volumeGb),
-			serverId:
-				ctx.action === "hibernate"
-					? null
-					: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
+			serverId: keepsVmDown(ctx)
+				? null
+				: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
 		},
 	};
 	if (outputs.ipv4) {
@@ -95,7 +114,7 @@ export function deployResult(
 	if (outputs.hostname) {
 		result.hostname = outputs.hostname;
 	}
-	if (ctx.action === "hibernate") {
+	if (keepsVmDown(ctx)) {
 		result.wakerServerId = outputs.wakerServerId ?? wakerServerId;
 	}
 	return result;
@@ -112,6 +131,7 @@ function volumeGbOutput(value: string | undefined): { volumeGb?: number } {
  */
 export class AlchemyDriver implements ProvisionDriver {
 	readonly name = "alchemy" as const;
+	readonly networkJobsRedeployAgent = true;
 	private readonly options: AlchemyDriverOptions;
 
 	constructor(options: AlchemyDriverOptions) {
@@ -122,7 +142,7 @@ export class AlchemyDriver implements ProvisionDriver {
 	async wakerFor(ctx: DriverContext): Promise<string | null> {
 		const { resolveWakerServerId, stableIp } = this.options;
 		if (
-			ctx.action !== "hibernate" ||
+			!keepsVmDown(ctx) ||
 			stableIp === false ||
 			!ctx.server.autoWake?.enabled ||
 			!resolveWakerServerId
@@ -138,19 +158,30 @@ export class AlchemyDriver implements ProvisionDriver {
 		wakerServerId: string | null = null
 	): GameServerStackEnv {
 		const { server } = ctx;
+		const down = keepsVmDown(ctx);
+		const extraPorts = formatExtraPortsEnv(server.extraPorts ?? []);
+		const label =
+			this.options.dnsZone && server.subdomain ? server.subdomain : undefined;
 		return {
 			GS_AGENT_TOKEN: ctx.agentToken,
 			GS_CONTROL_PLANE_URL: this.options.controlPlaneUrl,
 			GS_DNS_ZONE: this.options.dnsZone ?? undefined,
+			// v4 F13: extra public ports on the Firewall.
+			GS_EXTRA_PORTS: extraPorts === "" ? undefined : extraPorts,
 			GS_GAME_ID: server.gameId,
+			// v4 F5: vanity label records next to the slug's.
+			GS_HOSTNAME_LABEL: label,
 			GS_LOCATION: server.location,
 			GS_PLAN_ID: server.planId,
-			GS_RUNNING: ctx.action === "hibernate" ? "false" : "true",
+			GS_RUNNING: down ? "false" : "true",
 			GS_SERVER_ID: server._id.toString(),
+			// v4 F9: 2022/tcp only once the agent runs the SFTP server.
+			GS_SFTP_ENABLED: sftpActive(server, server.agent?.features)
+				? "1"
+				: undefined,
 			GS_SLUG: server.slug,
 			GS_SSH_KEYS: this.options.sshKeys ?? undefined,
-			GS_WAKER_SERVER_ID:
-				ctx.action === "hibernate" && wakerServerId ? wakerServerId : undefined,
+			GS_WAKER_SERVER_ID: down && wakerServerId ? wakerServerId : undefined,
 		};
 	}
 
@@ -253,7 +284,7 @@ export class AlchemyDriver implements ProvisionDriver {
 			stage,
 		});
 		const result = deployResult(ctx, outputs, wakerServerId);
-		if (startsVm(ctx.action)) {
+		if (startsVm(ctx.action) && !keepsVmDown(ctx)) {
 			await this.awaitAgent(ctx, result);
 		}
 		return result;

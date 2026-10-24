@@ -41,6 +41,7 @@ export function useModActions(
 		mutationFn: (input: InstallModInput & { title?: string }) =>
 			api.mods.install(server.id, {
 				projectId: input.projectId,
+				source: input.source,
 				versionId: input.versionId,
 			}),
 		onError: (error, input) =>
@@ -53,7 +54,7 @@ export function useModActions(
 			);
 			queryClient.invalidateQueries({ exact: true, queryKey: key });
 			toast.success(
-				`Installed ${result.mod.modrinth?.title ?? result.mod.fileName}`
+				`Installed ${result.mod.source?.title ?? result.mod.modrinth?.title ?? result.mod.fileName}`
 			);
 			onInstalled(result);
 		},

@@ -6,6 +6,7 @@ import { conflict, paymentRequired } from "../lib/errors";
 import type { TunnelHub } from "../tunnel/hub";
 import type { AppDeps } from "../types";
 import { logActivity } from "./activity";
+import { assertTrialCanRun } from "./trial";
 
 export interface PowerResult {
 	ok: true;
@@ -57,6 +58,8 @@ export async function queueWake(
 			"The subscription period for this server has ended; renew it to wake the server"
 		);
 	}
+	// v4 F10: trial servers wake only while the owner has free hours left.
+	await assertTrialCanRun(server);
 	if (
 		!(
 			WAKEABLE.has(server.status) ||

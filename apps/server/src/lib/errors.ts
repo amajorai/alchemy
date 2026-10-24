@@ -3,7 +3,7 @@ import type { RpcErrorCode } from "@alchemy/shared/protocol";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod";
 
-import { RpcError } from "../tunnel/rpc";
+import { FeatureMissingError, RpcError } from "../tunnel/rpc";
 
 /** An error that renders as a non-2xx `ApiError` body. */
 export class ApiHttpError extends Error {
@@ -97,6 +97,9 @@ export function toApiHttpError(error: unknown): ApiHttpError {
 	}
 	if (error instanceof RpcError) {
 		return rpcErrorToHttp(error);
+	}
+	if (error instanceof FeatureMissingError) {
+		return agentOutdated(error.feature);
 	}
 	if (error instanceof ZodError) {
 		return badRequest(

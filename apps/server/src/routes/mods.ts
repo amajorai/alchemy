@@ -4,9 +4,11 @@ import {
 	InstallModInputSchema,
 	ModSearchQuerySchema,
 	modTargetFor,
+	PluginSourceSchema,
 	RemoveModInputSchema,
 } from "@alchemy/shared/mods";
 import { Hono } from "hono";
+import { z } from "zod";
 import { tooManyRequests } from "../lib/errors";
 import { extendRequestTimeout } from "../lib/request-timeout";
 import { readJson, readQuery } from "../lib/validate";
@@ -20,16 +22,20 @@ import {
 	requireModTarget,
 	unsupportedReason,
 } from "../services/mods";
+import { PluginSources } from "../services/plugin-sources";
 import { requireUser } from "../services/session";
 import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
 
 const PROJECT_PARAM = /^[\w.-]{1,64}$/;
+const SourceQuery = z.object({
+	source: PluginSourceSchema.default("modrinth"),
+});
 const DISABLED_SUFFIX = /\.disabled$/;
 
 /** F4: Modrinth search / install / remove (Minecraft Java), permission `mods`. */
 export function createModRoutes(deps: AppDeps) {
-	const { hub, modrinth } = deps;
+	const { hub, modrinth, plugins } = deps;
 	const app = new Hono<AppEnv>();
 	app.use("*", requireUser(deps));
 
@@ -55,6 +61,12 @@ export function createModRoutes(deps: AppDeps) {
 		const { server } = await serverFor(c, "mods");
 		const target = await requireModTarget(modrinth, server);
 		const query = readQuery(c, ModSearchQuerySchema);
+		if (query.source !== "modrinth") {
+			// v4 F6: Hangar / Spiget for plugin servers.
+			PluginSources.assertPluginTarget(target, query.source);
+			const result = await plugins.search(query.source, target, query);
+			return c.json({ ...result, target });
+		}
 		const result = await modrinth.search(target, query);
 		return c.json({ ...result, target });
 	});
@@ -63,6 +75,13 @@ export function createModRoutes(deps: AppDeps) {
 		const { server } = await serverFor(c, "mods");
 		const target = await requireModTarget(modrinth, server);
 		const projectId = c.req.param("projectId");
+		const { source } = readQuery(c, SourceQuery);
+		if (source !== "modrinth") {
+			PluginSources.assertPluginTarget(target, source);
+			return c.json({
+				versions: await plugins.versions(source, projectId, target),
+			});
+		}
 		if (!PROJECT_PARAM.test(projectId)) {
 			return c.json({ versions: [] });
 		}
@@ -78,7 +97,10 @@ export function createModRoutes(deps: AppDeps) {
 		if (wait > 0) {
 			throw tooManyRequests(wait);
 		}
-		const plan = await planModInstall(modrinth, target, input);
+		const plan =
+			input.source === "modrinth"
+				? await planModInstall(modrinth, target, input)
+				: await plugins.planInstall(input.source, target, input);
 		extendRequestTimeout(c, rpcTimeoutFor("fs.pull"));
 		const mod = await installMod({ hub, serverId, userId: user.id }, plan);
 		await logActivity({
@@ -86,6 +108,7 @@ export function createModRoutes(deps: AppDeps) {
 			metadata: {
 				path: plan.path,
 				projectId: plan.version.projectId,
+				source: input.source,
 				versionId: plan.version.id,
 			},
 			serverId,

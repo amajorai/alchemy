@@ -3,10 +3,12 @@ import { hostname } from "node:os";
 import type {
 	AgentFeature,
 	ControlToAgentMessage,
+	GameRuntimeConfig,
 } from "@alchemy/shared/protocol";
 import {
 	AGENT_CONNECT_PATH,
 	AGENT_PROTOCOL_VERSION,
+	DISK_FULL_PERCENT,
 	PLAYERS_POLL_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 import { BackupManager } from "./backups";
@@ -14,6 +16,7 @@ import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
 import { DiskMonitor } from "./disk";
 import { FileManager } from "./fs";
 import { GameManager } from "./game";
+import { checkEgress, HealthReporter } from "./health";
 import { createLogger, registerSecret, setLogLevel } from "./log";
 import { discoverPublicIps } from "./metadata";
 import { parseOwner } from "./owner";
@@ -23,15 +26,18 @@ import { dispatchRpc, type RpcHandlers } from "./rpc";
 import { DockerDriver } from "./runtime/docker";
 import { ProcessDriver } from "./runtime/process";
 import type { RuntimeDriver } from "./runtime/types";
+import { SftpServer } from "./sftp/server";
 import { StatsCollector } from "./stats";
 import { Tunnel } from "./tunnel";
 import { UploadManager } from "./uploads";
+import { AGENT_BUILD_ID } from "./version";
 import {
 	growVolumeFilesystem,
 	hardenVolumeMounts,
 	VOLUME_MOUNT_PATH,
 	waitForVolume,
 } from "./volume";
+import { WorldManager } from "./worlds";
 
 const log = createLogger("agent");
 
@@ -47,6 +53,11 @@ export const ADVERTISED_FEATURES: readonly AgentFeature[] = [
 	"disk-events",
 	"owned-reads",
 	"hardened-runtime",
+	"offsite-backups",
+	"worlds",
+	"sftp",
+	"agent-health",
+	"agent-requests",
 ];
 
 /**
@@ -91,10 +102,13 @@ export interface Agent {
 	readonly backups: BackupManager;
 	readonly files: FileManager;
 	readonly game: GameManager;
+	readonly health: HealthReporter;
 	readonly players: PlayerTracker;
+	readonly sftp: SftpServer;
 	/** Stop the game gracefully, close the tunnel and release resources. */
 	shutdown: () => Promise<void>;
 	readonly tunnel: Tunnel;
+	readonly worlds: WorldManager;
 }
 
 /**
@@ -179,10 +193,20 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	};
 
 	const driver = createDriver(config);
+	const disk = new DiskMonitor({ dir: config.dataDir, emit });
+	// Late-bound: the SFTP listener follows `GameRuntimeConfig.sftp` (v4 F9).
+	let sftp: SftpServer | null = null;
+	const applySftp = (runtime: GameRuntimeConfig["sftp"]) =>
+		(sftp?.apply(runtime) ?? Promise.resolve()).catch((error) =>
+			log.error("failed to apply the SFTP settings", error)
+		);
 	const game = new GameManager({
 		dataDir: config.dataDir,
 		driver,
 		emit,
+		onConfig: (next) => {
+			applySftp(next?.sftp);
+		},
 		stateDir: config.stateDir,
 	});
 	const players = new PlayerTracker({
@@ -191,11 +215,11 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		game,
 		runtime: driver,
 	});
-	const disk = new DiskMonitor({ dir: config.dataDir, emit });
 	const owner = () => parseOwner(game.config?.fileOwner);
 	const files = new FileManager(config.dataDir, owner, { disk });
 	const uploads = new UploadManager(files);
 	const backups = new BackupManager({
+		allowInsecureTransfers: config.allowInsecureBackupUrls,
 		backupDir: config.backupDir,
 		dataDir: config.dataDir,
 		disk,
@@ -220,12 +244,57 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		},
 	});
 
+	const worlds = new WorldManager({
+		files,
+		game: {
+			get config() {
+				return game.config;
+			},
+			exclusive: (fn) => game.exclusive(() => fn()),
+			get isRunning() {
+				return game.isRunning;
+			},
+		},
+	});
+	const sftpServer = new SftpServer({
+		authenticate: (params) => {
+			if (!tunnel) {
+				return Promise.reject(new Error("tunnel not started"));
+			}
+			return tunnel.request("sftp.auth", params);
+		},
+		canAuthenticate: () => tunnel?.supportsRequests ?? false,
+		dataDir: config.dataDir,
+		diskFull: () => (disk.latest?.usedPct ?? 0) >= DISK_FULL_PERCENT,
+		keyDir: config.sftpHostKeyDir,
+		onChange: () => health.changed(),
+		owner,
+	});
+	const health = new HealthReporter({
+		egress: () => checkEgress({ runtime: config.runtime }),
+		emit: (event) => emit(event),
+		sftp: () => {
+			if (!sftpServer.available) {
+				return null;
+			}
+			const status = sftpServer.status();
+			return status.listening || game.config?.sftp?.enabled ? status : null;
+		},
+	});
+	const sftpAvailable = await sftpServer.init();
+	sftp = sftpServer;
+	const features = ADVERTISED_FEATURES.filter(
+		(feature) => feature !== "sftp" || sftpAvailable
+	);
+
 	const ok = { ok: true } as const;
 	const handlers: RpcHandlers = {
 		"backup.create": (p) => backups.create(p.name, p.scheduleId),
 		"backup.delete": (p) => backups.delete(p.id),
+		"backup.fetch": (p) => backups.fetch(p),
 		"backup.list": () => backups.list(),
 		"backup.restore": (p) => withGrace(backups.restore(p.id), "backup.restore"),
+		"backup.upload": (p) => backups.upload(p),
 		"config.apply": (p) =>
 			withGrace(game.applyConfig(p.config, p.restart), "config.apply"),
 		"console.command": async (p) => {
@@ -260,11 +329,18 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"power.restart": () => withGrace(game.restart(), "power.restart"),
 		"power.start": () => withGrace(game.start(), "power.start"),
 		"power.stop": () => withGrace(game.stop(), "power.stop"),
+		"sftp.revoke": async (p) => ({ closed: sftpServer.revoke(p.userIds) }),
+		"sftp.status": async () => sftpServer.status(),
 		"status.get": async () => ({
 			config: game.config,
 			state: game.state,
 			stats: stats.latest,
 		}),
+		"world.activate": (p) => worlds.activate(p.name),
+		"world.delete": (p) => worlds.delete(p.name),
+		"world.import": (p) => worlds.import(p.path, p.name, p.activate),
+		"world.list": (p) => worlds.list(p.sizes),
+		"world.reset": (p) => worlds.reset(p.name, p.seed),
 	};
 
 	const handleMessage = (message: ControlToAgentMessage) => {
@@ -282,6 +358,8 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 				tunnel?.markHealthy();
 				tunnel?.sendEvent({ event: "state", state: game.state });
 				disk.announce();
+				// The listener depends on this control plane's features (v4).
+				applySftp(message.config.sftp).then(() => health.announce());
 				game
 					.onWelcome(message.config)
 					.catch((error) => log.error("failed to apply welcome config", error));
@@ -315,10 +393,15 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 
 	tunnel = new Tunnel({
 		buildHello: async () => {
-			const ips = await discoverPublicIps(config.metadataUrl);
+			const [ips, egress] = await Promise.all([
+				discoverPublicIps(config.metadataUrl),
+				health.checkNow(),
+			]);
 			return {
 				agentVersion: config.agentVersion,
-				features: [...ADVERTISED_FEATURES],
+				...(AGENT_BUILD_ID ? { buildId: AGENT_BUILD_ID } : {}),
+				egress,
+				features: [...features],
 				hostname: hostname(),
 				protocolVersion: AGENT_PROTOCOL_VERSION,
 				publicIpv4: ips.ipv4,
@@ -346,6 +429,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	// Autostart from the persisted config before the tunnel is even up.
 	await game.init();
 	tunnel.start();
+	health.start();
 	stats.start();
 	players.start();
 	uploads.startTempSweeper();
@@ -362,12 +446,16 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		backups,
 		files,
 		game,
+		health,
 		players,
+		sftp: sftpServer,
 		shutdown: () => {
 			shutdownPromise ??= (async () => {
 				log.info("shutting down");
 				stats.stop();
 				players.stop();
+				health.stop();
+				await sftpServer.close().catch(() => undefined);
 				try {
 					await game.shutdown();
 				} catch (error) {
@@ -382,5 +470,6 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			return shutdownPromise;
 		},
 		tunnel: activeTunnel,
+		worlds,
 	};
 }

@@ -15,6 +15,8 @@ import {
 	type PlanId,
 	planAvailableIn,
 	planSupportsGame,
+	TRIAL,
+	trialSupportsGame,
 } from "@alchemy/shared/plans";
 
 import { defaultPlanFor } from "@/lib/plans-view";
@@ -29,6 +31,11 @@ export interface DeployDraft {
 	location: LocationId | null;
 	name: string;
 	planId: PlanId | null;
+	/**
+	 * v4 F10: "Start free" was picked (planId is then `TRIAL.planId`). Only
+	 * offered when the platform has trials and the game is eligible.
+	 */
+	trial?: boolean;
 	/** Values for every variable of the selected game (defaults pre-filled). */
 	variables: Record<string, string>;
 }
@@ -130,22 +137,30 @@ export type BuildResult =
 	| { ok: true; input: CreateServerInput }
 	| { ok: false; errors: Record<string, string> };
 
+/** Plan/region/trial problems that stop the build before field validation. */
+function draftSelectionError(
+	draft: DeployDraft
+): Record<string, string> | null {
+	if (!isPlanAllowed(draft.planId, draft.gameId)) {
+		return { planId: "Choose a plan that supports this game" };
+	}
+	if (draft.location && !isLocationAllowed(draft.planId, draft.location)) {
+		return { location: "This plan isn't available in that region" };
+	}
+	if (draft.trial && !isTrialDraftValid(draft)) {
+		return { planId: "This game can't be started as a free trial" };
+	}
+	return null;
+}
+
 export function buildCreateInput(draft: DeployDraft): BuildResult {
 	const game = draft.gameId ? getGame(draft.gameId) : undefined;
 	if (!game) {
 		return { errors: { gameId: "Choose a game" }, ok: false };
 	}
-	if (!isPlanAllowed(draft.planId, draft.gameId)) {
-		return {
-			errors: { planId: "Choose a plan that supports this game" },
-			ok: false,
-		};
-	}
-	if (draft.location && !isLocationAllowed(draft.planId, draft.location)) {
-		return {
-			errors: { location: "This plan isn't available in that region" },
-			ok: false,
-		};
+	const selectionError = draftSelectionError(draft);
+	if (selectionError) {
+		return { errors: selectionError, ok: false };
 	}
 	const variableErrors = validateVariables(game, draft.variables);
 	const parsed = CreateServerInputSchema.safeParse({
@@ -153,6 +168,7 @@ export function buildCreateInput(draft: DeployDraft): BuildResult {
 		location: draft.location,
 		name: draft.name,
 		planId: draft.planId,
+		trial: draft.trial ?? false,
 		variables: variableOverrides(game, draft.variables),
 	});
 	const errors: Record<string, string> = { ...variableErrors };
@@ -172,6 +188,33 @@ export function buildCreateInput(draft: DeployDraft): BuildResult {
 		return { errors, ok: false };
 	}
 	return { input: parsed.data, ok: true };
+}
+
+/** A trial draft uses the trial plan and an eligible game. */
+export function isTrialDraftValid(
+	draft: Pick<DeployDraft, "gameId" | "planId">
+): boolean {
+	return (
+		draft.gameId !== null &&
+		trialSupportsGame(draft.gameId) &&
+		draft.planId === TRIAL.planId
+	);
+}
+
+/** Switch a draft into (or out of) the free trial. */
+export function withTrial(draft: DeployDraft, trial: boolean): DeployDraft {
+	if (!trial) {
+		return { ...draft, trial: false };
+	}
+	return {
+		...draft,
+		location:
+			draft.location && isLocationAllowed(TRIAL.planId, draft.location)
+				? draft.location
+				: null,
+		planId: TRIAL.planId,
+		trial: true,
+	};
 }
 
 const NAME_SUFFIXES = [
@@ -247,7 +290,13 @@ export function initialDeployState(
 	if (game && !planId) {
 		planId = defaultPlanFor(game, location);
 	}
-	const draft = { ...draftBeforeDefaults, planId };
+	const trial =
+		params.get("trial") === "1" &&
+		game !== undefined &&
+		trialSupportsGame(game.id);
+	const draft = trial
+		? withTrial({ ...draftBeforeDefaults, planId }, true)
+		: { ...draftBeforeDefaults, planId };
 	const requested = parseStep(params.get("step"));
 	const step =
 		requested === null
@@ -272,6 +321,9 @@ export function deploySearchParams(
 	}
 	if (draft.planId) {
 		params.set("plan", draft.planId);
+	}
+	if (draft.trial) {
+		params.set("trial", "1");
 	}
 	if (draft.location) {
 		params.set("location", draft.location);

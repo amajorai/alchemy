@@ -402,6 +402,10 @@ export const TrialStatusDtoSchema = z.object({
 			"already_has_trial",
 			"hours_exhausted",
 			"disabled",
+			/** The (canonical) email already started a trial on another account. */
+			"email_used",
+			/** The network (IPv4 address / IPv6 /64) used up its trials. */
+			"network_limit",
 		])
 		.nullable(),
 	/** The user's live trial server, if any. */

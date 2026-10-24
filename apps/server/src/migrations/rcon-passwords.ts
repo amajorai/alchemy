@@ -20,7 +20,8 @@ function gamesWithGeneratedSecrets(): GameDefinition[] {
 }
 
 export interface RconMigrationDeps {
-	hub: Pick<TunnelHub, "call" | "isConnected">;
+	hub: Pick<TunnelHub, "call" | "isConnected"> &
+		Partial<Pick<TunnelHub, "featuresOf">>;
 	/** BETTER_AUTH_SECRET (for the runtime config's generated-secret fallback). */
 	secret: string;
 	store: Pick<ServerStore, "update">;
@@ -100,7 +101,10 @@ export async function applyPendingConfig(
 	}
 	try {
 		await deps.hub.call(serverId, "config.apply", {
-			config: buildRuntimeConfig(server, { secret: deps.secret }),
+			config: buildRuntimeConfig(server, {
+				features: deps.hub.featuresOf?.(serverId),
+				secret: deps.secret,
+			}),
 			restart:
 				server.powerState === "running" || server.powerState === "starting",
 		});

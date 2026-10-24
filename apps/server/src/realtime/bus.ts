@@ -26,6 +26,83 @@ export class ServerBus {
 	private readonly stats = new Map<string, Stats>();
 	private readonly players = new Map<string, PlayersSnapshot>();
 	private readonly disks = new Map<string, DiskFrame>();
+	private readonly accessListeners = new Set<
+		(serverId: string, userId: string, access: ServerAccess | null) => void
+	>();
+
+	private readonly keyListeners = new Set<(keyId: string) => void>();
+
+	private readonly publicListeners = new Set<(labels: string[]) => void>();
+
+	/**
+	 * Observe changes to what a public status page may show (v4 F12: page
+	 * turned off, label released or changed, server deleted), so cached
+	 * public responses for those labels are dropped at once. In-process:
+	 * other API instances fall back to the short cache TTL.
+	 */
+	onPublicStatusChange(listener: (labels: string[]) => void): () => void {
+		this.publicListeners.add(listener);
+		return () => {
+			this.publicListeners.delete(listener);
+		};
+	}
+
+	/** The public page of these labels changed (null / empty labels are ignored). */
+	publishPublicStatusChange(
+		labels: readonly (string | null | undefined)[]
+	): void {
+		const list = labels.filter((label): label is string => Boolean(label));
+		if (list.length === 0) {
+			return;
+		}
+		for (const listener of [...this.publicListeners]) {
+			try {
+				listener(list);
+			} catch {
+				// A listener must not break the others.
+			}
+		}
+	}
+
+	/**
+	 * Observe API key changes (v4 F3: deleted, disabled or rescoped), so
+	 * sockets opened with the key re-check it at once. Returns the
+	 * unsubscribe function.
+	 */
+	onKeyChange(listener: (keyId: string) => void): () => void {
+		this.keyListeners.add(listener);
+		return () => {
+			this.keyListeners.delete(listener);
+		};
+	}
+
+	/** An API key was deleted, disabled or rescoped. */
+	publishKeyChange(keyId: string): void {
+		for (const listener of [...this.keyListeners]) {
+			try {
+				listener(keyId);
+			} catch {
+				// A listener must not break the others.
+			}
+		}
+	}
+
+	/**
+	 * Observe membership changes in-process (v4 F9: SFTP sessions of the
+	 * member are closed). Returns the unsubscribe function.
+	 */
+	onAccessChange(
+		listener: (
+			serverId: string,
+			userId: string,
+			access: ServerAccess | null
+		) => void
+	): () => void {
+		this.accessListeners.add(listener);
+		return () => {
+			this.accessListeners.delete(listener);
+		};
+	}
 
 	/**
 	 * Receive every frame of a server. Pass `userId` for a browser socket so
@@ -78,6 +155,13 @@ export class ServerBus {
 			{ access, type: "access" },
 			(subscriber) => subscriber.userId === userId
 		);
+		for (const listener of [...this.accessListeners]) {
+			try {
+				listener(serverId, userId, access);
+			} catch {
+				// Observers never affect the change itself.
+			}
+		}
 	}
 
 	/** Every subscribed browser user of a server (e.g. to revoke on delete). */

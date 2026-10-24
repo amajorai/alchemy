@@ -1,7 +1,11 @@
 import type { ServerStatus } from "@alchemy/shared/api";
+import type { CustomDomainStatus } from "@alchemy/shared/domains";
+import type { AgentInfo } from "@alchemy/shared/fleet";
 import type { GameId } from "@alchemy/shared/games";
 import type { LocationId, PlanId } from "@alchemy/shared/plans";
+import type { ExtraPort } from "@alchemy/shared/ports";
 import type { PowerState } from "@alchemy/shared/protocol";
+import type { PublicStatusSettings } from "@alchemy/shared/public-status";
 import mongoose, { type HydratedDocument, type Model } from "mongoose";
 
 const { Schema } = mongoose;
@@ -79,7 +83,50 @@ export interface GameServerHetzner {
 	volumeId: string | null;
 }
 
+/** A customer domain pointing at the server (v4 F5). */
+export interface CustomDomainFields {
+	createdAt: Date;
+	/** Consecutive failed re-checks of a verified domain. */
+	failures: number;
+	/** Lowercase FQDN, unique across servers. */
+	host: string;
+	lastCheckedAt: Date | null;
+	lastError: string | null;
+	status: CustomDomainStatus;
+	verifiedAt: Date | null;
+	/** Random token of the `_alchemy-verify` TXT record. */
+	verifyToken: string;
+}
+
+/** Free-trial state of a server (v4 F10); null for paid servers. */
+export interface GameServerTrial {
+	active: boolean;
+	/** When the inactivity warning was sent (null: not warned for the current idle period). */
+	deletionWarnedAt: Date | null;
+	/** Snapshot of the owner's remaining free minutes (DTO; updated by the meter). */
+	freeMinutesRemaining: number;
+	/** Last running minute (inactivity deletion counts from here). */
+	lastActiveAt: Date | null;
+	/** Running minutes up to here were charged to the owner's free hours. */
+	meteredThrough: Date | null;
+	/** Plan the owner upgrades to through a pending checkout (subscription billing). */
+	upgradePlanId: PlanId | null;
+}
+
+/** `GameServer.agent` (v4 F4): persisted from the last hello / health event. */
+export type GameServerAgentInfo = Omit<
+	AgentInfo,
+	"connectedAt" | "egressCheckedAt"
+> & {
+	connectedAt: Date;
+	egressCheckedAt: Date | null;
+	/** SFTP host key fingerprint last reported by the agent (F9). */
+	sftpFingerprint?: string | null;
+};
+
 export interface GameServerFields {
+	/** v4 F4: the connected agent's build and health; null before the first v4 hello. */
+	agent: GameServerAgentInfo | null;
 	agentConnected: boolean;
 	/**
 	 * VM primary IPv4 reported by the agent's hello (Hetzner metadata). Used
@@ -110,13 +157,19 @@ export interface GameServerFields {
 	 */
 	configApplyPending: boolean;
 	createdAt: Date;
+	/** v4 F5: customer domains (at most MAX_CUSTOM_DOMAINS_PER_SERVER). */
+	customDomains: CustomDomainFields[];
 	deletedAt: Date | null;
 	desiredState: DesiredState;
+	/** v4 F13: extra public ports. */
+	extraPorts: ExtraPort[];
 	gameId: GameId;
 	hetzner: GameServerHetzner;
 	hostname: string | null;
 	ipv4: string | null;
 	ipv6: string | null;
+	/** v4 F7: Minecraft version from the last "Starting minecraft server version" line. */
+	lastRunVersion: string | null;
 	lastSeenAt: Date | null;
 	/** Local provisioner driver only: TCP port of the simulated game. */
 	localPort: number | null;
@@ -126,11 +179,19 @@ export interface GameServerFields {
 	pendingPlanId: PlanId | null;
 	planId: PlanId;
 	powerState: PowerState | null;
+	/** v4 F12: public status page settings (off by default). */
+	publicStatus: PublicStatusSettings;
+	/** v4 F9: SFTP enabled by the owner. */
+	sftpEnabled: boolean;
 	slug: string;
 	status: ServerStatus;
 	statusMessage: string | null;
+	/** v4 F5: vanity label (`<label>.<GS_DNS_ZONE>`); absent when unset. */
+	subdomain?: string | null;
 	/** Set when billing lapsed; the server is hibernated and locked until paid. */
 	suspendedAt: Date | null;
+	/** v4 F10: free-trial state; null for paid servers. */
+	trial: GameServerTrial | null;
 	updatedAt: Date;
 	userId: string;
 	variables: Map<string, string>;
@@ -141,8 +202,33 @@ export interface GameServerFields {
 	wakerServerId: string | null;
 }
 
+const customDomainSchema = new Schema<CustomDomainFields>(
+	{
+		createdAt: { default: Date.now, type: Date },
+		failures: { default: 0, type: Number },
+		host: { required: true, type: String },
+		lastCheckedAt: { default: null, type: Date },
+		lastError: { default: null, type: String },
+		status: { default: "pending", type: String },
+		verifiedAt: { default: null, type: Date },
+		verifyToken: { required: true, type: String },
+	},
+	{ _id: false }
+);
+
+const extraPortSchema = new Schema<ExtraPort>(
+	{
+		label: { required: true, type: String },
+		port: { required: true, type: Number },
+		preset: { default: null, type: String },
+		protocol: { required: true, type: String },
+	},
+	{ _id: false }
+);
+
 const gameServerSchema = new Schema<GameServerFields>(
 	{
+		agent: { default: null, type: Schema.Types.Mixed },
 		agentConnected: { default: false, type: Boolean },
 		agentPublicIpv4: { default: null, type: String },
 		agentRemoteIp: { default: null, type: String },
@@ -165,8 +251,10 @@ const gameServerSchema = new Schema<GameServerFields>(
 			subscriptionId: { default: null, type: String },
 		},
 		configApplyPending: { default: false, type: Boolean },
+		customDomains: { default: () => [], type: [customDomainSchema] },
 		deletedAt: { default: null, type: Date },
 		desiredState: { default: "running", enum: DESIRED_STATES, type: String },
+		extraPorts: { default: () => [], type: [extraPortSchema] },
 		gameId: { required: true, type: String },
 		hetzner: {
 			firewallId: { default: null, type: String },
@@ -178,6 +266,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 		hostname: { default: null, type: String },
 		ipv4: { default: null, type: String },
 		ipv6: { default: null, type: String },
+		lastRunVersion: { default: null, type: String },
 		lastSeenAt: { default: null, type: Date },
 		localPort: { default: null, type: Number },
 		location: { required: true, type: String },
@@ -191,6 +280,12 @@ const gameServerSchema = new Schema<GameServerFields>(
 		pendingPlanId: { default: null, type: String },
 		planId: { required: true, type: String },
 		powerState: { default: null, enum: [...POWER_STATES, null], type: String },
+		publicStatus: {
+			enabled: { default: false, type: Boolean },
+			publicWake: { default: false, type: Boolean },
+			showPlayerNames: { default: false, type: Boolean },
+		},
+		sftpEnabled: { default: false, type: Boolean },
 		slug: { required: true, type: String, unique: true },
 		status: {
 			default: "pending_payment",
@@ -199,7 +294,10 @@ const gameServerSchema = new Schema<GameServerFields>(
 			type: String,
 		},
 		statusMessage: { default: null, type: String },
+		// No default: the unique partial index only covers string labels.
+		subdomain: { type: String },
 		suspendedAt: { default: null, type: Date },
+		trial: { default: null, type: Schema.Types.Mixed },
 		userId: { required: true, type: String },
 		variables: { default: () => new Map(), of: String, type: Map },
 		wakerServerId: { default: null, type: String },
@@ -216,6 +314,28 @@ gameServerSchema.index({ location: 1, status: 1, wakerServerId: 1 });
 gameServerSchema.index({ status: 1 });
 gameServerSchema.index({ ipv4: 1, location: 1 });
 gameServerSchema.index({ "billing.subscriptionId": 1 }, { sparse: true });
+/** v4 F5: one server per vanity label. */
+gameServerSchema.index(
+	{ subdomain: 1 },
+	{
+		name: "subdomain_unique",
+		partialFilterExpression: { subdomain: { $type: "string" } },
+		unique: true,
+	}
+);
+/** v4 F5: a custom domain belongs to one server. */
+gameServerSchema.index(
+	{ "customDomains.host": 1 },
+	{
+		name: "custom_domain_unique",
+		partialFilterExpression: { "customDomains.host": { $type: "string" } },
+		unique: true,
+	}
+);
+/** v4 F4: fleet views by agent build. */
+gameServerSchema.index({ "agent.buildId": 1 }, { sparse: true });
+/** v4 F10: trial metering and inactivity sweeps. */
+gameServerSchema.index({ "trial.active": 1 }, { sparse: true });
 
 /** Pre-v3 index with alphabetised keys; dropped by `syncIndexes`. */
 export const OBSOLETE_GAME_SERVER_INDEXES = ["createdAt_-1_userId_1"];

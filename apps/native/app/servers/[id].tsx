@@ -31,8 +31,18 @@ import { DiskBanner } from "@/components/disk-banner";
 import { JobsList } from "@/components/jobs-list";
 import { PlanList } from "@/components/plan-list";
 import { PlayersView } from "@/components/players-view";
+import {
+	AgentUpdateHint,
+	PublicStatusLink,
+	TrialBanner,
+} from "@/components/server-notices";
 import { StatsGrid } from "@/components/stats-grid";
-import { PowerChip, SharedChip, StatusChip } from "@/components/status-chip";
+import {
+	PowerChip,
+	SharedChip,
+	StatusChip,
+	TrialChip,
+} from "@/components/status-chip";
 import {
 	type ServerAction,
 	useServerActions,
@@ -273,6 +283,7 @@ function Overview({
 					<StatusChip status={server.status} />
 					{active && powerState ? <PowerChip state={powerState} /> : null}
 					{isShared(server) ? <SharedChip /> : null}
+					<TrialChip server={server} />
 					{active && !server.agentConnected ? (
 						<Text className="text-danger text-xs">Agent offline</Text>
 					) : null}
@@ -280,6 +291,8 @@ function Overview({
 				{server.statusMessage ? (
 					<Text className="text-muted text-sm">{server.statusMessage}</Text>
 				) : null}
+				{server.trial ? <TrialBanner trial={server.trial} /> : null}
+				{can(server, "power") ? <AgentUpdateHint server={server} /> : null}
 				{diskAlert ? <DiskBanner alert={diskAlert} /> : null}
 				{socket.install && powerState === "installing" ? (
 					<InstallProgress install={socket.install} />
@@ -404,7 +417,10 @@ function ServerDetails({ server }: { server: GameServerDto }) {
 				value={autoWakeLabel(server, wakerLocations)}
 			/>
 			{can(server, "billing") ? (
-				<DetailRow label="Billing" value={server.billing.mode} />
+				<DetailRow
+					label="Billing"
+					value={server.trial ? "free trial" : server.billing.mode}
+				/>
 			) : null}
 			<DetailRow
 				label="Your access"
@@ -412,6 +428,7 @@ function ServerDetails({ server }: { server: GameServerDto }) {
 			/>
 			<DetailRow label="Last seen" value={formatRelative(server.lastSeenAt)} />
 			{server.ipv4 ? <DetailRow label="IPv4" value={server.ipv4} /> : null}
+			<PublicStatusLink server={server} />
 		</Surface>
 	);
 }

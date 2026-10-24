@@ -8,6 +8,10 @@ import {
 	type ServerSocketMessage,
 	ServerSocketMessageSchema,
 } from "@alchemy/shared/api";
+import type {
+	BackupRecordDto,
+	BackupsResponse,
+} from "@alchemy/shared/backups-offsite";
 import type { ServerAccess } from "@alchemy/shared/permissions";
 import type { PlayersSnapshot } from "@alchemy/shared/players";
 import type { Backup, PowerState, Stats } from "@alchemy/shared/protocol";
@@ -28,7 +32,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
-
+import { mergeBackupRecord, mergeLocalBackup } from "./backups";
+import { formatLocalEcho } from "./console";
 import {
 	applyJobFrameToDetail,
 	isTerminalJobStatus,
@@ -86,6 +91,11 @@ export interface ServerSocketValue {
 	 * until one arrives or once usage fell back below every threshold.
 	 */
 	disk: DiskAlert | null;
+	/**
+	 * Append a local echo of a sent command (`> cmd`, dimmed) to the console
+	 * buffer (v4 U5); only this browser sees it.
+	 */
+	echoCommand: (command: string) => void;
 	/** Snapshot of the current console buffer. */
 	getConsoleLines: () => string[];
 	install: InstallProgress | null;
@@ -201,22 +211,27 @@ function applyBackupFrame(
 	backup: Backup
 ): boolean {
 	let found = false;
-	queryClient.setQueryData<{ backups: Backup[] }>(
-		panelKeys.backups(id),
-		(prev) => {
-			if (!prev) {
-				return prev;
-			}
-			const backups = prev.backups.map((b) => {
-				if (b.id === backup.id) {
-					found = true;
-					return backup;
-				}
-				return b;
-			});
-			return { backups: found ? backups : [backup, ...backups] };
-		}
-	);
+	queryClient.setQueryData<BackupsResponse>(panelKeys.backups(id), (prev) => {
+		const result = mergeLocalBackup(prev, backup);
+		({ found } = result);
+		return result.next;
+	});
+	return found;
+}
+
+/** v4 F2 `backupRecord` frame: offsite progress, fetches and deletions. */
+function applyBackupRecordFrame(
+	queryClient: QueryClient,
+	id: string,
+	record: BackupRecordDto,
+	deleted: boolean
+): boolean {
+	let found = false;
+	queryClient.setQueryData<BackupsResponse>(panelKeys.backups(id), (prev) => {
+		const result = mergeBackupRecord(prev, record, deleted);
+		({ found } = result);
+		return result.next;
+	});
 	return found;
 }
 
@@ -421,6 +436,25 @@ export function useServerSocketConnection(
 				case "backup":
 					applyBackup(frame.backup);
 					return;
+				case "backupRecord":
+					if (
+						!(
+							applyBackupRecordFrame(
+								queryClient,
+								id,
+								frame.record,
+								frame.deleted
+							) || frame.deleted
+						)
+					) {
+						queryClient.invalidateQueries({ queryKey: panelKeys.backups(id) });
+					}
+					if (frame.record.status === "failed" && frame.record.error) {
+						toast.error(
+							`Backup "${frame.record.name}" failed: ${frame.record.error}`
+						);
+					}
+					return;
 				case "error":
 					toast.error(frame.message);
 					return;
@@ -603,6 +637,11 @@ export function useServerSocketConnection(
 
 	const getConsoleLines = useCallback(() => consoleRef.current, []);
 
+	const echoCommand = useCallback(
+		(command: string) => appendConsole([formatLocalEcho(command)]),
+		[appendConsole]
+	);
+
 	const clearConsole = useCallback(() => {
 		consoleRef.current = [];
 		emitConsole({ lines: [], type: "reset" });
@@ -678,6 +717,7 @@ export function useServerSocketConnection(
 			clearConsole,
 			connected: status === "open",
 			disk,
+			echoCommand,
 			getConsoleLines,
 			install,
 			jobs,
@@ -696,6 +736,7 @@ export function useServerSocketConnection(
 		[
 			clearConsole,
 			disk,
+			echoCommand,
 			getConsoleLines,
 			install,
 			jobs,

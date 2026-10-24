@@ -44,6 +44,10 @@ export class LruCache<V> {
 		return this.entries.size;
 	}
 
+	delete(key: string): void {
+		this.entries.delete(key);
+	}
+
 	clear(): void {
 		this.entries.clear();
 	}

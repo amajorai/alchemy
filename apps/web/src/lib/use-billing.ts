@@ -1,5 +1,6 @@
 "use client";
 
+import type { CatalogFeatures } from "@alchemy/shared/api";
 import type { LocationId } from "@alchemy/shared/plans";
 import { useQuery } from "@tanstack/react-query";
 
@@ -28,4 +29,36 @@ export function useBillingEnabled(): boolean {
 export function useWakerAvailable(location: LocationId): boolean {
 	const catalog = useCatalog();
 	return catalog.data?.wakerLocations?.includes(location) ?? false;
+}
+
+/** Every v4 platform service off: what older APIs (no `features`) imply. */
+export const NO_FEATURES: CatalogFeatures = {
+	curseforge: false,
+	dnsZone: null,
+	offsiteBackups: false,
+	publicStatus: false,
+	sftp: false,
+	trial: false,
+	turnstileSiteKey: null,
+	vanityDomains: false,
+};
+
+/** Optional platform services (v4 `CatalogFeatures`); all off until the catalog loads. */
+export function useFeatures(): CatalogFeatures {
+	const catalog = useCatalog();
+	return catalog.data?.features ?? NO_FEATURES;
+}
+
+/**
+ * The signed-in user's account (v4 `GET /api/account`). Older APIs answer
+ * 404, which leaves `data` undefined (no admin link, no trial).
+ */
+export function useAccount(enabled = true) {
+	return useQuery({
+		enabled,
+		queryFn: api.account.get,
+		queryKey: queryKeys.account,
+		retry: false,
+		staleTime: 60_000,
+	});
 }

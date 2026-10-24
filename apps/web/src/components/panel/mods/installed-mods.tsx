@@ -26,7 +26,11 @@ import { useCallback, useState } from "react";
 
 import { api } from "@/lib/api";
 import { formatAgo, formatBytes } from "@/lib/panel/format";
-import { updateAvailable } from "@/lib/panel/mods";
+import {
+	installedTitle,
+	PLUGIN_SOURCE_LABELS,
+	updateAvailable,
+} from "@/lib/panel/mods";
 import { panelKeys } from "@/lib/panel/queries";
 
 import { usePanel } from "../panel-context";
@@ -65,11 +69,15 @@ function ModRow({
 				</span>
 				<div className="min-w-0">
 					<p className="flex flex-wrap items-center gap-2 font-medium text-sm">
-						<span className="truncate">
-							{mod.modrinth?.title ?? mod.fileName}
-						</span>
+						<span className="truncate">{installedTitle(mod)}</span>
 						{mod.modrinth ? (
 							<Badge variant="outline">{mod.modrinth.versionNumber}</Badge>
+						) : null}
+						{!mod.modrinth && mod.source ? (
+							<Badge variant="outline">
+								{PLUGIN_SOURCE_LABELS[mod.source.kind]} ·{" "}
+								{mod.source.versionNumber}
+							</Badge>
 						) : null}
 						{mod.disabled ? <Badge variant="secondary">Disabled</Badge> : null}
 						{newer ? (
@@ -137,9 +145,7 @@ export function InstalledMods({
 		setConfirm(null);
 	}, [confirm, onRemove]);
 	const sorted = [...mods].sort((a, b) =>
-		(a.modrinth?.title ?? a.fileName).localeCompare(
-			b.modrinth?.title ?? b.fileName
-		)
+		installedTitle(a).localeCompare(installedTitle(b))
 	);
 	const kind = target.kind === "plugin" ? "plugins" : "mods";
 	return (
@@ -179,7 +185,7 @@ export function InstalledMods({
 				<AlertDialogContent>
 					<AlertDialogHeader>
 						<AlertDialogTitle>
-							Remove {confirm?.modrinth?.title ?? confirm?.fileName}?
+							Remove {confirm ? installedTitle(confirm) : ""}?
 						</AlertDialogTitle>
 						<AlertDialogDescription>
 							The jar is deleted from {target.directory}/. Its config folder is

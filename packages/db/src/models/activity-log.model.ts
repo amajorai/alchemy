@@ -1,3 +1,4 @@
+import type { ActorType } from "@alchemy/shared/api-keys";
 import mongoose, {
 	type HydratedDocument,
 	type Model,
@@ -10,7 +11,11 @@ const { Schema } = mongoose;
 export const ACTIVITY_TTL_SECONDS = 90 * 24 * 60 * 60;
 
 export interface ActivityLogFields {
+	/** v4 F3: who acted; absent on older entries (derived from `userId`). */
+	actorType?: ActorType | null;
 	createdAt: Date;
+	/** v4 F3: the API key of an `api_key` action. */
+	keyId?: string | null;
 	message: string;
 	metadata: Record<string, unknown>;
 	serverId: Types.ObjectId;
@@ -22,7 +27,9 @@ export interface ActivityLogFields {
 
 const activityLogSchema = new Schema<ActivityLogFields>(
 	{
+		actorType: { default: null, type: String },
 		createdAt: { default: Date.now, type: Date },
+		keyId: { default: null, type: String },
 		message: { required: true, type: String },
 		metadata: { default: () => ({}), type: Schema.Types.Mixed },
 		serverId: {

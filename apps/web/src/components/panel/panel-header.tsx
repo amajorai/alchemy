@@ -20,12 +20,17 @@ import {
 	formatBytes,
 	formatPercent,
 } from "@/lib/panel/format";
+import { ADDRESS_COPIED_EVENT } from "@/lib/panel/getting-started";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { queryKeys } from "@/lib/query-keys";
 
 import { MeterBar } from "./charts";
 import { usePanel } from "./panel-context";
 import { PowerControls } from "./power-controls";
+
+function announceAddressCopied() {
+	window.dispatchEvent(new Event(ADDRESS_COPIED_EVENT));
+}
 
 function InlineRename() {
 	const { server, can } = usePanel();
@@ -212,7 +217,8 @@ function LiveMeters({ className }: { className?: string }) {
 export function PanelHeader() {
 	const { server, game, plan, location, basePath } = usePanel();
 	const pathname = usePathname();
-	// On phones only Overview shows the meters, so every other tab starts above the fold.
+	// Overview has its own charts (v4 U8), so the meters only show on other
+	// tabs, and only from sm up so phones start above the fold.
 	const onOverview = pathname === basePath || pathname === `${basePath}/`;
 	const socket = useServerSocket();
 	// Only a lost connection is worth a chip; "connecting" on first load is not.
@@ -272,6 +278,7 @@ export function PanelHeader() {
 								</code>
 								<CopyButton
 									label="Copy address"
+									onCopied={announceAddressCopied}
 									value={server.connectAddress}
 								/>
 							</div>
@@ -280,8 +287,8 @@ export function PanelHeader() {
 				</div>
 				<PowerControls />
 			</div>
-			{server.status === "active" ? (
-				<LiveMeters className={onOverview ? undefined : "hidden sm:grid"} />
+			{server.status === "active" && !onOverview ? (
+				<LiveMeters className="hidden sm:grid" />
 			) : null}
 		</header>
 	);

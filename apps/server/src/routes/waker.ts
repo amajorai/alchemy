@@ -15,6 +15,7 @@ import {
 	WAKER_API_PREFIX,
 	WAKER_HEADERS,
 	WAKER_POLL_INTERVAL_SECONDS,
+	type WakeDisabledReason,
 	type WakeRequest,
 	WakeRequestSchema,
 	type WakeResponse,
@@ -30,6 +31,7 @@ import { createLogger, errorMessage } from "../lib/logger";
 import { logActivity } from "../services/activity";
 import { effectiveVariables } from "../services/mods";
 import { queueWake } from "../services/power";
+import { isTrialExhausted } from "../services/trial";
 import type { AppDeps } from "../types";
 
 const log = createLogger("routes.waker");
@@ -45,6 +47,13 @@ const ASSIGNED_STATUSES: ServerStatus[] = [
 	"suspended",
 ];
 const WAKE_JOBS = ["wake", "deploy", "redeploy"] as const;
+
+const WAKE_REJECT_MESSAGES: Record<WakeDisabledReason, string> = {
+	auto_wake_off: "Auto-wake is disabled",
+	billing: "Billing does not allow waking",
+	suspended: "The server is suspended",
+	trial_exhausted: "Free trial hours are used up",
+};
 
 /** A real Hetzner server id: positive, no leading zero ("0" means unknown). */
 export const HETZNER_SERVER_ID = /^[1-9]\d{0,11}$/;
@@ -87,6 +96,26 @@ export function maxPlayersFor(server: GameServerDoc): number {
 	return DEFAULT_MAX_PLAYERS;
 }
 
+/** Why a hibernated server must not be woken by a join (v4), or null. */
+export function wakeDisabledReason(
+	server: GameServerDoc,
+	billing: Pick<BillingService, "canRun">
+): WakeDisabledReason | null {
+	if (server.status === "suspended" || server.suspendedAt) {
+		return "suspended";
+	}
+	if (isTrialExhausted(server)) {
+		return "trial_exhausted";
+	}
+	if (!server.autoWake?.enabled) {
+		return "auto_wake_off";
+	}
+	if (!billing.canRun(server)) {
+		return "billing";
+	}
+	return null;
+}
+
 /** Waker state of an assigned server. */
 export function assignmentState(
 	server: GameServerDoc,
@@ -95,14 +124,7 @@ export function assignmentState(
 	if (server.status === "waking" || server.status === "hibernating") {
 		return "waking";
 	}
-	if (
-		server.status === "suspended" ||
-		!server.autoWake?.enabled ||
-		!billing.canRun(server)
-	) {
-		return "disabled";
-	}
-	return "hibernated";
+	return wakeDisabledReason(server, billing) ? "disabled" : "hibernated";
 }
 
 export function toAssignment(
@@ -113,7 +135,11 @@ export function toAssignment(
 	if (!(game && server.ipv4)) {
 		return null;
 	}
+	const state = assignmentState(server, billing);
+	const disabledReason =
+		state === "disabled" ? wakeDisabledReason(server, billing) : null;
 	return {
+		...(disabledReason ? { disabledReason } : {}),
 		gameId: server.gameId,
 		ip: server.ipv4,
 		maxPlayers: maxPlayersFor(server),
@@ -122,7 +148,7 @@ export function toAssignment(
 			.filter((port) => port.public)
 			.map((port) => ({ port: port.port, protocol: port.protocol })),
 		serverId: server._id.toString(),
-		state: assignmentState(server, billing),
+		state,
 	};
 }
 
@@ -174,14 +200,16 @@ export async function handleWakeRequest(
 			status: "rejected",
 		};
 	}
-	if (!server.autoWake?.enabled) {
-		return { message: "Auto-wake is disabled", status: "rejected" };
-	}
 	if (server.desiredState === "deleted") {
 		return { message: "Server is being deleted", status: "rejected" };
 	}
-	if (!deps.billing.canRun(server)) {
-		return { message: "Billing does not allow waking", status: "rejected" };
+	const disabled = wakeDisabledReason(server, deps.billing);
+	if (disabled) {
+		return {
+			message: WAKE_REJECT_MESSAGES[disabled],
+			reason: disabled,
+			status: "rejected",
+		};
 	}
 	const retryAfterSeconds = deps.limits.wake.take(serverId);
 	if (retryAfterSeconds > 0) {

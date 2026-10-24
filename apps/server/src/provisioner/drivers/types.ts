@@ -14,6 +14,11 @@ export interface DriverContext {
 	agentToken: string;
 	/** Append a line to the job log (streamed to the panel). */
 	log: (line: string) => void;
+	/**
+	 * v4: "network" = reconcile DNS / firewall / ports only and keep the
+	 * VM's running state (a `redeploy`). Absent = a full job.
+	 */
+	scope?: "network" | null;
 	server: DriverServer;
 	signal: AbortSignal;
 	/** Persist fields on the server document before the agent connects (e.g. localPort). */
@@ -36,6 +41,12 @@ export interface DriverResult {
 
 export interface ProvisionDriver {
 	readonly name: "local" | "alchemy";
+	/**
+	 * v4: whether a network-scope job of a running server re-applies the
+	 * agent (and so needs a rotated token). False: network jobs never touch
+	 * the agent (default; local driver: nothing to reconcile).
+	 */
+	readonly networkJobsRedeployAgent?: boolean;
 	/** Re-attach to servers that should be running after an API restart (local driver). */
 	recover?: (
 		servers: DriverServer[],
@@ -43,4 +54,16 @@ export interface ProvisionDriver {
 	) => Promise<void>;
 	run: (ctx: DriverContext) => Promise<DriverResult>;
 	shutdown?: () => Promise<void>;
+}
+
+/** Statuses whose stack keeps no VM (a network job deploys GS_RUNNING=false). */
+const STACK_HIBERNATED = new Set(["hibernated", "hibernating", "suspended"]);
+
+/** Whether a network-scope job must keep the server hibernated (no VM). */
+export function hibernatedForStack(
+	server: Pick<DriverServer, "desiredState" | "status">
+): boolean {
+	return (
+		STACK_HIBERNATED.has(server.status) || server.desiredState !== "running"
+	);
 }

@@ -24,6 +24,7 @@ import { notFound } from "next/navigation";
 import { GameIcon } from "@/components/game-icon";
 import { Section } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
+import { READY_IN } from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import { isRecommendedPlan } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
@@ -44,7 +45,7 @@ export async function generateMetadata({
 		return {};
 	}
 	return {
-		description: `${game.name} server hosting on dedicated Hetzner VMs. ${game.description}`,
+		description: `${game.name} server hosting on dedicated machines. ${game.description}`,
 		title: `${game.name} server hosting`,
 	};
 }
@@ -99,7 +100,7 @@ export default async function GamePage({
 						<span className="label-caps">{game.shortName} hosting</span>
 					</div>
 					<h1 className="mt-8 max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
-						{game.name} servers, deployed in about a minute
+						{game.name} servers, deployed in {READY_IN}
 					</h1>
 					<p className="mt-5 max-w-2xl text-base text-muted-foreground leading-relaxed sm:text-lg">
 						{game.description}

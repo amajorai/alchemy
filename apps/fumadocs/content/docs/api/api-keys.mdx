@@ -1,0 +1,120 @@
+---
+title: API keys
+description: Personal API keys with server and permission scopes, WebSocket tickets, and the OpenAPI document.
+icon: KeyRound
+---
+
+Personal API keys let scripts, bots and CI jobs call the API without your
+password. Create them in the web app under **Account → API keys**.
+
+## Creating a key
+
+1. **Account → API keys → Create key.**
+2. Give it a name (up to 64 characters) and, optionally, an expiry (1 to 365 days).
+3. Pick the **servers** it may touch: all servers you can access, now and later, or
+   a list of up to 100.
+4. Pick the **permissions** it carries, for example only **Power** and
+   **View console** for a Discord bot.
+5. Copy the key. It starts with `agc_` and is shown **once**; the platform stores
+   only a hash. The list shows its first characters, when it was last used, and
+   lets you disable, edit or revoke it.
+
+An account can have up to 25 keys.
+
+## Using a key
+
+Send it as a bearer token, or in the `x-api-key` header:
+
+```bash
+export AGC_KEY=agc_…
+
+# List the servers the key can see
+curl https://api.example.com/api/servers \
+  -H "Authorization: Bearer $AGC_KEY"
+
+# Start a server
+curl -X POST https://api.example.com/api/servers/$SERVER_ID/power \
+  -H "Authorization: Bearer $AGC_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"start"}'
+
+# Run a console command
+curl -X POST https://api.example.com/api/servers/$SERVER_ID/command \
+  -H "x-api-key: $AGC_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"say Backup in 5 minutes"}'
+```
+
+```ts
+const res = await fetch(`https://api.example.com/api/servers/${id}/stats`, {
+  headers: { Authorization: `Bearer ${process.env.AGC_KEY}` },
+});
+const { state, stats } = await res.json();
+```
+
+## What a key may do
+
+A key can never do more than you can do **right now**. On every request its scope
+is intersected with your live access to the server:
+
+- A server outside the key's server list answers `404 not_found`, the same as a
+  server you can't access.
+- A permission the key doesn't carry, or that you no longer hold, answers
+  `403 forbidden`.
+- When the owner removes you from a server, or narrows your permissions, your keys
+  lose that access immediately.
+- The owner-only `billing` and `delete` permissions only work with an **owner key**
+  (a key created with owner powers) on servers you own. Other keys act like a
+  member, so they can't change plans, delete servers or manage members.
+
+Keys can't manage keys, SFTP passwords or your account: those routes need a
+signed-in session and answer `403 session_required` to a key. Each key is
+rate-limited to 600 requests per minute, on top of the usual
+[rate limits](/docs/api#rate-limits).
+
+Actions taken with a key appear in the server's **Activity** log as done by you
+through that key (`actorType: "api_key"`, with the key id), so the owner can tell
+a script from a person.
+
+<Callout type="warn">
+  Treat a key like a password. Don't commit it to a repository or put it in a
+  browser page. If a key leaks, revoke it under **Account → API keys**; it stops
+  working at once.
+</Callout>
+
+## WebSocket tickets
+
+Browsers can't set an `Authorization` header on a WebSocket. To open the
+[server socket](/docs/api/websocket) from a page that authenticates with an API
+key, or from a different origin, ask for a short-lived ticket first:
+
+```bash
+curl -X POST https://api.example.com/api/ws-ticket \
+  -H "Authorization: Bearer $AGC_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"serverId":"'"$SERVER_ID"'"}'
+# {"ticket":"wst_…","expiresAt":"…","url":"/api/servers/<id>/ws?ticket=wst_…"}
+```
+
+```ts
+const { url } = await (await fetch(`${API}/api/ws-ticket`, init)).json();
+const ws = new WebSocket(`${API.replace(/^http/, "ws")}${url}`);
+```
+
+- A ticket is valid for **30 seconds** and only **once**.
+- It is bound to one server and to the user (and key) that asked for it. The
+  socket gets the same filtered frames as that user or key.
+- Any access to the server is enough to get one.
+
+## OpenAPI
+
+`GET /api/openapi.json` serves an OpenAPI 3.1 document of every public route, with
+its auth, permission and request and response schemas. It needs no sign-in. Import
+it into Postman or Insomnia, or generate a client:
+
+```bash
+bunx openapi-typescript https://api.example.com/api/openapi.json -o alchemy-api.d.ts
+```
+
+The [generated reference](/docs/api/reference) in these docs is built from the same
+document.

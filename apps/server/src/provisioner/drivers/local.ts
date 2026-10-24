@@ -38,9 +38,17 @@ const HOST_ENV = [
 	"no_proxy",
 	"NODE_EXTRA_CA_CERTS",
 	"SSL_CERT_FILE",
+	// Dev only: lets local agents talk to a plain-http S3 (MinIO) on loopback.
+	"AGENT_ALLOW_INSECURE_BACKUP_URLS",
 ] as const;
 
 export interface LocalDriverOptions {
+	/**
+	 * Build id handed to spawned agents as `AGENT_BUILD_ID` (v4 F4). Local
+	 * agents run from source, so without it every local agent would show
+	 * as outdated. Read at spawn time (the API computes it at boot).
+	 */
+	agentBuildId?: () => string | null;
 	controlPlaneUrl: string;
 	repoRoot: string;
 	/**
@@ -155,6 +163,7 @@ export function findFreePort(): number {
  */
 export class LocalDriver implements ProvisionDriver {
 	readonly name = "local" as const;
+	readonly networkJobsRedeployAgent = false;
 	private readonly options: LocalDriverOptions;
 
 	constructor(options: LocalDriverOptions) {
@@ -198,6 +207,11 @@ export class LocalDriver implements ProvisionDriver {
 	}
 
 	async run(ctx: DriverContext): Promise<DriverResult> {
+		if (ctx.scope === "network") {
+			// No firewall or DNS locally: extra ports reach the process directly.
+			ctx.log("Local driver: no firewall or DNS to reconcile.");
+			return {};
+		}
 		switch (ctx.action) {
 			case "deploy":
 			case "wake":
@@ -329,6 +343,10 @@ export class LocalDriver implements ProvisionDriver {
 			AGENT_TOKEN: token,
 			FAKE_GAME_PORT: String(port),
 		});
+		const buildId = this.options.agentBuildId?.();
+		if (buildId) {
+			env.AGENT_BUILD_ID = buildId;
+		}
 		const entry = join(repo, "apps", "agent", "src", "dev.ts");
 		if (!existsSync(entry)) {
 			throw new Error(`Agent entrypoint not found: ${entry}`);

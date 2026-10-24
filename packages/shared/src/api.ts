@@ -264,7 +264,10 @@ export const GameServerDtoSchema = z.object({
 	/** Set for free-trial servers (F10). */
 	trial: z
 		.object({
-			/** When the server will be deleted for inactivity; null while in use. */
+			/**
+			 * When the server will be deleted for inactivity; set from the
+			 * warning on (TRIAL.deletionWarningDays before), null otherwise.
+			 */
 			deletionScheduledAt: z.string().nullable(),
 			/** The owner's remaining free running hours (shared by their trial servers). */
 			freeHoursRemaining: z.number().min(0),

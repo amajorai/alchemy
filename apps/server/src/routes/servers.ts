@@ -1,16 +1,9 @@
 import { toJobDetailDto, toJobSummaryDto } from "@alchemy/db/dto";
-import { toObjectId } from "@alchemy/db/ids";
 import {
 	GameServer,
 	type GameServerDoc,
 	type GameServerFields,
 } from "@alchemy/db/models/game-server.model";
-import { InstalledModRecord } from "@alchemy/db/models/installed-mod.model";
-import { NotificationChannel } from "@alchemy/db/models/notification-channel.model";
-import { NotificationOutbox } from "@alchemy/db/models/notification-outbox.model";
-import { Schedule } from "@alchemy/db/models/schedule.model";
-import { ServerInvite } from "@alchemy/db/models/server-invite.model";
-import { ServerMember } from "@alchemy/db/models/server-member.model";
 import {
 	fillGeneratedSecrets,
 	mergeVariables,
@@ -29,29 +22,35 @@ import {
 	LOCATIONS,
 	planAvailableIn,
 	planSupportsGame,
+	serverLimits,
+	TRIAL,
 } from "@alchemy/shared/plans";
+import { formatExtraPortsEnv, validateExtraPorts } from "@alchemy/shared/ports";
 import { Hono } from "hono";
 import { z } from "zod";
-
+import { applyRuntimeConfig } from "../lib/apply-config";
+import { clientIp } from "../lib/client-ip";
 import {
+	ApiHttpError,
 	badRequest,
 	conflict,
 	forbidden,
 	notFound,
 	tooManyRequests,
 } from "../lib/errors";
-import { createLogger, errorMessage } from "../lib/logger";
 import { extendRequestTimeout } from "../lib/request-timeout";
-import { buildRuntimeConfig } from "../lib/runtime-config";
 import { generateSlug } from "../lib/slug";
 import { readJson, readQuery } from "../lib/validate";
 import type { JobQueue } from "../provisioner/queue";
 import {
-	listAccessibleServers,
+	assertAccountScope,
+	listScopedServers,
 	missingPermissionMessage,
 	serverFor,
 } from "../services/access";
 import { listActivity, logActivity } from "../services/activity";
+import { subdomainAvailability } from "../services/domains";
+import { queueNetworkRedeploy } from "../services/network";
 import { changeServerPlan } from "../services/plan-change";
 import {
 	performPower,
@@ -59,11 +58,10 @@ import {
 	queueWake,
 	STUCK_STARTING,
 } from "../services/power";
+import { requestServerDeletion } from "../services/server-delete";
 import { requireUser } from "../services/session";
 import { rpcTimeoutFor } from "../tunnel/rpc";
 import type { AppDeps, AppEnv } from "../types";
-
-const log = createLogger("routes.servers");
 
 const REDEPLOYABLE = new Set(["active", "installing", "unreachable", "error"]);
 const MAX_SLUG_ATTEMPTS = 5;
@@ -101,7 +99,10 @@ export function createServerRoutes(deps: AppDeps) {
 
 	/** Owned servers plus servers shared with the user (F5), newest first. */
 	app.get("/", async (c) => {
-		const servers = await listAccessibleServers(c.var.user.id);
+		const servers = await listScopedServers(
+			c.var.user.id,
+			c.var.principal?.scope
+		);
 		return c.json({
 			servers: servers.map(({ access, server }) => store.toDto(server, access)),
 		});
@@ -109,6 +110,7 @@ export function createServerRoutes(deps: AppDeps) {
 
 	app.post("/", async (c) => {
 		const { user } = c.var;
+		assertAccountScope(c.var.principal?.scope, "create servers");
 		const input = await readJson(c, CreateServerInputSchema);
 		const { game, plan } = resolveCreateInput(input, billing);
 		const count = await GameServer.countDocuments({
@@ -120,18 +122,25 @@ export function createServerRoutes(deps: AppDeps) {
 				`You can have at most ${config.maxServersPerUser} servers`
 			);
 		}
-		const server = await insertWithUniqueSlug({
+		// v4 F10: a trial runs free (no checkout), auto-hibernates fast and
+		// is charged against the owner's free hours.
+		const paid = billing.enabled && !input.trial;
+		const server = await createServerDoc(deps, input, user, clientIp(c), {
+			autoHibernate: input.trial
+				? { enabled: true, idleMinutes: TRIAL.idleMinutes }
+				: undefined,
 			autoWake: { enabled: true },
-			billing: { mode: billing.mode === "disabled" ? "free" : billing.mode },
+			billing: {
+				mode:
+					input.trial || billing.mode === "disabled" ? "free" : billing.mode,
+			},
 			desiredState: "running",
 			gameId: game.id,
 			location: input.location,
 			name: input.name,
 			planId: plan.id,
-			status: billing.enabled ? "pending_payment" : "queued",
-			statusMessage: billing.enabled
-				? "Waiting for payment"
-				: "Queued for provisioning",
+			status: paid ? "pending_payment" : "queued",
+			statusMessage: paid ? "Waiting for payment" : "Queued for provisioning",
 			userId: user.id,
 			// v3 H1: RCON passwords are generated unless the user chose one.
 			variables: fillGeneratedSecrets(
@@ -141,12 +150,12 @@ export function createServerRoutes(deps: AppDeps) {
 		});
 		const serverId = server._id.toString();
 		await logActivity({
-			message: `Server "${server.name}" created (${game.shortName}, ${plan.name}, ${input.location})`,
+			message: `Server "${server.name}" created (${game.shortName}, ${input.trial ? "free trial" : plan.name}, ${input.location})`,
 			serverId,
 			type: "server.created",
 			userId: user.id,
 		});
-		if (!billing.enabled) {
+		if (!paid) {
 			await queue.enqueue(serverId, "deploy");
 			return c.json({ checkoutUrl: null, server: store.toDto(server) }, 201);
 		}
@@ -187,10 +196,19 @@ export function createServerRoutes(deps: AppDeps) {
 			game,
 			input
 		);
+		const network = await planNetworkUpdate(server, game, input, config);
+		changes.push(...network.changes);
+		Object.assign(set, network.set);
 		if (changes.length === 0) {
 			return c.json(store.toDto(server, access));
 		}
-		const updated = (await store.update(serverId, { $set: set })) ?? server;
+		const updated = await saveServerUpdate(
+			store,
+			serverId,
+			set,
+			network.unset,
+			server
+		);
 		await logActivity({
 			message: `Updated ${changes.join(", ")}`,
 			metadata: { changed: changes },
@@ -200,6 +218,18 @@ export function createServerRoutes(deps: AppDeps) {
 		});
 		if (variablesChanged && hub.isConnected(serverId)) {
 			await applyRuntimeConfig(deps, updated);
+		} else if (network.configChanged && hub.isConnected(serverId)) {
+			// Ports / SFTP: applied without a restart (ports on the next start).
+			await applyRuntimeConfig(deps, updated, { restart: false });
+		}
+		if (
+			input.publicStatus !== undefined ||
+			updated.subdomain !== server.subdomain
+		) {
+			bus.publishPublicStatusChange([server.subdomain, updated.subdomain]);
+		}
+		if (network.redeploy) {
+			await queueNetworkRedeploy(deps, updated, network.changes.join(", "));
 		}
 		const autoWakeFlipped =
 			input.autoWake !== undefined &&
@@ -215,42 +245,9 @@ export function createServerRoutes(deps: AppDeps) {
 
 	app.delete("/:id", async (c) => {
 		const { user } = c.var;
-		const { access, server, serverId } = await serverFor(c, "delete");
-		if (server.status === "deleting") {
-			return c.json(store.toDto(server, access));
-		}
-		await billing.cancel(server);
-		await queue.cancelQueued(serverId, "Server deleted");
-		await removeCollaboration(deps, serverId);
-		await logActivity({
-			message: "Server deletion requested",
-			serverId,
-			type: "server.deleted",
-			userId: user.id,
-		});
-		const neverProvisioned =
-			server.status === "pending_payment" &&
-			(await queue.countJobs(serverId)) === 0;
-		if (neverProvisioned) {
-			const deleted = await store.update(serverId, {
-				$set: {
-					deletedAt: new Date(),
-					desiredState: "deleted",
-					status: "deleted",
-					statusMessage: null,
-				},
-			});
-			return c.json(store.toDto(deleted ?? server, access));
-		}
-		const updated = await store.update(serverId, {
-			$set: {
-				desiredState: "deleted",
-				status: "deleting",
-				statusMessage: "Deletion queued",
-			},
-		});
-		await queue.enqueue(serverId, "destroy", { maxAttempts: 5 });
-		return c.json(store.toDto(updated ?? server, access));
+		const { access, server } = await serverFor(c, "delete");
+		const deleted = await requestServerDeletion(deps, server, user.id);
+		return c.json(store.toDto(deleted, access));
 	});
 
 	app.post("/:id/power", async (c) => {
@@ -419,8 +416,30 @@ export function createServerRoutes(deps: AppDeps) {
 	/** F6: change the plan (billing + hibernate/wake onto the new server type). */
 	app.post("/:id/plan", async (c) => {
 		const { user } = c.var;
-		const { access, server } = await serverFor(c, "billing");
+		const { access, server: current } = await serverFor(c, "billing");
 		const { planId } = await readJson(c, ChangePlanInputSchema);
+		let server = current;
+		if (server.trial?.active) {
+			// v4 F10: upgrading ends the trial. With billing enabled (subscription
+			// or usage) the owner pays first, as a paid create does; the webhook
+			// ends the trial, applies the plan and switches the billing mode
+			// (402 + checkout). Only without billing does the upgrade apply now.
+			if (billing.enabled) {
+				const checkout = await startTrialUpgradeCheckout(
+					deps,
+					server,
+					planId,
+					user
+				);
+				throw new ApiHttpError(
+					402,
+					"checkout_required",
+					"Complete the checkout to upgrade from the free trial",
+					{ checkoutUrl: checkout.url, planId }
+				);
+			}
+			server = await deps.trial.endTrial(server);
+		}
 		const result = await changeServerPlan(deps, server, planId, user.id);
 		return c.json({
 			apply: result.apply,
@@ -461,30 +480,37 @@ export function createServerRoutes(deps: AppDeps) {
 	return app;
 }
 
-/** Remove members, invites, schedules, mod records and notification channels of a deleted server. */
-async function removeCollaboration(
-	deps: Pick<AppDeps, "bus">,
-	serverId: string
-): Promise<void> {
-	const id = toObjectId(serverId);
-	const members = await ServerMember.find({ serverId: id })
-		.select({ userId: 1 })
-		.lean()
-		.exec();
-	await Promise.all([
-		ServerMember.deleteMany({ serverId: id }).exec(),
-		ServerInvite.deleteMany({ serverId: id }).exec(),
-		Schedule.deleteMany({ serverId: id }).exec(),
-		InstalledModRecord.deleteMany({ serverId: id }).exec(),
-		NotificationChannel.deleteMany({ serverId: id }).exec(),
-		NotificationOutbox.updateMany(
-			{ serverId: id, status: "pending" },
-			{ $set: { lastError: "The server was deleted", status: "failed" } }
-		).exec(),
-	]);
-	for (const member of members) {
-		deps.bus.publishAccess(serverId, member.userId, null);
+/**
+ * Checkout for upgrading a trial server (subscription billing): remembers
+ * the target plan; `BillingService.markPaid` ends the trial and applies it.
+ */
+async function startTrialUpgradeCheckout(
+	deps: AppDeps,
+	server: GameServerDoc,
+	planId: string,
+	user: { email: string; id: string; name: string }
+): Promise<{ id: string; url: string }> {
+	const target = getPlan(planId);
+	const game = getGame(server.gameId);
+	if (!(target && game && planSupportsGame(target, game))) {
+		throw badRequest("That plan cannot run this game");
 	}
+	if (!planAvailableIn(target, server.location)) {
+		throw badRequest(
+			`The ${target.name} plan is not available in this location`
+		);
+	}
+	const checkout = await deps.billing.createCheckout(
+		{ _id: server._id, planId: target.id, slug: server.slug },
+		{ email: user.email, id: user.id, name: user.name }
+	);
+	await deps.store.update(server._id.toString(), {
+		$set: {
+			"billing.checkoutId": checkout.id,
+			"trial.upgradePlanId": target.id,
+		},
+	});
+	return checkout;
 }
 
 type CreateInput = z.infer<typeof CreateServerInputSchema>;
@@ -505,7 +531,11 @@ export function assertCanUpdate(
 	const onlyVariables =
 		input.name === undefined &&
 		input.autoHibernate === undefined &&
-		input.autoWake === undefined;
+		input.autoWake === undefined &&
+		input.extraPorts === undefined &&
+		input.publicStatus === undefined &&
+		input.sftpEnabled === undefined &&
+		input.subdomain === undefined;
 	const groups = new Map(game.variables.map((v) => [v.key, v.group]));
 	const modKeysOnly = Object.keys(input.variables ?? {}).every((key) => {
 		const group = groups.get(key);
@@ -543,7 +573,7 @@ function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
 	if (issues.length > 0) {
 		throw badRequest("Invalid variables", issues);
 	}
-	if (billing.enabled && !billing.productIdForPlan(plan.id)) {
+	if (billing.enabled && !input.trial && !billing.productIdForPlan(plan.id)) {
 		throw badRequest(
 			`Plan "${plan.name}" is not available for purchase right now`
 		);
@@ -551,12 +581,44 @@ function resolveCreateInput(input: CreateInput, billing: AppDeps["billing"]) {
 	return { game, plan };
 }
 
+type NewServerFields = Parameters<typeof insertWithUniqueSlug>[0];
+
+/**
+ * Insert a new server; a trial (F10) is checked, its single slot reserved
+ * before the insert and attached after it (released on failure).
+ */
+async function createServerDoc(
+	deps: AppDeps,
+	input: CreateInput,
+	user: { email?: string | null; emailVerified?: boolean | null; id: string },
+	remoteIp: string,
+	fields: NewServerFields
+): Promise<GameServerDoc> {
+	if (!input.trial) {
+		return await insertWithUniqueSlug(fields);
+	}
+	await deps.trial.assertCanCreate(user, input, remoteIp);
+	const release = await deps.trial.claim(user, remoteIp);
+	try {
+		const server = await insertWithUniqueSlug({
+			...fields,
+			trial: await deps.trial.initialTrial(user.id),
+		});
+		await deps.trial.attach(user.id, server._id.toString());
+		return server;
+	} catch (error) {
+		await release();
+		throw error;
+	}
+}
+
 /** Insert a server, retrying on (unlikely) slug collisions. */
 async function insertWithUniqueSlug(
 	fields: Omit<
 		Partial<GameServerFields>,
-		"autoWake" | "billing" | "slug" | "variables"
+		"autoHibernate" | "autoWake" | "billing" | "slug" | "variables"
 	> & {
+		autoHibernate?: GameServerFields["autoHibernate"] | undefined;
 		autoWake: { enabled: boolean };
 		billing: { mode: GameServerFields["billing"]["mode"] };
 		gameId: GameServerFields["gameId"];
@@ -565,8 +627,10 @@ async function insertWithUniqueSlug(
 ): Promise<GameServerDoc> {
 	for (let attempt = 0; attempt < MAX_SLUG_ATTEMPTS; attempt += 1) {
 		try {
+			const { autoHibernate, ...rest } = fields;
 			return await GameServer.create({
-				...fields,
+				...rest,
+				...(autoHibernate ? { autoHibernate } : {}),
 				slug: generateSlug(fields.gameId),
 			});
 		} catch (error) {
@@ -590,7 +654,8 @@ function planServerUpdate(
 		set.name = input.name;
 		changes.push("name");
 	}
-	if (input.autoHibernate) {
+	// v4 F10: trial servers keep the forced auto-hibernate.
+	if (input.autoHibernate && !server.trial?.active) {
 		set.autoHibernate = input.autoHibernate;
 		changes.push("auto-hibernate");
 	}
@@ -623,26 +688,200 @@ function planServerUpdate(
 	return { changes, set, variablesChanged };
 }
 
-/** Push changed variables to a connected agent (restarting a running game). */
-async function applyRuntimeConfig(
-	deps: AppDeps,
-	server: GameServerDoc
-): Promise<void> {
-	const serverId = server._id.toString();
+interface NetworkUpdate {
+	changes: string[];
+	/** The runtime config changed (extra ports, SFTP). */
+	configChanged: boolean;
+	/** DNS / firewall changed: queue a network redeploy. */
+	redeploy: boolean;
+	set: Record<string, unknown>;
+	unset: Record<string, "">;
+}
+
+/**
+ * v4 PATCH fields: vanity subdomain (F5), public status (F12), extra ports
+ * (F13) and SFTP (F9). Validates and returns what to write and apply.
+ */
+async function planNetworkUpdate(
+	server: GameServerDoc,
+	game: GameDefinition,
+	input: UpdateInput,
+	config: AppDeps["config"]
+): Promise<NetworkUpdate> {
+	const out: NetworkUpdate = {
+		changes: [],
+		configChanged: false,
+		redeploy: false,
+		set: {},
+		unset: {},
+	};
+	const plan = getPlan(server.planId);
+	const limits = plan
+		? serverLimits(plan, Boolean(server.trial?.active))
+		: null;
+	const subdomain = await planSubdomain(out, server, input, config);
+	planPublicStatus(out, server, input, subdomain);
+	planExtraPorts(out, server, game, input, limits?.maxExtraPorts ?? 0);
+	planSftp(out, server, input, limits?.sftp ?? false);
+	return out;
+}
+
+/** F5: claim or release the vanity label; returns the label after the PATCH. */
+async function planSubdomain(
+	out: NetworkUpdate,
+	server: GameServerDoc,
+	input: UpdateInput,
+	config: AppDeps["config"]
+): Promise<string | null> {
+	const current = server.subdomain ?? null;
+	if (input.subdomain === undefined || input.subdomain === current) {
+		return current;
+	}
+	out.changes.push("subdomain");
+	out.redeploy = true;
+	if (input.subdomain === null) {
+		out.unset.subdomain = "";
+		return null;
+	}
+	if (!config.dnsZone) {
+		throw conflict("Subdomains need a platform DNS zone", "domains_disabled");
+	}
+	const availability = await subdomainAvailability(
+		input.subdomain,
+		config.dnsZone,
+		server._id.toString()
+	);
+	if (!availability.available) {
+		const taken = availability.reason === "taken";
+		throw conflict(
+			taken ? "That name is already taken" : "That name cannot be used",
+			taken ? "subdomain_taken" : "subdomain_invalid"
+		);
+	}
+	out.set.subdomain = availability.label;
+	return availability.label;
+}
+
+/** F12: the public page needs a label; releasing the label turns it off. */
+function planPublicStatus(
+	out: NetworkUpdate,
+	server: GameServerDoc,
+	input: UpdateInput,
+	subdomain: string | null
+): void {
+	if (!input.publicStatus) {
+		if (subdomain === null && server.publicStatus?.enabled) {
+			out.set["publicStatus.enabled"] = false;
+		}
+		return;
+	}
+	if (input.publicStatus.enabled && !subdomain) {
+		throw badRequest(
+			"Claim a subdomain first: it is the public page's address"
+		);
+	}
+	const next = {
+		enabled: input.publicStatus.enabled,
+		publicWake: input.publicStatus.publicWake,
+		showPlayerNames: input.publicStatus.showPlayerNames,
+	};
+	const current = {
+		enabled: Boolean(server.publicStatus?.enabled),
+		publicWake: Boolean(server.publicStatus?.publicWake),
+		showPlayerNames: Boolean(server.publicStatus?.showPlayerNames),
+	};
+	if (JSON.stringify(next) !== JSON.stringify(current)) {
+		out.set.publicStatus = next;
+		out.changes.push("public status");
+	}
+}
+
+/** F13: validate the full list against the game and the plan. */
+function planExtraPorts(
+	out: NetworkUpdate,
+	server: GameServerDoc,
+	game: GameDefinition,
+	input: UpdateInput,
+	allowed: number
+): void {
+	if (input.extraPorts === undefined) {
+		return;
+	}
+	const validated = validateExtraPorts(game, input.extraPorts);
+	if (!validated.ok) {
+		const { ok: _ok, ...details } = validated;
+		throw new ApiHttpError(400, "ports_invalid", validated.message, details);
+	}
+	if (validated.ports.length > allowed) {
+		throw new ApiHttpError(
+			400,
+			"ports_invalid",
+			allowed === 0
+				? "Extra ports are not available on this plan"
+				: `At most ${allowed} extra ports on this plan`,
+			{ code: "too_many", message: "Too many extra ports" }
+		);
+	}
+	const before = formatExtraPortsEnv(server.extraPorts ?? []);
+	const after = formatExtraPortsEnv(validated.ports);
+	const labels = (ports: readonly { label: string }[]) =>
+		JSON.stringify(ports.map((port) => port.label));
+	if (
+		before === after &&
+		labels(server.extraPorts ?? []) === labels(validated.ports)
+	) {
+		return;
+	}
+	out.set.extraPorts = validated.ports;
+	out.changes.push("extra ports");
+	out.configChanged = true;
+	out.redeploy ||= before !== after;
+}
+
+/** F9: the firewall port only follows agents that run the SFTP server. */
+function planSftp(
+	out: NetworkUpdate,
+	server: GameServerDoc,
+	input: UpdateInput,
+	allowed: boolean
+): void {
+	if (
+		input.sftpEnabled === undefined ||
+		input.sftpEnabled === Boolean(server.sftpEnabled)
+	) {
+		return;
+	}
+	if (input.sftpEnabled && !allowed) {
+		throw conflict("SFTP is not available on this plan", "sftp_unavailable");
+	}
+	out.set.sftpEnabled = input.sftpEnabled;
+	out.changes.push(input.sftpEnabled ? "SFTP enabled" : "SFTP disabled");
+	out.configChanged = true;
+	out.redeploy ||= (server.agent?.features ?? []).includes("sftp");
+}
+
+/** Write a PATCH (`$set` + `$unset`); a lost subdomain race is 409. */
+async function saveServerUpdate(
+	store: AppDeps["store"],
+	serverId: string,
+	set: Record<string, unknown>,
+	unset: Record<string, "">,
+	fallback: GameServerDoc
+): Promise<GameServerDoc> {
 	try {
-		await deps.hub.call(serverId, "config.apply", {
-			config: buildRuntimeConfig(server, {
-				secret: deps.config.betterAuthSecret,
-			}),
-			restart:
-				server.powerState === "running" || server.powerState === "starting",
-		});
+		const update: Record<string, unknown> = {};
+		if (Object.keys(set).length > 0) {
+			update.$set = set;
+		}
+		if (Object.keys(unset).length > 0) {
+			update.$unset = unset;
+		}
+		return (await store.update(serverId, update)) ?? fallback;
 	} catch (error) {
-		log.warn("config.apply failed", { error: errorMessage(error), serverId });
-		deps.bus.publish(serverId, {
-			message: `Saved, but the running server could not be updated: ${errorMessage(error)}. Changes apply on next start.`,
-			type: "error",
-		});
+		if ((error as { code?: number }).code === 11_000) {
+			throw conflict("That name is already taken", "subdomain_taken");
+		}
+		throw error;
 	}
 }
 

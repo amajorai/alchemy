@@ -8,6 +8,7 @@ import {
 	validatePlanChange,
 } from "@alchemy/shared/plans";
 
+import { ApiRequestError } from "@/lib/api";
 import { formatMemory, formatRate } from "@/lib/format";
 
 /** Plan change helpers for the Settings → Plan card (F6). */
@@ -126,4 +127,28 @@ export function planChangeNotice(
 		return `The change applies on next wake: the server starts on ${target.name} the next time it wakes.${billing}`;
 	}
 	return `Your server will hibernate and restart on ${target.name} (about 2–4 minutes). Players are disconnected during the switch.${billing}`;
+}
+
+/**
+ * Checkout URL from a 402 `checkout_required` plan change (a trial server
+ * under subscription billing must pay through Polar first), else null.
+ */
+export function trialUpgradeCheckoutUrl(error: unknown): string | null {
+	if (
+		!(error instanceof ApiRequestError) ||
+		error.code !== "checkout_required"
+	) {
+		return null;
+	}
+	const { details } = error;
+	if (
+		typeof details === "object" &&
+		details !== null &&
+		"checkoutUrl" in details &&
+		typeof details.checkoutUrl === "string" &&
+		details.checkoutUrl.length > 0
+	) {
+		return details.checkoutUrl;
+	}
+	return null;
 }

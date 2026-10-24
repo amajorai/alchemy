@@ -1,0 +1,173 @@
+---
+title: Offsite backups
+description: Set up the S3-compatible bucket for customers' offsite game backups on Hetzner Object Storage, Cloudflare R2 or MinIO.
+icon: CloudUpload
+---
+
+Game data lives on each server's Hetzner Volume, and Hetzner has no Volume
+snapshots. With a bucket configured, customers can copy their
+[backups](/docs/panel/backups) offsite, restore them onto a new VM and download
+them while the server sleeps. Without one, the feature is hidden and everything
+else works as before.
+
+This bucket is for **customer game backups**. It is separate from the
+`PLATFORM_BACKUP_S3_*` bucket that holds the control plane's own backups (see
+[Disaster recovery](/docs/self-hosting/disaster-recovery)); use a different
+bucket, or at least a different prefix and key.
+
+## How it works
+
+1. The API starts a multipart upload in the bucket (a signed request) and presigns
+   one upload URL per 64 MiB part, valid for 6 hours.
+2. The agent on the game VM uploads byte ranges of the local archive to those URLs,
+   four parts at a time, and returns the parts' ETags. It never sees the bucket
+   credentials.
+3. The API completes the upload and records it in `backup_records` with its size
+   and SHA-256.
+4. For a restore onto a VM that doesn't have the archive, the API hands the agent a
+   presigned GET (valid for 2 hours) for the bucket host only. The agent verifies
+   the size and checksum before restoring.
+5. Downloads answer `302` to a presigned GET that is valid for 15 minutes.
+
+A nightly sweep at 03:00 UTC, under a platform lock, removes copies past their
+plan's retention, copies of servers deleted more than 7 days ago, and multipart
+uploads older than 24 hours that have no record.
+
+Objects are stored as `<prefix><serverId>/<backupId>.tar.gz`, with the prefix
+`game-backups/` by default.
+
+## Create the bucket
+
+The bucket is created by you, not by the Platform stack: Hetzner Object Storage has
+no API in the Alchemy provider yet.
+
+<Tabs items={["Hetzner Object Storage", "Cloudflare R2", "MinIO"]}>
+<Tab value="Hetzner Object Storage">
+
+1. In the Hetzner Console, open **Object Storage** and create a bucket in the
+   location closest to your servers (`fsn1`, `nbg1` or `hel1`). Keep it
+   **private**.
+2. Under **Security → S3 credentials**, generate an access key and secret.
+
+```bash
+BACKUP_S3_ENDPOINT=https://fsn1.your-objectstorage.com
+BACKUP_S3_REGION=fsn1
+BACKUP_S3_BUCKET=agc-game-backups
+BACKUP_S3_ACCESS_KEY_ID=…
+BACKUP_S3_SECRET_ACCESS_KEY=…
+```
+
+Hetzner uses virtual-hosted URLs (`<bucket>.fsn1.your-objectstorage.com`), the
+default. Traffic between Hetzner Cloud and Object Storage in the same location is
+fast and inexpensive.
+
+</Tab>
+<Tab value="Cloudflare R2">
+
+1. In the Cloudflare dashboard, open **R2 → Create bucket**.
+2. **Manage R2 API tokens → Create API token** with **Object Read & Write** on
+   that bucket only.
+
+```bash
+BACKUP_S3_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
+BACKUP_S3_REGION=auto
+BACKUP_S3_BUCKET=agc-game-backups
+BACKUP_S3_ACCESS_KEY_ID=…
+BACKUP_S3_SECRET_ACCESS_KEY=…
+```
+
+R2 has no egress fees, which helps when customers download their backups.
+
+</Tab>
+<Tab value="MinIO">
+
+For local development or your own storage:
+
+```bash
+docker run -d -p 9000:9000 -p 9001:9001 \
+  -e MINIO_ROOT_USER=minio -e MINIO_ROOT_PASSWORD=minio-secret \
+  quay.io/minio/minio server /data --console-address :9001
+mc alias set local http://127.0.0.1:9000 minio minio-secret
+mc mb local/agc-game-backups
+```
+
+```bash
+BACKUP_S3_ENDPOINT=http://127.0.0.1:9000
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_BUCKET=agc-game-backups
+BACKUP_S3_FORCE_PATH_STYLE=1
+BACKUP_S3_ACCESS_KEY_ID=minio
+BACKUP_S3_SECRET_ACCESS_KEY=minio-secret
+```
+
+Agents only upload to `https` URLs. For a plain-`http` MinIO on a loopback or
+private address in development, start the agent with
+`AGENT_ALLOW_INSECURE_BACKUP_URLS=1`. With the `local` provisioner driver, set it
+in the API server's environment; the driver passes it on to the agents it starts.
+Never set it in production.
+
+</Tab>
+</Tabs>
+
+All four of the endpoint, bucket, access key and secret are required. A partial
+set, an endpoint that isn't an `http(s)` URL, or an invalid bucket name stops the
+API at boot, so a typo never silently disables backups. Optional:
+`BACKUP_S3_PREFIX` (must end with `/`; it's added if missing) and
+`BACKUP_S3_FORCE_PATH_STYLE=1` for path-style URLs.
+
+On the [Platform stack](/docs/self-hosting/platform-stack), set the endpoint,
+bucket, region, prefix and path style as GitHub variables and the two keys as
+secrets with the same names; the stack passes them to the API.
+
+## Add a lifecycle rule
+
+As a safety net next to the nightly sweep, add a lifecycle rule that aborts
+incomplete multipart uploads after 2 days. Parts of an abandoned upload are billed
+until they are aborted.
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "abort-incomplete-uploads",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "game-backups/" },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-lifecycle-configuration \
+  --endpoint-url "$BACKUP_S3_ENDPOINT" --bucket agc-game-backups \
+  --lifecycle-configuration file://lifecycle.json
+```
+
+On R2, add the rule under **Settings → Object lifecycle rules**. Don't add an
+expiry rule for whole objects: retention depends on each server's plan and is
+handled by the sweep.
+
+## Retention and slots
+
+| Plan | Offsite slots | Kept for |
+| --- | --- | --- |
+| Spark | 3 | 7 days |
+| Ember | 5 | 14 days |
+| Blaze | 10 | 30 days |
+| Inferno | 10 | 30 days |
+| Titan | 20 | 30 days |
+| Free trial | 0 | |
+
+Plans are defined in `packages/shared/src/plans.ts` (`backupSlots`,
+`backupRetentionDays`). Size the bucket for roughly
+`servers × slots × average archive size`.
+
+## Checking it works
+
+- `GET /api/catalog` shows `features.offsiteBackups: true`.
+- Create a backup on a test server and watch it turn **Both**.
+- Hibernate the server: the Backups tab still lists the copy and **Download**
+  works.
+- Failed uploads raise a `backup.failed` notification with `offsite: true` in its
+  data.

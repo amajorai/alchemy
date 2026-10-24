@@ -17,6 +17,7 @@ import type { ProvisionDriver } from "./provisioner/drivers/types";
 import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
 import { createServices } from "./services";
+import { releaseDeletedServerNames } from "./services/server-delete";
 import { resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
 
@@ -59,6 +60,8 @@ const driver: ProvisionDriver =
 				stableIp: process.env.GS_STABLE_IP !== "false",
 			})
 		: new LocalDriver({
+				// Local agents run from source: report the build the API compares against.
+				agentBuildId: () => config.agentBuildId,
 				controlPlaneUrl: config.publicApiUrl,
 				repoRoot: config.repoRoot,
 				resolveWakerServerId: (location) =>
@@ -78,11 +81,16 @@ const platformSecrets = [
 	config.polarWebhookSecret,
 	config.resendApiKey,
 	config.googleApiKey,
+	config.backupS3?.secretAccessKey,
+	config.curseforgeApiKey,
+	config.turnstile.secretKey,
+	config.adminToken,
 ];
 
 const worker = new ProvisionerWorker({
 	bus: deps.bus,
 	driver,
+	globalConcurrency: config.provisionerGlobalConcurrency,
 	hub: deps.hub,
 	queue: deps.queue,
 	secrets: platformSecrets,
@@ -110,6 +118,14 @@ await usage
 usage?.start();
 deps.scheduler.start();
 deps.notifier?.start();
+// v4 loops: trial metering, metrics flush, domain verifier, rollouts, backup sweep.
+deps.trial.start();
+deps.metrics.start();
+if (config.dnsZone) {
+	deps.domains.start();
+}
+deps.fleet.start();
+deps.offsite.start();
 // v3 H1: before the HTTP server listens (no agent can say hello with a
 // weak RCON password); connected agents get the config on their next ready.
 await migrateRconPasswords({
@@ -122,6 +138,12 @@ await migrateRconPasswords({
 // v3 H7/H8: pre-v3 job logs are redacted before any route serves them.
 await migrateJobLogs({ secrets: platformSecrets }).catch((error) =>
 	log.error("job log migration failed", { error: errorMessage(error) })
+);
+// v4 F5: deleted servers no longer hold vanity labels or custom domains.
+await releaseDeletedServerNames().catch((error) =>
+	log.error("releasing names of deleted servers failed", {
+		error: errorMessage(error),
+	})
 );
 warnAboutStateBackups().catch(() => undefined);
 // The worker starts after the HTTP server is listening (local agents dial back immediately).
@@ -168,6 +190,11 @@ async function warnAboutStateBackups(): Promise<void> {
 const runtime: Runtime = {
 	async stop() {
 		usage?.stop();
+		deps.trial.stop();
+		deps.domains.stop();
+		deps.fleet.stop();
+		deps.offsite.stop();
+		await deps.metrics.stop().catch(() => undefined);
 		await deps.scheduler.stop();
 		await worker.stop();
 		await deps.notifier?.stop();

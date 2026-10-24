@@ -319,24 +319,29 @@ export const gameServerLabels = (
  * updates the Server; network-only knobs (`GS_EXTRA_PORTS`,
  * `GS_SFTP_ENABLED`, `GS_HOSTNAME_LABEL`) must never reach it.
  */
-export const gameServerVmProps = (inputs: GameServerInputs) => ({
-	host: {
-		allowSmtp: inputs.env.GS_ALLOW_SMTP === "1",
-		authorizedKeys: splitList(inputs.env.GS_SSH_KEYS),
-		image: inputs.game.image,
-		usernsRemap: inputs.env.GS_USERNS_REMAP === "1",
-	},
-	image: GAME_SERVER_IMAGE,
-	labels: gameServerLabels(inputs),
-	location: inputs.env.GS_LOCATION,
-	serverType: inputs.plan.hetznerServerType,
-});
+export const gameServerVmProps = (inputs: GameServerInputs) => {
+	const { env } = inputs;
+	return {
+		host: {
+			allowSmtp: env.GS_ALLOW_SMTP === "1",
+			authorizedKeys: splitList(env.GS_SSH_KEYS),
+			image: inputs.game.image,
+			usernsRemap: env.GS_USERNS_REMAP === "1",
+		},
+		image: GAME_SERVER_IMAGE,
+		labels: gameServerLabels(inputs),
+		location: env.GS_LOCATION,
+		serverType: inputs.plan.hetznerServerType,
+	};
+};
 
 /**
  * Env of the agent unit (`/opt/<unit>/env`). A change restarts the agent,
  * so network-only knobs must never reach it.
  */
-export const agentUnitEnv = (env: GameServerStackEnv): Record<string, string> => ({
+export const agentUnitEnv = (
+	env: GameServerStackEnv
+): Record<string, string> => ({
 	AGENT_BACKUP_DIR: `${AGENT_VOLUME_MOUNT_PATH}/backups`,
 	AGENT_CONTROL_PLANE_URL: env.GS_CONTROL_PLANE_URL,
 	AGENT_DATA_DIR: `${AGENT_VOLUME_MOUNT_PATH}/data`,
@@ -505,10 +510,10 @@ const gameServerProgram = Effect.gen(function* () {
 	// the Server's location); omitting it never triggers a replacement.
 	const volume = yield* Volume("Data", {
 		format: "ext4",
-		labels,
+		labels: stagePlan.volume.labels,
 		size: volumeSize,
-		...(server ? { automount: false, server } : { location }),
-	}).pipe(RemovalPolicy.retain(options.retainVolume));
+		...(server ? { automount: false, server } : { location: env.GS_LOCATION }),
+	}).pipe(RemovalPolicy.retain(stagePlan.volume.retain));
 
 	// ---- Floating IP target ----------------------------------------------------
 	//
@@ -539,19 +544,7 @@ const gameServerProgram = Effect.gen(function* () {
 		agent = yield* AgentService.pipe(
 			Effect.provideService(AgentDeployment, {
 				bundleDir,
-				env: {
-					AGENT_BACKUP_DIR: `${AGENT_VOLUME_MOUNT_PATH}/backups`,
-					AGENT_CONTROL_PLANE_URL: env.GS_CONTROL_PLANE_URL,
-					AGENT_DATA_DIR: `${AGENT_VOLUME_MOUNT_PATH}/data`,
-					AGENT_LOG_LEVEL: "info",
-					// v3 H5: refuse digest-less images and never fall back to a
-					// cached mutable tag. Every catalog image is digest-pinned.
-					AGENT_REQUIRE_IMAGE_DIGEST: "true",
-					AGENT_RUNTIME: "docker",
-					AGENT_SERVER_ID: env.GS_SERVER_ID,
-					AGENT_STATE_DIR: "/var/lib/alchemy-agent",
-					AGENT_TOKEN: env.GS_AGENT_TOKEN,
-				},
+				env: agentUnitEnv(env),
 				server,
 				volume,
 			})

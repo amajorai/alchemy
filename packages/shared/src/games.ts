@@ -207,7 +207,7 @@ export const GAMES: Record<GameId, GameDefinition> = {
 		fileOwner: "1000:1000",
 		id: "cs2",
 		image:
-			"joedwards32/cs2@sha256:eac0022da7c9adad3ae82c877b42bce16520a17a6f55f59e2d610e6c1b2b7a1c",
+			"joedwards32/cs2@sha256:1d79d5323380e974db0194706ede60f8898c6833a5694a5c9a6ac1f1fbdc23a3",
 		imageTag: "joedwards32/cs2:latest",
 		installSizeGb: 60,
 		minMemoryMb: 4096,

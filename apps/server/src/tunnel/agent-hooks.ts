@@ -3,12 +3,17 @@ import {
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
 import type { ServerStatus } from "@alchemy/shared/api";
+import { TRIAL } from "@alchemy/shared/plans";
 import {
 	type AgentEvent,
+	type AgentHealthEvent,
+	type AgentRequestMethod,
 	type Backup,
 	DISK_FULL_PERCENT,
 	type DiskEvent,
 	HEARTBEAT_INTERVAL_MS,
+	hasAgentFeature,
+	type Stats,
 } from "@alchemy/shared/protocol";
 
 import { createLogger, errorMessage } from "../lib/logger";
@@ -17,6 +22,7 @@ import { applyPendingConfig } from "../migrations/rcon-passwords";
 import type { JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
+import { queueNetworkRedeploy } from "../services/network";
 import type { ServerStore } from "../services/server-store";
 import type {
 	ConnectionMeta,
@@ -24,6 +30,7 @@ import type {
 	TunnelHooks,
 	TunnelHub,
 } from "./hub";
+import { RpcError } from "./rpc";
 
 const log = createLogger("tunnel.hooks");
 
@@ -45,6 +52,8 @@ const REJECT_HELLO: ReadonlySet<ServerStatus> = new Set([
 ]);
 
 const LAST_SEEN_THROTTLE_MS = 60_000;
+/** itzg / vanilla: `Starting minecraft server version 26.3` (v4 F7). */
+const STARTING_VERSION = /Starting minecraft server version ([\w.+-]{1,32})/;
 const CONSOLE_SEED_LINES = 500;
 
 /** Fields persisted when an agent says hello. */
@@ -54,6 +63,18 @@ export function helloUpdate(
 	meta: ConnectionMeta
 ): Record<string, unknown> {
 	const set: Record<string, unknown> = {
+		// v4 F4: what the fleet view shows; health events refresh egress.
+		agent: {
+			buildId: hello.buildId ?? null,
+			connectedAt: new Date(),
+			egress: hello.egress ?? null,
+			egressCheckedAt: hello.egress ? new Date() : null,
+			features: meta.features ?? [],
+			hostname: hello.hostname,
+			protocolVersion: hello.protocolVersion,
+			sftpFingerprint: server.agent?.sftpFingerprint ?? null,
+			version: hello.agentVersion,
+		},
 		agentConnected: true,
 		// The provisioner's stack outputs (DNS name, Floating IP) are authoritative;
 		// the agent's OS hostname and Hetzner metadata /public-ipv4 (the VM's
@@ -87,9 +108,26 @@ export function helloUpdate(
 	return set;
 }
 
+/** v4 services the tunnel feeds (all optional). */
+export interface AgentHookObservers {
+	/** Backup events (F2: mirrored into backup records, offsite copies). */
+	onBackup?: (serverId: string, backup: Backup) => Promise<void> | void;
+	/** Agent -> control requests (`sftp.auth`, F9). */
+	onRequest?: (
+		serverId: string,
+		method: AgentRequestMethod,
+		params: unknown,
+		meta: ConnectionMeta
+	) => Promise<unknown>;
+	/** Per-minute metrics aggregation (F11). */
+	onStats?: (serverId: string, stats: Stats) => void;
+}
+
 export interface AgentHooksDeps {
 	bus: ServerBus;
 	getHub: () => TunnelHub;
+	/** v4 observers (metrics, agent requests). */
+	observers?: AgentHookObservers;
 	queue: JobQueue;
 	/** Platform secret for generated-secret fallbacks (v3 H1, BETTER_AUTH_SECRET). */
 	secret?: string | null;
@@ -121,13 +159,16 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 
 	const onIdle = async (serverId: string, idleSeconds: number) => {
 		const server = await store.findById(serverId);
-		if (!server?.autoHibernate?.enabled || server.desiredState !== "running") {
+		// v4 F10: trial servers always auto-hibernate after TRIAL.idleMinutes.
+		const trial = server?.trial?.active === true;
+		const enabled = trial || server?.autoHibernate?.enabled;
+		if (!(server && enabled) || server.desiredState !== "running") {
 			return;
 		}
-		if (
-			server.status !== "active" ||
-			idleSeconds < server.autoHibernate.idleMinutes * 60
-		) {
+		const idleMinutes = trial
+			? TRIAL.idleMinutes
+			: server.autoHibernate.idleMinutes;
+		if (server.status !== "active" || idleSeconds < idleMinutes * 60) {
 			return;
 		}
 		if (await queue.hasPendingJob(serverId)) {
@@ -186,6 +227,14 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 
 	const onBackup = async (serverId: string, backup: Backup) => {
 		bus.publish(serverId, { backup, type: "backup" });
+		try {
+			await deps.observers?.onBackup?.(serverId, backup);
+		} catch (error) {
+			log.warn("backup observer failed", {
+				error: errorMessage(error),
+				serverId,
+			});
+		}
 		if (backup.status !== "ready" && backup.status !== "failed") {
 			return;
 		}
@@ -243,14 +292,56 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		});
 	};
 
+	/** v4 F4/F9: egress and SFTP state of agents with "agent-health". */
+	const onHealth = async (serverId: string, event: AgentHealthEvent) => {
+		if (!deps.getHub().hasFeature(serverId, "agent-health")) {
+			return;
+		}
+		const set: Record<string, unknown> = {
+			"agent.egress": event.egress,
+			"agent.egressCheckedAt": new Date(),
+		};
+		if (event.sftp?.hostKeyFingerprint) {
+			set["agent.sftpFingerprint"] = event.sftp.hostKeyFingerprint;
+		}
+		await GameServer.updateOne(
+			{ _id: serverId, agent: { $type: "object" } },
+			{ $set: set }
+		).exec();
+		if (event.egress === "missing") {
+			log.warn("agent reports missing egress rules", { serverId });
+		}
+	};
+
+	/** v4 F7: remember the Minecraft version the world last ran with. */
+	const onConsole = async (serverId: string, lines: string[]) => {
+		for (const line of lines) {
+			if (!line.includes("Starting minecraft server version")) {
+				continue;
+			}
+			const version = STARTING_VERSION.exec(line)?.[1];
+			if (version) {
+				await GameServer.updateOne(
+					{ _id: serverId, lastRunVersion: { $ne: version } },
+					{ $set: { lastRunVersion: version } }
+				).exec();
+			}
+		}
+	};
+
 	const handleEvent = async (serverId: string, event: AgentEvent) => {
 		switch (event.event) {
 			case "console":
 				bus.appendConsole(serverId, event.lines);
+				await onConsole(serverId, event.lines);
 				return;
 			case "stats":
 				bus.setStats(serverId, event.stats);
+				deps.observers?.onStats?.(serverId, event.stats);
 				await touchLastSeen(serverId);
+				return;
+			case "health":
+				await onHealth(serverId, event);
 				return;
 			case "state":
 				await onState(serverId, event);
@@ -342,7 +433,23 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 				startAfterWake.add(serverId);
 			}
 			const updated = await store.update(serverId, { $set: set });
-			return buildRuntimeConfig(updated ?? server, { secret: deps.secret });
+			// v4 F9: the agent gained SFTP support: open the firewall port.
+			const hadSftp = (server.agent?.features ?? []).includes("sftp");
+			if (
+				server.sftpEnabled &&
+				!hadSftp &&
+				hasAgentFeature(meta.features, "sftp")
+			) {
+				await queueNetworkRedeploy(
+					{ queue },
+					updated ?? server,
+					"sftp_available"
+				).catch(() => undefined);
+			}
+			return buildRuntimeConfig(updated ?? server, {
+				features: meta.features,
+				secret: deps.secret,
+			});
 		},
 
 		async onReady(serverId) {
@@ -380,6 +487,14 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 					serverId,
 				});
 			}
+		},
+
+		async onRequest(serverId, method, params, meta) {
+			const handler = deps.observers?.onRequest;
+			if (!(handler && hasAgentFeature(meta.features, "agent-requests"))) {
+				throw new RpcError("unsupported", `Unsupported request ${method}`);
+			}
+			return await handler(serverId, method, params, meta);
 		},
 
 		async onViolation(serverId, reason) {

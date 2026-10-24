@@ -37,6 +37,7 @@ import { errorMessage } from "@/lib/errors";
 import {
 	effectiveVariable,
 	groupVariables,
+	hitSource,
 	WORKSHOP_LINKS,
 } from "@/lib/panel/mods";
 import { panelKeys } from "@/lib/panel/queries";
@@ -47,6 +48,7 @@ import { PermissionGate } from "../state-screens";
 import { usePanelActions } from "../use-panel-actions";
 import { InstalledMods } from "./installed-mods";
 import { ModSearch } from "./mod-search";
+import { ModpacksSection } from "./modpacks-section";
 import { useModActions } from "./use-mod-actions";
 
 function RestartBanner({ onDismiss }: { onDismiss: () => void }) {
@@ -103,7 +105,12 @@ function ModrinthSection() {
 		(hit: ModSearchHit, version?: ModVersion) => {
 			setInstallingProjectId(hit.projectId);
 			install.mutate(
-				{ projectId: hit.projectId, title: hit.title, versionId: version?.id },
+				{
+					projectId: hit.projectId,
+					source: hitSource(hit),
+					title: hit.title,
+					versionId: version?.id,
+				},
 				{ onSettled: () => setInstallingProjectId(null) }
 			);
 		},
@@ -125,8 +132,8 @@ function ModrinthSection() {
 				<Puzzle />
 				<AlertTitle>Server offline</AlertTitle>
 				<AlertDescription>
-					Installing and listing plugins needs the server's VM. Wake or start
-					the server to manage them.
+					Installing and listing plugins needs the server to be awake. Wake or
+					start it to manage them.
 				</AlertDescription>
 			</Alert>
 		);
@@ -190,25 +197,24 @@ function ModpackCard() {
 		return null;
 	}
 	const type = effectiveVariable(game, server.variables, "TYPE")?.toUpperCase();
-	const active = type === "MODRINTH";
+	const active =
+		type === "MODRINTH" || type === "AUTO_CURSEFORGE" || type === "FTBA";
 	return (
 		<VariablesCard
 			description={
 				<>
-					Run a whole Modrinth modpack instead of individual plugins: set{" "}
-					<strong>Server type</strong> to <code>MODRINTH</code> in Settings and
-					enter the pack's slug, ID or URL below. The pack and its mods are
-					downloaded on start.
+					Advanced: set the pack variables by hand. Most packs are easier to
+					install from Modpacks above, which also takes a backup first.
 				</>
 			}
-			title="Modrinth modpack"
+			title="Modpack variables"
 			variables={variables}
 		>
 			<p className="flex items-start gap-1.5 text-muted-foreground text-xs">
 				<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
 				{active
 					? "This server runs a modpack. Changing the pack or switching the server type rebuilds the server files; back up your world first."
-					: "Switching the server type to MODRINTH rebuilds the server files; back up your world first."}
+					: "Switching the server type to a modpack type rebuilds the server files; back up your world first."}
 			</p>
 		</VariablesCard>
 	);
@@ -252,6 +258,7 @@ function ModsContent() {
 		return (
 			<div className="grid gap-4">
 				<ModrinthSection />
+				<ModpacksSection />
 				<ModpackCard />
 			</div>
 		);

@@ -12,9 +12,11 @@ import {
 	LOCATIONS,
 	type LocationId,
 	PLAN_LIST,
+	PLANS,
 	type Plan,
 	planAvailableIn,
 	planSupportsGame,
+	TRIAL,
 } from "@alchemy/shared/plans";
 import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
@@ -41,6 +43,7 @@ import {
 	isRecommendedPlan,
 	POPULAR_PLAN_ID,
 } from "@/lib/plans-view";
+import { TRIAL_CHOICE } from "@/lib/trial";
 
 import {
 	DEPLOY_STEPS,
@@ -193,18 +196,67 @@ function unsupportedReason(plan: Plan, game: GameDefinition): string | null {
 	return null;
 }
 
+/** "Start free" choice (v4 F10); `unavailable` explains why it can't be picked. */
+export interface TrialOption {
+	unavailable: string | null;
+}
+
+function TrialChoice({
+	option,
+	checked,
+	onSelect,
+}: {
+	option: TrialOption;
+	checked: boolean;
+	onSelect: (id: string) => void;
+}) {
+	const plan = PLANS[TRIAL.planId];
+	return (
+		<ChoiceCard
+			checked={checked}
+			disabled={option.unavailable !== null}
+			disabledReason={option.unavailable}
+			name="plan"
+			onSelect={onSelect}
+			value={TRIAL_CHOICE}
+		>
+			<div className="flex flex-col gap-3 pr-8 sm:flex-row sm:items-center sm:justify-between">
+				<div>
+					<p className="flex flex-wrap items-center gap-2 font-medium">
+						Start free
+						<span className="rounded-full border border-foreground/30 px-2 py-0.5 font-normal text-[11px] text-foreground">
+							No card needed
+						</span>
+					</p>
+					<p className="mt-1 text-muted-foreground text-xs">
+						{TRIAL.freeHours} running hours on {plan.name} ({plan.vcpu} vCPU ·{" "}
+						{formatMemory(plan.memoryMb)}). Sleeps after {TRIAL.idleMinutes}{" "}
+						idle minutes and wakes when you start it. Upgrade any time.
+					</p>
+				</div>
+				<p className="shrink-0 font-medium font-mono text-base sm:text-right">
+					$0
+				</p>
+			</div>
+		</ChoiceCard>
+	);
+}
+
 export function StepPlan({
 	billingMode,
 	game,
 	location,
 	selected,
 	onSelect,
+	trial,
 }: {
 	billingMode: BillingMode;
 	game: GameDefinition;
 	location: LocationId | null;
 	selected: string | null;
 	onSelect: (id: string) => void;
+	/** Shown when the platform offers trials for this game. */
+	trial?: TrialOption | null;
 }) {
 	const region = location ? LOCATIONS[location] : undefined;
 	const free = isFreeBilling(billingMode);
@@ -212,11 +264,18 @@ export function StepPlan({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description={`Each plan is a dedicated Hetzner VM. Plans too small for ${game.name} are disabled.`}
+					description={`Each plan is a dedicated server with its own CPU and memory. Plans too small for ${game.name} are disabled.`}
 					title="Choose a plan"
 				/>
 			</legend>
 			<div className="grid gap-3">
+				{trial ? (
+					<TrialChoice
+						checked={selected === TRIAL_CHOICE}
+						onSelect={onSelect}
+						option={trial}
+					/>
+				) : null}
 				{PLAN_LIST.map((plan) => {
 					const supported = planSupportsGame(plan, game);
 					const inRegion = !region || planAvailableIn(plan, region.id);

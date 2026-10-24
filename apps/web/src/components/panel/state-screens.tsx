@@ -30,11 +30,13 @@ import {
 import type { Route } from "next";
 import Link from "next/link";
 import { type ReactNode, useCallback } from "react";
+import { READY_IN } from "@/lib/copy";
 import { formatRelativeTime } from "@/lib/format";
 import { diskBannerView } from "@/lib/panel/live-state";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { routes } from "@/lib/routes";
 import { PROVISION_STEPS, provisionStepIndex } from "@/lib/server-status";
+import { trialHoursUsedUp } from "@/lib/trial";
 import { useBillingEnabled, useWakerAvailable } from "@/lib/use-billing";
 import { useCompleteCheckout } from "@/lib/use-checkout";
 
@@ -85,7 +87,9 @@ export function HibernatedScreen() {
 	const { server, plan, can } = usePanel();
 	const billingEnabled = useBillingEnabled();
 	const wakerAvailable = useWakerAvailable(server.location);
-	const autoWake = wakerAvailable && (server.autoWake?.enabled ?? false);
+	const exhausted = trialHoursUsedUp(server);
+	const autoWake =
+		wakerAvailable && (server.autoWake?.enabled ?? false) && !exhausted;
 	const { wake } = usePanelActions(server);
 	const onWake = useCallback(() => wake.mutate(), [wake]);
 	const waking = server.status === "waking";
@@ -101,16 +105,17 @@ export function HibernatedScreen() {
 		actions = (
 			<Button disabled size="lg" variant="outline">
 				<Loader2 className="animate-spin" />
-				{waking ? "Recreating VM" : "Saving and shutting down"}
+				{waking ? "Starting up" : "Saving and shutting down"}
 			</Button>
 		);
 	} else if (can("power")) {
 		actions = (
 			<Button
 				className="h-11 px-6 text-sm"
-				disabled={wake.isPending}
+				disabled={wake.isPending || exhausted}
 				onClick={onWake}
 				size="lg"
+				title={exhausted ? "Free hours used up: upgrade to wake" : undefined}
 			>
 				{wake.isPending ? <Loader2 className="animate-spin" /> : <Sunrise />}
 				Wake server
@@ -125,17 +130,22 @@ export function HibernatedScreen() {
 			tone="info"
 		>
 			<p>
-				Alchemy scales idle servers to zero: the Hetzner VM is destroyed while
-				your world and configs stay on a persistent volume and the server keeps
-				its floating IP.
+				Idle servers scale to zero: the machine is shut down while your world
+				and configs stay on a persistent disk, and the server keeps its address.
 				{billingEnabled
 					? ` While hibernated you only pay for storage (${formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).`
 					: null}
 			</p>
 			<p className="mt-2">
-				Waking recreates the VM from the volume, which usually takes 1–2
-				minutes. Players connect to the same address as before.
+				Waking starts it again from that disk in {READY_IN}. Players connect to
+				the same address as before.
 			</p>
+			{exhausted ? (
+				<p className="mt-3 text-foreground text-xs">
+					Your free hours are used up, so the server can't wake. Upgrade the
+					plan under Settings to start it again.
+				</p>
+			) : null}
 			{autoWake && !waking ? (
 				<p className="mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-foreground text-xs">
 					<Sunrise className="size-3.5" />
@@ -396,7 +406,7 @@ export function DeletedScreen() {
 		>
 			<p>
 				{server.status === "deleting"
-					? `The VM, volume and firewall are being destroyed.${billingEnabled ? " Billing has been cancelled." : ""}`
+					? `The server, its disk and its address are being removed.${billingEnabled ? " Billing has been cancelled." : ""}`
 					: "This server and its data no longer exist."}
 			</p>
 		</ScreenFrame>

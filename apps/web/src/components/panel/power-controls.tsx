@@ -31,8 +31,10 @@ import {
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 
+import { READY_IN } from "@/lib/copy";
 import { canForceKill, visiblePowerActions } from "@/lib/panel/live-state";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
+import { trialHoursUsedUp } from "@/lib/trial";
 
 import { agentAvailable, usePanel } from "./panel-context";
 import { usePanelActions } from "./use-panel-actions";
@@ -150,10 +152,19 @@ export function PowerControls() {
 	if (server.status === "hibernated" || server.status === "suspended") {
 		return (
 			<Button
-				disabled={wake.isPending || server.status === "suspended"}
+				disabled={
+					wake.isPending ||
+					server.status === "suspended" ||
+					trialHoursUsedUp(server)
+				}
 				onClick={onWake}
 				ref={wakeRef}
 				size="sm"
+				title={
+					trialHoursUsedUp(server)
+						? "Free hours used up: upgrade to wake"
+						: undefined
+				}
 			>
 				{wake.isPending ? <Loader2 className="animate-spin" /> : <Sunrise />}
 				Wake
@@ -209,7 +220,7 @@ export function PowerControls() {
 							<span className="grid gap-0.5">
 								<span>Hibernate (scale to zero)</span>
 								<span className="text-[11px] text-muted-foreground">
-									Saves the world, removes the VM and keeps the volume and IP.
+									Saves the world and shuts down. Files and address are kept.
 									Wake it any time.
 								</span>
 							</span>
@@ -236,7 +247,7 @@ export function PowerControls() {
 						<AlertDialogDescription>
 							{shown === "kill"
 								? "The game is terminated immediately without saving. Unsaved world progress may be lost and files can be corrupted. Prefer Stop when possible."
-								: "The game is stopped gracefully, the VM is destroyed and only the volume and IP are kept. You can wake it any time; it takes 1–2 minutes."}
+								: `The game is stopped gracefully and the server shuts down. Your files and address are kept, and you can wake it any time in ${READY_IN}.`}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					<AlertDialogFooter>

@@ -13,7 +13,7 @@ export function SiteFooter() {
 					<Logo />
 					<p className="max-w-xs text-muted-foreground text-sm leading-relaxed">
 						Game servers that deploy like Vercel. Every server is its own
-						Hetzner Cloud VM, provisioned with Alchemy.
+						machine, provisioned with Alchemy.
 					</p>
 				</div>
 				<FooterColumn title="Games">

@@ -16,10 +16,23 @@ For local development the default is `http://localhost:3000/api`.
 
 ## Authentication
 
-Authentication uses [Better Auth](https://better-auth.com) sessions. There are two
-options:
+Authentication uses [Better Auth](https://better-auth.com) sessions or personal
+[API keys](/docs/api/api-keys):
 
-<Tabs items={["Cookie (browsers)", "Bearer token (scripts, native)"]}>
+<Tabs items={["API key (scripts, bots)", "Cookie (browsers)", "Bearer token (native)"]}>
+<Tab value="API key (scripts, bots)">
+
+Create a key under **Account → API keys** and send it as a bearer token. Keys
+start with `agc_` and are scoped to servers and permissions:
+
+```bash
+curl https://api.example.com/api/servers -H "Authorization: Bearer agc_…"
+```
+
+See [API keys](/docs/api/api-keys) for scopes, WebSocket tickets and the OpenAPI
+document.
+
+</Tab>
 <Tab value="Cookie (browsers)">
 
 Sign in through the web app and send requests with `credentials: "include"`. The
@@ -32,7 +45,7 @@ const res = await fetch("https://api.example.com/api/servers", {
 ```
 
 </Tab>
-<Tab value="Bearer token (scripts, native)">
+<Tab value="Bearer token (native)">
 
 Sign in with email and password. The session token comes back in the
 `set-auth-token` response header:
@@ -69,17 +82,20 @@ versions) are the caller's own servers.
 
 | Permission | Routes |
 | --- | --- |
-| (any access) | `GET /:id`, `GET /jobs`, `/activity`, `/ai` (tools filtered), `/ws` (frames filtered) |
-| `console.read` | `GET /console`, `GET /stats` |
+| (any access) | `GET /:id`, `GET /jobs`, `/activity`, `/ai` (tools filtered), `/ws` (frames filtered), `POST /api/ws-ticket` |
+| `console.read` | `GET /console`, `GET /stats`, `GET /metrics` |
 | `console.write` | `POST /command` |
 | `power` | `/power`, `/hibernate`, `/wake`, `/reinstall`, `/redeploy` |
-| `files.read` | `GET /files`, `GET /files/content`, `GET /files/download` |
-| `files.write` | every other `/files/*` route |
+| `files.read` | `GET /files`, `GET /files/content`, `GET /files/download`, `GET /sftp`, `GET /worlds` |
+| `files.write` | every other `/files/*` route, `DELETE /worlds/:name` |
+| `files.write` + `power` | `POST /worlds/activate`, `/worlds/reset`, `/worlds/import` |
 | `backups` | `/backups/*` |
-| `settings` | `PATCH /:id` (members with `mods` may change Workshop and modpack variables only), `GET /jobs/:jobId`, `/notifications/*` |
+| `settings` | `PATCH /:id` (members with `mods` may change Workshop and modpack variables only), `GET /jobs/:jobId`, `/notifications/*`, `/domains/*`, `GET /version` |
+| `settings` + `power` | `POST /version` |
 | `schedules` | `/schedules/*` |
 | `players` | `/players/*` |
-| `mods` | `/mods/*` |
+| `mods` | `/mods/*`, `/modpacks/search`, `/modpacks/preflight` |
+| `mods` + `power` | `POST /modpacks/install` |
 | `billing` (owner) | `POST /plan`, `POST /checkout` |
 | `delete` (owner) | `DELETE /:id` |
 | owner | `/members/*` (members may `DELETE /members/me` to leave) |
@@ -94,12 +110,12 @@ Non-2xx responses always have this body:
 
 | HTTP | Codes |
 | --- | --- |
-| 400 | `bad_request`, `invalid_params`, `invalid_path`, `unsupported`, `plan_change_invalid` (`details.code`) |
+| 400 | `bad_request`, `invalid_params`, `invalid_path`, `unsupported`, `plan_change_invalid` (`details.code`), `turnstile_failed`, `version_unsupported`, `ports_invalid` (`details`: which port and why) |
 | 401 | `unauthorized` |
-| 402 | `payment_required` |
-| 403 | `forbidden` |
+| 402 | `payment_required`, `trial_exhausted` (free hours used up) |
+| 403 | `forbidden`, `session_required` (API keys can't use this route), `email_unverified`, `trial_unavailable` (`details.reason`) |
 | 404 | `not_found`, `invite_invalid` |
-| 409 | `conflict`, `invalid_state`, `busy`, `already_exists`, `not_running`, `agent_outdated`, `mods_unsupported` |
+| 409 | `conflict`, `invalid_state`, `busy`, `already_exists`, `not_running`, `agent_offline` (offsite restore while asleep), `agent_outdated`, `mods_unsupported`, `offsite_disabled`, `backup_slots_full`, `subdomain_taken`, `domain_limit`, `downgrade_requires_confirmation`, `preflight_failed` (`details`: the preflight), `sftp_unavailable`, `game_must_be_stopped` |
 | 410 | `invite_invalid` (revoked or expired invite) |
 | 413 | `too_large` |
 | 429 | `rate_limited` (see the `Retry-After` header), `upload_limit` |
@@ -112,7 +128,8 @@ Non-2xx responses always have this body:
 hibernated, provisioning or unreachable. Wake the server or wait, then retry.
 
 `agent_outdated` means the server's agent predates a feature the route needs
-(players, streaming uploads, …). **Redeploy** the server, or wait for its next
+(players, streaming uploads, worlds, SFTP, offsite backups, …). `GameServerDto.agentOutdated`
+tells you in advance. **Redeploy** the server, or wait for its next
 wake, to update the agent.
 
 ## Rate limits
@@ -127,10 +144,20 @@ Token buckets per user:
 | Concurrent file uploads | 3 per user | `429 upload_limit` beyond that |
 | Invitations | 20 per owner per hour | |
 | Checkout reopen | 10 per user per hour | |
+| API key requests | 600 per key per minute | |
+| Subdomain availability checks | 30 per user per minute | |
+| Public status, badge (no auth) | 60 per IP per minute | Public wake: 10 per IP per hour |
 
 ## Reference
 
+Every route is also listed with its schemas in the generated
+[reference](/docs/api/reference), built from the OpenAPI document at
+`GET /api/openapi.json`.
+
 <Cards>
+  <Card title="API keys" href="/docs/api/api-keys">
+    Personal keys, scopes, WebSocket tickets, OpenAPI
+  </Card>
   <Card title="Servers" href="/docs/api/servers">
     Catalog, create, update, power, hibernate, wake, console, stats, jobs
   </Card>
@@ -138,7 +165,7 @@ Token buckets per user:
     List, read, write, upload, download, archives, pull
   </Card>
   <Card title="Backups" href="/docs/api/backups">
-    List, create, restore, delete
+    Local and offsite backups, download, restore, delete
   </Card>
   <Card title="Members" href="/docs/api/members">
     Invites, permissions, accept, leave
@@ -157,5 +184,8 @@ Token buckets per user:
   </Card>
   <Card title="WebSocket" href="/docs/api/websocket">
     Live console, stats, power, players, schedules, access changes, disk alerts
+  </Card>
+  <Card title="Generated reference" href="/docs/api/reference">
+    Every route with auth, permission and JSON schemas
   </Card>
 </Cards>

@@ -21,19 +21,20 @@ import { GameCard } from "@/components/marketing/game-card";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { TerminalDemo } from "@/components/marketing/terminal-demo";
 import { SiteFooter } from "@/components/site-footer";
+import { gameNamesSentence, READY_IN } from "@/lib/copy";
 import { POPULAR_PLAN_ID } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
 
 const FEATURES = [
 	{
 		description:
-			"Every server is its own Hetzner Cloud VM with its own RAM and a persistent volume for game data — no noisy neighbours sharing a container host.",
+			"Every server is its own virtual machine with its own RAM and a persistent disk for game data. No noisy neighbours sharing a container host.",
 		icon: Cpu,
 		title: "A VM per server",
 	},
 	{
 		description:
-			"Idle servers hibernate automatically: the VM is destroyed, your world stays on its volume, your floating IP is kept, and it wakes on demand.",
+			"Idle servers hibernate automatically: the machine shuts down, your world stays on its disk, your address is kept, and it wakes on demand.",
 		icon: MoonStar,
 		title: "Scale-to-zero hibernation",
 	},
@@ -75,7 +76,7 @@ const FEATURES = [
 	},
 	{
 		description:
-			"Servers run on Hetzner's network with always-on DDoS protection and a firewall that only opens your game's ports.",
+			"Servers run on a network with always-on DDoS protection and a firewall that only opens your game's ports.",
 		icon: ShieldCheck,
 		title: "DDoS-protected network",
 	},
@@ -91,7 +92,7 @@ const STEPS = [
 		title: "Choose plan & region",
 	},
 	{
-		body: "Pay through Polar. Alchemy provisions a firewall, volume, floating IP and VM, then the agent installs the game.",
+		body: "Pay through Polar. Alchemy sets up a firewall, a disk, an address and the machine, then installs the game.",
 		title: "Check out",
 	},
 	{
@@ -102,13 +103,12 @@ const STEPS = [
 
 const FAQ: FaqItem[] = [
 	{
-		answer:
-			"When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and destroy the VM. Your Hetzner Volume (world, configs, mods) and your Floating IP (plus DNS name, where configured) are kept, so you only pay the small hibernated rate. Waking it re-creates the VM and attaches the same volume — usually in about a minute.",
+		answer: `When auto-hibernate is enabled and your server has had no players for the idle window you choose, we gracefully stop the game and shut the machine down. Your disk (world, configs, mods) and your address are kept, so you only pay the small hibernated rate. Waking it starts the machine again with the same disk in ${READY_IN}.`,
 		question: "What exactly happens when a server hibernates?",
 	},
 	{
 		answer:
-			"No. Each server is a dedicated Hetzner Cloud VM with its own memory and disk. Plans with dedicated vCPU (Inferno and Titan) also reserve physical cores for you.",
+			"No. Each server is a dedicated virtual machine with its own memory and disk. Plans with dedicated vCPU (Inferno and Titan) also reserve physical cores for you.",
 		question: "Is my server shared with other customers?",
 	},
 	{
@@ -117,7 +117,7 @@ const FAQ: FaqItem[] = [
 		question: "Can I install mods, plugins and custom maps?",
 	},
 	{
-		answer: `We currently run in ${LOCATION_LIST.length} Hetzner locations: ${LOCATION_LIST.map((l) => l.city).join(", ")}. Shared-vCPU plans (${PLAN_LIST.filter(
+		answer: `We currently run in ${LOCATION_LIST.length} locations: ${LOCATION_LIST.map((l) => l.city).join(", ")}. Shared-vCPU plans (${PLAN_LIST.filter(
 			(p) => !p.dedicatedCpu
 		)
 			.map((p) => p.name)
@@ -164,8 +164,8 @@ export default function Home() {
 						Game servers that deploy like Vercel.
 					</h1>
 					<p className="mx-auto mt-6 max-w-xl text-balance text-base text-muted-foreground leading-relaxed sm:text-lg">
-						Minecraft, Counter-Strike 2 and Team Fortress 2 on isolated Hetzner
-						VMs in under a minute. Full panel, live console, scale-to-zero.
+						{gameNamesSentence()} on isolated machines, ready in {READY_IN}.
+						Full panel, live console, scale-to-zero.
 					</p>
 					<div className="mt-10 flex flex-wrap justify-center gap-3">
 						<Link

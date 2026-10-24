@@ -1,6 +1,6 @@
 ---
 title: Mods
-description: Search Modrinth, list versions, and install or remove plugins and mods on Minecraft Java servers.
+description: Search Modrinth, Hangar and Spigot, install or remove plugins and mods, and install modpacks from Modrinth, CurseForge and FTB on Minecraft Java servers.
 icon: Puzzle
 ---
 
@@ -21,6 +21,37 @@ Types come from `@alchemy/shared/mods`. See
 
 `sort` is `relevance` (default), `downloads`, `follows`, `newest` or `updated`;
 `limit` is 1–50 (default 20).
+
+v4 adds `source` to the search query, the install body, hits and installed mods:
+`modrinth` (default), `hangar` or `spiget`. Hangar and Spiget are offered only for
+plugin servers (`target.kind === "plugin"`); their `projectId` is `<owner>/<slug>`
+(Hangar) or the numeric resource id (Spiget). Installs only download from the
+source's own host (`cdn.modrinth.com`, `hangarcdn.papermc.io`, `cdn.spiget.org`).
+
+## Modpacks
+
+| Method | Path | Body | Response | Permission |
+| --- | --- | --- | --- | --- |
+| GET | `/api/servers/:id/modpacks/search?source=&query=&offset=&limit=` | | `ModpackSearchResponse` | `mods` |
+| GET | `/api/servers/:id/modpacks/:source/:packId/versions` | | `ModpackVersionsResponse` | `mods` |
+| POST | `/api/servers/:id/modpacks/preflight` | `InstallModpackInput` | `ModpackPreflight` | `mods` |
+| POST | `/api/servers/:id/modpacks/install` | `InstallModpackInput` | `InstallModpackResponse` | `mods` + `power` |
+
+```ts
+interface InstallModpackInput {
+  source: "modrinth" | "curseforge" | "ftb";
+  packId: string;      // Modrinth slug or id, CurseForge slug, FTB numeric id
+  versionId?: string;  // omit for the newest
+  backup?: boolean;    // default true
+  wipeData?: boolean;  // default false
+  force?: boolean;     // install despite a failed memory check (disk is always enforced)
+}
+```
+
+`source: "curseforge"` answers `409` unless the platform has a CurseForge key
+(`CatalogFeatures.curseforge`). A failed preflight answers
+`409 preflight_failed` with the preflight in `error.details`. The full schemas are
+in the [generated reference](/docs/api/reference/mods).
 
 ## Types
 

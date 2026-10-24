@@ -6,6 +6,7 @@ import {
 	type ProvisionJobFields,
 } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
+import { JOB_PRIORITY } from "@alchemy/shared/fleet";
 import type { Types } from "mongoose";
 
 /** A job loaded without its log (`list`). */
@@ -19,7 +20,23 @@ export interface EnqueueOptions {
 	/** Why the job exists (e.g. `{ reason: "plan_change", from, to }`). */
 	context?: ProvisionJobContext;
 	maxAttempts?: number;
+	/** v4 F4: default `JOB_PRIORITY.interactive`, background for hibernate / network jobs. */
+	priority?: number;
+	/** v4 F4: the fleet rollout queuing the job. */
+	rolloutId?: Types.ObjectId | null;
 	runAfter?: Date;
+	/** v4: "network" = DNS / firewall / ports only (a `redeploy`). */
+	scope?: "network" | null;
+}
+
+/** Default priority of a job (v4 F4). */
+export function defaultJobPriority(
+	action: ProvisionAction,
+	scope: "network" | null
+): number {
+	return action === "hibernate" || scope === "network"
+		? JOB_PRIORITY.background
+		: JOB_PRIORITY.interactive;
 }
 
 /** `list()`'s query (uses the {serverId, createdAt} index). */
@@ -37,8 +54,42 @@ export function claimCandidatesQuery(busy: readonly Types.ObjectId[]) {
 		status: "queued",
 	})
 		.sort({ createdAt: 1 })
-		.limit(200)
-		.select({ _id: 1, runAfter: 1, serverId: 1 });
+		.limit(500)
+		.select({ _id: 1, createdAt: 1, priority: 1, runAfter: 1, serverId: 1 });
+}
+
+interface ClaimCandidate {
+	_id: Types.ObjectId;
+	createdAt: Date;
+	priority?: number | null;
+	runAfter: Date;
+	serverId: Types.ObjectId;
+}
+
+/**
+ * v4 F4: the head (oldest queued job) of every server, runnable now, in
+ * claim order `{priority, runAfter, createdAt}`. Per-server order is kept:
+ * only heads are eligible.
+ */
+export function orderClaimCandidates(
+	candidates: readonly ClaimCandidate[],
+	now: Date
+): ClaimCandidate[] {
+	const heads = new Map<string, ClaimCandidate>();
+	for (const candidate of candidates) {
+		const key = candidate.serverId.toString();
+		if (!heads.has(key)) {
+			heads.set(key, candidate);
+		}
+	}
+	return [...heads.values()]
+		.filter((candidate) => candidate.runAfter <= now)
+		.sort(
+			(a, b) =>
+				(a.priority ?? 0) - (b.priority ?? 0) ||
+				a.runAfter.getTime() - b.runAfter.getTime() ||
+				a.createdAt.getTime() - b.createdAt.getTime()
+		);
 }
 
 /** Mongo-backed provision job queue. Jobs for one server are strictly serialized. */
@@ -52,16 +103,32 @@ export class JobQueue {
 		action: ProvisionAction,
 		options: EnqueueOptions = {}
 	): Promise<ProvisionJobDoc> {
-		const existing = await ProvisionJob.findOne({
-			action,
-			serverId: toObjectId(serverId),
-			status: "queued",
-		})
+		const scope = options.scope ?? null;
+		// A queued full job applies the whole stack, network settings included.
+		const existing = await ProvisionJob.findOne(
+			scope === "network"
+				? { serverId: toObjectId(serverId), status: "queued" }
+				: {
+						action,
+						scope: { $ne: "network" },
+						serverId: toObjectId(serverId),
+						status: "queued",
+					}
+		)
 			.select("-log")
 			.exec();
 		if (existing) {
+			let changed = false;
 			if (options.context && !existing.context) {
 				existing.context = options.context;
+				changed = true;
+			}
+			// v4 F11: a rollout counts the queued job it was merged into.
+			if (options.rolloutId && !existing.rolloutId) {
+				existing.rolloutId = options.rolloutId;
+				changed = true;
+			}
+			if (changed) {
 				await existing.save();
 			}
 			return existing;
@@ -70,7 +137,10 @@ export class JobQueue {
 			action,
 			context: options.context ?? null,
 			maxAttempts: options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+			priority: options.priority ?? defaultJobPriority(action, scope),
+			rolloutId: options.rolloutId ?? null,
 			runAfter: options.runAfter ?? new Date(),
+			scope,
 			serverId: toObjectId(serverId),
 			status: "queued",
 		});
@@ -148,17 +218,10 @@ export class JobQueue {
 		const busy = await ProvisionJob.distinct("serverId", {
 			status: "running",
 		}).exec();
-		const candidates = await claimCandidatesQuery(busy).lean().exec();
-		const seen = new Set<string>();
-		for (const candidate of candidates) {
-			const key = candidate.serverId.toString();
-			if (seen.has(key)) {
-				continue;
-			}
-			seen.add(key);
-			if (candidate.runAfter > now) {
-				continue;
-			}
+		const candidates = await claimCandidatesQuery(busy)
+			.lean<ClaimCandidate[]>()
+			.exec();
+		for (const candidate of orderClaimCandidates(candidates, now)) {
 			const claimed = await ProvisionJob.findOneAndUpdate(
 				{ _id: candidate._id, status: "queued" },
 				{

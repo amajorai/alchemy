@@ -10,6 +10,7 @@ import {
 	ProvisionJob,
 	type ProvisionJobDoc,
 } from "@alchemy/db/models/provision-job.model";
+import { DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY } from "@alchemy/shared/fleet";
 import type { UpdateQuery } from "mongoose";
 
 import { createLogger, errorMessage } from "../lib/logger";
@@ -19,11 +20,21 @@ import { logActivity } from "../services/activity";
 import { PLAN_CHANGE_REASON } from "../services/plan-change";
 import type { ServerStore } from "../services/server-store";
 import type { TunnelHub } from "../tunnel/hub";
+import {
+	acquireProvisionerSlot,
+	bindProvisionerSlot,
+	clearHetznerBackoff,
+	hetznerBackoffUntil,
+	recordHetznerRateLimit,
+	releaseProvisionerSlot,
+	renewProvisionerSlots,
+} from "./capacity";
 import { ALCHEMY_TIMEOUT_MS } from "./drivers/alchemy";
-import type {
-	DriverResult,
-	DriverServer,
-	ProvisionDriver,
+import {
+	type DriverResult,
+	type DriverServer,
+	hibernatedForStack,
+	type ProvisionDriver,
 } from "./drivers/types";
 import { classifyJobError } from "./error-class";
 import { JobLog, Redactor } from "./job-log";
@@ -99,6 +110,12 @@ export async function stopGameGracefully(
 export interface ProvisionerDeps {
 	bus: ServerBus;
 	driver: ProvisionDriver;
+	/**
+	 * v4 F4: jobs running at once across every API instance
+	 * (PROVISIONER_GLOBAL_CONCURRENCY, `provisioner_slots` leases).
+	 * Default: DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY.
+	 */
+	globalConcurrency?: number;
 	hub: Pick<
 		TunnelHub,
 		"call" | "disconnect" | "isConnected" | "waitForConnection"
@@ -138,8 +155,70 @@ export function v2SuccessFields(
 	return set;
 }
 
+/**
+ * v4: whether a job rotates the agent token. Destroys never do; network
+ * jobs only when the stack re-applies a running VM's agent.
+ */
+export function rotatesToken(
+	job: Pick<ProvisionJobDoc, "action" | "scope">,
+	server: Pick<DriverServer, "desiredState" | "status">,
+	driver: Pick<ProvisionDriver, "networkJobsRedeployAgent">
+): boolean {
+	if (job.action === "destroy") {
+		return false;
+	}
+	if (job.scope !== "network") {
+		return true;
+	}
+	return (
+		driver.networkJobsRedeployAgent === true && !hibernatedForStack(server)
+	);
+}
+
+/** Server fields while a job runs (a network job keeps the status). */
+function runningFields(
+	job: Pick<ProvisionJobDoc, "action" | "attempts" | "maxAttempts" | "scope">,
+	nextTokenHash: string | null
+): Record<string, unknown> {
+	return {
+		...(nextTokenHash ? { agentTokenHashNext: nextTokenHash } : {}),
+		...(job.scope === "network"
+			? { statusMessage: "Applying network changes" }
+			: {
+					status: RUNNING_STATUS[job.action],
+					statusMessage: runningMessage(
+						job.action,
+						job.attempts,
+						job.maxAttempts
+					),
+				}),
+	};
+}
+
 /** Poll interval of the job queue (health: stale after 3x, v3 H12). */
 export const PROVISIONER_POLL_INTERVAL_MS = POLL_INTERVAL_MS;
+
+/** A destroyed server's vanity label is free again (v4 F5). */
+function releasedLabel(
+	action: ProvisionJobDoc["action"]
+): UpdateQuery<GameServerFields> {
+	return action === "destroy" ? { $unset: { subdomain: "" } } : {};
+}
+
+/**
+ * Fields of a destroyed server. v4 F5: the stage (with the label's DNS
+ * records) is gone, so its custom domains are released (and the vanity
+ * label is unset) for other servers.
+ */
+function destroyedFields(now: Date): Record<string, unknown> {
+	return {
+		customDomains: [],
+		deletedAt: now,
+		desiredState: "deleted",
+		localPort: null,
+		"publicStatus.enabled": false,
+	};
+}
 
 /** Polls the Mongo job queue and runs jobs through the configured driver. */
 export class ProvisionerWorker {
@@ -154,7 +233,7 @@ export class ProvisionerWorker {
 	private ticking = false;
 	private readonly active = new Map<
 		string,
-		{ abort: AbortController; done: Promise<void> }
+		{ abort: AbortController; done: Promise<void>; slot: number }
 	>();
 	private stopped = false;
 	private lastHeartbeat = Date.now();
@@ -255,17 +334,37 @@ export class ProvisionerWorker {
 		let started = 0;
 		try {
 			await this.maintainLocks();
-			while (!this.draining && this.active.size < MAX_CONCURRENT_JOBS) {
+			// v4 F4: a Hetzner 429 pauses claiming platform-wide.
+			const backoff =
+				this.deps.driver.name === "alchemy"
+					? await hetznerBackoffUntil()
+					: null;
+			while (
+				!(this.draining || backoff) &&
+				this.active.size < MAX_CONCURRENT_JOBS
+			) {
+				const slot = await acquireProvisionerSlot(
+					this.workerId,
+					this.deps.globalConcurrency ?? DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY
+				);
+				if (slot === null) {
+					break;
+				}
 				const job = await this.deps.queue.claimNext(this.workerId);
 				if (!job) {
+					await releaseProvisionerSlot(slot, this.workerId);
 					break;
 				}
 				const abort = new AbortController();
 				const id = job._id.toString();
+				await bindProvisionerSlot(slot, this.workerId, id);
 				const done = this.runJob(job, abort.signal)
 					.catch((error) => this.releaseCrashed(job, error))
-					.finally(() => this.active.delete(id));
-				this.active.set(id, { abort, done });
+					.finally(() => {
+						this.active.delete(id);
+						releaseProvisionerSlot(slot, this.workerId).catch(() => undefined);
+					});
+				this.active.set(id, { abort, done, slot });
 				started += 1;
 			}
 			this.lastTickAt = new Date();
@@ -281,6 +380,10 @@ export class ProvisionerWorker {
 		if (now - this.lastHeartbeat >= HEARTBEAT_MS) {
 			this.lastHeartbeat = now;
 			if (this.active.size > 0) {
+				await renewProvisionerSlots(
+					this.workerId,
+					[...this.active.values()].map((entry) => entry.slot)
+				);
 				await ProvisionJob.updateMany(
 					{
 						_id: { $in: [...this.active.keys()] },
@@ -417,14 +520,10 @@ export class ProvisionerWorker {
 			return;
 		}
 
+		const network = job.scope === "network";
+		const rotate = rotatesToken(job, server, driver);
 		const running = await store.update(serverId, {
-			$set: {
-				...(action === "destroy"
-					? {}
-					: { agentTokenHashNext: hashToken(token) }),
-				status: RUNNING_STATUS[action],
-				statusMessage: runningMessage(action, job.attempts, job.maxAttempts),
-			},
+			$set: runningFields(job, rotate ? hashToken(token) : null),
 		});
 		bus.publish(serverId, {
 			jobId,
@@ -467,6 +566,7 @@ export class ProvisionerWorker {
 				action,
 				agentToken: token,
 				log: (line) => jobLog.line(line),
+				scope: network ? "network" : null,
 				server: snapshot,
 				signal,
 				updateServer: async (patch) => {
@@ -477,10 +577,53 @@ export class ProvisionerWorker {
 					hub.waitForConnection(serverId, timeoutMs, signal),
 			});
 
-			await this.applySuccess(job, jobLog, result);
+			if (network) {
+				await this.applyNetworkSuccess(job, jobLog, result, rotate);
+			} else {
+				await this.applySuccess(job, jobLog, result);
+			}
+			if (driver.name === "alchemy") {
+				await clearHetznerBackoff().catch(() => undefined);
+			}
 		} catch (error) {
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
+	}
+
+	/** v4: a network job succeeded: keep the status, record the outputs. */
+	private async applyNetworkSuccess(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		result: DriverResult,
+		rotated: boolean
+	): Promise<void> {
+		const serverId = job.serverId.toString();
+		const fresh = await GameServer.findById(serverId).exec();
+		const set: Record<string, unknown> = { statusMessage: null };
+		for (const key of ["ipv4", "ipv6", "hostname"] as const) {
+			if (result[key] !== undefined) {
+				set[key] = result[key];
+			}
+		}
+		if (result.wakerServerId !== undefined) {
+			set.wakerServerId = result.wakerServerId;
+		}
+		for (const [key, value] of Object.entries(result.hetzner ?? {})) {
+			set[`hetzner.${key}`] = value;
+		}
+		if (rotated && fresh?.agentTokenHashNext) {
+			set.agentTokenHash = fresh.agentTokenHashNext;
+			set.agentTokenHashNext = null;
+		}
+		await this.deps.store.update(serverId, { $set: set });
+		jobLog.line(`[${new Date().toISOString()}] network update succeeded`);
+		await this.finish(job, jobLog, "succeeded", null);
+		await logActivity({
+			message: "Network settings applied (DNS, firewall, ports)",
+			metadata: { jobId: job._id.toString(), scope: "network" },
+			serverId,
+			type: "provision.network.succeeded",
+		});
 	}
 
 	private async applySuccess(
@@ -525,11 +668,7 @@ export class ProvisionerWorker {
 			});
 		}
 		if (action === "destroy") {
-			Object.assign(set, {
-				deletedAt: new Date(),
-				desiredState: "deleted",
-				localPort: null,
-			});
+			Object.assign(set, destroyedFields(new Date()));
 			bus.clear(serverId);
 		}
 		const next = statusAfterSuccess(action, {
@@ -544,6 +683,7 @@ export class ProvisionerWorker {
 			(fresh.status === "active" || fresh.status === "installing");
 		const update: UpdateQuery<GameServerFields> = {
 			$set: keepAdvanced ? set : { ...set, ...next },
+			...releasedLabel(action),
 		};
 		await store.update(serverId, update);
 		jobLog.line(`[${new Date().toISOString()}] ${action} succeeded`);
@@ -593,21 +733,45 @@ export class ProvisionerWorker {
 		}
 		jobLog.line(`[${new Date().toISOString()}] ${action} failed: ${message}`);
 		const willRetry = !aborted && job.attempts < job.maxAttempts;
-		const delayMs = retryDelayMs(job.attempts);
-		const next = statusAfterFailure(action, message, {
-			attempt: job.attempts,
-			delayMs,
-			maxAttempts: job.maxAttempts,
-			willRetry,
-		});
-		await store.update(serverId, {
-			$set: {
-				...next,
-				// A job that failed for good ends any plan change in progress
-				// (planId already holds the target; the next VM start applies it).
-				...(willRetry ? {} : { agentTokenHashNext: null, pendingPlanId: null }),
-			},
-		});
+		let delayMs = retryDelayMs(job.attempts);
+		if (classifyJobError(message) === "provider_rate_limited") {
+			// v4 F4: back off platform-wide, and retry this job after it.
+			const until = await recordHetznerRateLimit(message).catch(() => null);
+			if (until) {
+				jobLog.line(
+					`Hetzner rate limit: no provisioning until ${until.toISOString()}`
+				);
+				delayMs = Math.max(delayMs, until.getTime() - Date.now());
+			}
+		}
+		if (job.scope === "network") {
+			// The VM keeps running (or sleeping): only report the failure.
+			await store.update(serverId, {
+				$set: {
+					statusMessage: willRetry
+						? `Network update failed; retrying in ${Math.round(delayMs / 1000)}s`
+						: `Network update failed: ${message.slice(0, 300)}`,
+					...(willRetry ? {} : { agentTokenHashNext: null }),
+				},
+			});
+		} else {
+			const next = statusAfterFailure(action, message, {
+				attempt: job.attempts,
+				delayMs,
+				maxAttempts: job.maxAttempts,
+				willRetry,
+			});
+			await store.update(serverId, {
+				$set: {
+					...next,
+					// A job that failed for good ends any plan change in progress
+					// (planId already holds the target; the next VM start applies it).
+					...(willRetry
+						? {}
+						: { agentTokenHashNext: null, pendingPlanId: null }),
+				},
+			});
+		}
 		if (willRetry) {
 			jobLog.line(`Retrying in ${Math.round(delayMs / 1000)}s`);
 			await jobLog.flush();

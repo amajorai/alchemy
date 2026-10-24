@@ -1,6 +1,6 @@
 ---
 title: Security
-description: How game servers are isolated, what the container may reach, how RCON passwords work, and what each member permission really allows.
+description: How game servers are isolated, what the container may reach, how RCON passwords, API keys and SFTP work, and what each member permission really allows.
 icon: ShieldCheck
 ---
 
@@ -47,7 +47,10 @@ rejected.
 ### Ports
 
 The [Hetzner Firewall](/docs/self-hosting/game-server-stack#resources) of each
-server opens only the game's **public** ports. Ports that aren't public, such as
+server opens only the game's **public** ports, plus the owner's
+[extra ports](/docs/panel/extra-ports) (custom ones only between 1024 and 32767,
+never SSH, Docker or database ports) and `2022/tcp` while [SFTP](#sftp) is
+enabled. Ports that aren't public, such as
 the Minecraft RCON port 25575, are published on `127.0.0.1` only. The panel
 console reaches them from the VM, but nobody can reach them from the internet.
 
@@ -114,13 +117,13 @@ check what each permission is equivalent to:
 | View console | Reading everything the game logs, including player IPs and chat |
 | Run commands | **Game admin.** Any server command: op players, change game rules, stop the server, run plugin commands with console rights |
 | Power | Starting, stopping and waking the server, which costs running hours on usage billing. **Reinstall with "wipe data" deletes the data directory** |
-| View files | Downloading the whole world and every config file. Config files can hold secrets: database passwords of plugins, Minecraft's `rcon.password` in `server.properties`, webhook URLs |
-| Edit files | **Running any code inside the game container.** A plugin or a changed start script can do everything the game can, including reading its environment (the RCON password) and deleting all data. Treat it like Run commands plus View files |
+| View files | Downloading the whole world and every config file, also over read-only SFTP. Config files can hold secrets: database passwords of plugins, Minecraft's `rcon.password` in `server.properties`, webhook URLs |
+| Edit files | **Running any code inside the game container** (also through SFTP uploads). A plugin or a changed start script can do everything the game can, including reading its environment (the RCON password) and deleting all data. Treat it like Run commands plus View files |
 | Backups | Rolling the world back to an older state, and deleting backups |
 | Settings | Changing startup variables, including the RCON password (so they can use RCON from outside on CS2/TF2), the game version and auto-hibernate. Version changes can upgrade a world irreversibly |
 | Schedules | Running steps later, unattended. A schedule only runs while its **creator** still holds the permissions for every step; otherwise it is disabled ("creator lost permission") |
 | Players | Kick, ban, whitelist and **op**, which in Minecraft grants in-game admin commands |
-| Mods | Installing code from Modrinth into the container. Downloads are limited to `cdn.modrinth.com`, but a mod still runs with the game's rights |
+| Mods | Installing code from Modrinth, Hangar, Spigot or a modpack into the container. Downloads are limited to each source's own host, but a mod still runs with the game's rights |
 | Billing, Delete | Owner only; can't be granted |
 
 A good rule: **Edit files, Mods and Run commands are admin-level.** Give them only
@@ -130,6 +133,67 @@ for friends and moderators.
 When you remove a member or take away permissions, their open panels lose access
 immediately, and every schedule they created that now needs a permission they
 lack is disabled at once.
+
+## API keys
+
+[Personal API keys](/docs/api/api-keys) (`agc_…`) are stored as SHA-256 hashes
+and shown once. A key's scope (servers and permissions) is intersected with its
+owner's **live** access on every request, so a key never outlives a removed
+membership or a narrowed permission, and can never exceed what its owner can do.
+Without the explicit owner-key option, a key on an owned server acts as a member:
+it can't change billing, delete the server or manage members. Keys can't create
+keys, manage SFTP passwords or change the account (those need a signed-in
+session), each key has its own rate limit, and every action records the key id in
+the Activity log.
+
+WebSocket tickets (`wst_…`) are single use, expire after 30 seconds, are bound to
+one server and one user or key, and only their hash is stored.
+
+## SFTP
+
+The [SFTP server](/docs/panel/sftp) runs inside the agent on port 2022, which the
+Firewall only opens while SFTP is enabled. It is contained the same way as the file
+manager:
+
+- **SFTP only.** No shell, command execution, port or agent forwarding; only the
+  `sftp` subsystem is accepted, with password authentication.
+- **The agent never sees password hashes.** Every login is checked by the control
+  plane over the agent's tunnel: the username must name this very server, the
+  password must match the user's argon2id hash, and the user must currently hold
+  **View files** (read) or **Edit files** (write). Logins are rate limited on the
+  agent (per username and address) and on the control plane (per server).
+- **Every operation runs as the game's user.** Each session spawns a helper process
+  that has dropped to the game's uid and gid and applies the same path rules as the
+  file manager (no absolute paths, no `..`, no symlinks leaving the data
+  directory). Creating symlinks isn't supported. A plugin that swaps a folder for a
+  symlink gains nothing: the helper can only touch what the game could.
+- **Revocation is immediate.** Rotating or revoking the password, removing a
+  member or taking away file permissions closes their open sessions.
+- **The host key stays put.** The ed25519 host key is generated on the VM, kept on
+  the Volume with `0600` permissions, and its fingerprint is shown in the panel so
+  users can verify it.
+
+## Third-party keys
+
+- **CurseForge.** The platform's `CF_API_KEY` is used only by the control plane's
+  modpack search. It is never written into a game server's environment or startup
+  variables, where mod code could read it; the game image downloads CurseForge
+  packs with its own key.
+- **Offsite storage.** Bucket credentials stay on the control plane. Game VMs only
+  get presigned URLs for their own objects, valid for hours (uploads) or minutes
+  (downloads), and a restore only accepts URLs on the bucket's own host.
+- **Turnstile.** The Turnstile secret is only used server-side, and each token is
+  checked against the action it was issued for (trial sign-up or public wake).
+
+## Public status pages
+
+[Status pages](/docs/panel/public-status) are off by default and identified by the
+server's subdomain, never its id or slug. Unknown and disabled labels give the same
+`404`, so labels can't be enumerated. They show no owner, plan, member or internal
+details, player names only when the owner allows it, and are cached and rate
+limited per IP. Public "Wake now" goes through the same checks as a player joining
+(billing, trial hours, suspension) plus its own per-IP limit and, when configured,
+Turnstile.
 
 ## Provisioning logs
 

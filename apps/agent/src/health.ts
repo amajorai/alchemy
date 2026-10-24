@@ -209,7 +209,17 @@ export class HealthReporter {
 	 * change (`hello` only carries the egress status).
 	 */
 	announce(): void {
-		this.send(this.current());
+		const next = this.current();
+		const previous = this.lastSent;
+		const justSent =
+			previous !== null &&
+			previous.egress === next.egress &&
+			sameSftp(previous.sftp, next.sftp) &&
+			Date.now() - this.lastSentAt <
+				(this.options.minIntervalMs ?? HEALTH_EVENT_MIN_INTERVAL_MS);
+		if (!justSent) {
+			this.send(next);
+		}
 	}
 
 	/** Something may have changed: send an event now or at the end of the window. */

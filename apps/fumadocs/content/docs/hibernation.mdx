@@ -79,7 +79,9 @@ seconds per server).
 </Step>
 <Step>
 **Checks.** The control plane only wakes the server if it is hibernated, auto-wake
-is on, it isn't suspended and its billing is in good standing. Repeated attempts
+is on, it isn't suspended, its billing is in good standing and, for a
+[free trial](/docs/free-trial) server, free hours are left (otherwise Minecraft Java
+players see "Free hours used up - upgrade in the panel to wake"). Repeated attempts
 while a wake is running are ignored, and at most 6 wake requests per minute are
 accepted per server.
 </Step>
@@ -103,7 +105,9 @@ their second try.
 </Callout>
 
 Scheduled tasks can also wake and hibernate a server at fixed times; see
-[Schedules](/docs/panel/schedules).
+[Schedules](/docs/panel/schedules). With a [public status page](/docs/panel/public-status)
+and **Wake now** enabled, visitors can wake it from the page too, under the same
+checks.
 
 ## A stable address
 

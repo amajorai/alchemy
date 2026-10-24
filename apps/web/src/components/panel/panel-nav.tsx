@@ -1,11 +1,13 @@
 "use client";
 
+import { supportsWorlds } from "@alchemy/shared/worlds";
 import { cn } from "@alchemy/ui/lib/utils";
 import {
 	Archive,
 	Bot,
 	CalendarClock,
 	FolderOpen,
+	Globe2,
 	History,
 	LayoutDashboard,
 	Puzzle,
@@ -27,6 +29,7 @@ const TABS = [
 	{ icon: FolderOpen, label: "Files", segment: "files" },
 	{ icon: Users, label: "Players", segment: "players" },
 	{ icon: Puzzle, label: "Mods", segment: "mods" },
+	{ icon: Globe2, label: "Worlds", segment: "worlds" },
 	{ icon: CalendarClock, label: "Schedules", segment: "schedules" },
 	{ icon: Archive, label: "Backups", segment: "backups" },
 	{ icon: Settings, label: "Settings", segment: "settings" },
@@ -62,13 +65,18 @@ function useEdgeFades(ref: React.RefObject<HTMLElement | null>) {
 }
 
 export function PanelNav() {
-	const { access, basePath } = usePanel();
+	const { access, basePath, game } = usePanel();
 	const pathname = usePathname();
 	const scrollerRef = useRef<HTMLElement>(null);
 	const { edges, update } = useEdgeFades(scrollerRef);
 	const allowed = useMemo(
-		() => TABS.filter((tab) => canSeeTab(access, tab.segment)),
-		[access]
+		() =>
+			TABS.filter(
+				(tab) =>
+					canSeeTab(access, tab.segment) &&
+					(tab.segment !== "worlds" || supportsWorlds(game.id))
+			),
+		[access, game.id]
 	);
 	const tabs = allowed.map((tab) => {
 		const href = tab.segment ? `${basePath}/${tab.segment}` : basePath;

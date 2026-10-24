@@ -28,10 +28,10 @@ import { ApiRequestError, api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime, formatDuration } from "@/lib/panel/format";
 import {
-	ACTION_LABELS,
 	ERROR_CLASS_LABELS,
 	inlineJobLog,
 	type JobListItem,
+	jobActionLabel,
 	jobStartsOpen,
 	needsJobDetail,
 	sortJobs,
@@ -205,7 +205,7 @@ function JobRow({
 				<StatusIcon status={job.status} />
 				<div className="min-w-0 flex-1">
 					<div className="truncate font-medium text-sm">
-						{ACTION_LABELS[job.action]}
+						{jobActionLabel(job)}
 					</div>
 					<div className="text-muted-foreground text-xs">
 						<time
@@ -235,7 +235,7 @@ function CollapsedSummary({ job }: { job: JobListItem }) {
 		<p className="flex items-center gap-2 text-muted-foreground text-sm">
 			<StatusIcon status={job.status} />
 			<span>
-				{ACTION_LABELS[job.action]} succeeded{" "}
+				{jobActionLabel(job)} succeeded{" "}
 				<time
 					dateTime={job.finishedAt ?? job.createdAt}
 					title={formatDateTime(job.finishedAt ?? job.createdAt)}
@@ -324,7 +324,7 @@ export function JobsTimeline() {
 			<CardHeader>
 				<CardTitle>Deployments</CardTitle>
 				<CardDescription>
-					Deploys, hibernation and wake-ups of this server's VM.
+					Deploys, hibernation and wake-ups of this server.
 				</CardDescription>
 				{collapsible ? (
 					<CardAction>

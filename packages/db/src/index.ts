@@ -13,10 +13,19 @@ import {
 	InstalledModRecord,
 	OBSOLETE_INSTALLED_MOD_INDEXES,
 } from "./models/installed-mod.model";
+// v4 models: imported so `syncIndexes` builds their indexes.
+import "./models/backup-record.model";
+import "./models/fleet-rollout.model";
+import "./models/provisioner-slot.model";
+import "./models/sftp-credential.model";
+import "./models/trial-account.model";
+import "./models/trial-claim.model";
+import "./models/ws-ticket.model";
 import {
 	OBSOLETE_PROVISION_JOB_INDEXES,
 	ProvisionJob,
 } from "./models/provision-job.model";
+import { ServerMetric } from "./models/server-metric.model";
 import {
 	OBSOLETE_USAGE_RECORD_INDEXES,
 	UsageRecord,
@@ -86,6 +95,7 @@ async function ensureAuthTtlIndex(collection: string, name: string) {
  * always have an index to use during a rolling upgrade.
  */
 export async function syncIndexes(): Promise<void> {
+	await ensureMetricsCollection();
 	const models = Object.values(mongoose.models);
 	await Promise.all(models.map((m) => m.createIndexes()));
 	await Promise.all(
@@ -98,6 +108,21 @@ export async function syncIndexes(): Promise<void> {
 			indexes.map((name) => dropObsoleteIndex(model.collection, name))
 		)
 	);
+}
+
+/**
+ * v4 F11: create the `server_metrics` time-series collection before any
+ * write could auto-create it as a plain collection.
+ */
+async function ensureMetricsCollection(): Promise<void> {
+	try {
+		await ServerMetric.createCollection();
+	} catch (error) {
+		const code = (error as { codeName?: unknown } | null)?.codeName;
+		if (code !== "NamespaceExists") {
+			throw error;
+		}
+	}
 }
 
 export async function closeDb(): Promise<void> {

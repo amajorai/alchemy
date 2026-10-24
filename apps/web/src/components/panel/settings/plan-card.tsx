@@ -47,6 +47,7 @@ import {
 	planChangeNotice,
 	planDiff,
 	planOptions,
+	trialUpgradeCheckoutUrl,
 } from "@/lib/panel/plan-change";
 import { panelKeys } from "@/lib/panel/queries";
 import { FREE_PRICE_LABEL, isRecommendedPlan } from "@/lib/plans-view";
@@ -189,8 +190,15 @@ export function PlanCard() {
 	);
 	const mutation = useMutation({
 		mutationFn: (next: Plan) => api.changePlan(server.id, next.id),
-		onError: (error) =>
-			toast.error(`Plan change failed: ${errorMessage(error)}`),
+		onError: (error) => {
+			const checkoutUrl = trialUpgradeCheckoutUrl(error);
+			if (checkoutUrl) {
+				toast.message("Redirecting to checkout...");
+				window.location.assign(checkoutUrl);
+				return;
+			}
+			toast.error(`Plan change failed: ${errorMessage(error)}`);
+		},
 		onSuccess: (result, next) => {
 			queryClient.setQueryData(queryKeys.server(server.id), result.server);
 			queryClient.invalidateQueries({ queryKey: panelKeys.jobs(server.id) });
@@ -229,14 +237,16 @@ export function PlanCard() {
 		: undefined;
 	const changeable = canChangePlanNow(server);
 	const { mode } = server.billing;
+	const needsCheckout = Boolean(server.trial) && mode === "subscription";
 
 	return (
-		<Card>
+		<Card className="scroll-mt-32" id="plan">
 			<CardHeader>
 				<CardTitle>Plan</CardTitle>
 				<CardDescription>
-					You're on {plan.name}. Upgrade or downgrade any time — the data volume
-					can only grow, so plans with a smaller volume aren't offered.
+					{server.trial
+						? `You're on a free trial of ${plan.name}. Pick any plan to keep the server running without limits; billing starts then.`
+						: `You're on ${plan.name}. Upgrade or downgrade any time. The data disk can only grow, so plans with a smaller disk aren't offered.`}
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="grid gap-4 py-4">
@@ -284,7 +294,9 @@ export function PlanCard() {
 					</AlertDialogHeader>
 					<AlertDialogFooter>
 						<AlertDialogCancel>Cancel</AlertDialogCancel>
-						<AlertDialogAction onClick={confirm}>Change plan</AlertDialogAction>
+						<AlertDialogAction onClick={confirm}>
+							{needsCheckout ? "Continue to checkout" : "Change plan"}
+						</AlertDialogAction>
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>

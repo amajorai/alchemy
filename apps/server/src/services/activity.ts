@@ -2,6 +2,9 @@ import { toObjectId } from "@alchemy/db/ids";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
 
 import type { ActivityEntryDto } from "@alchemy/shared/api";
+import type { ActorType } from "@alchemy/shared/api-keys";
+
+import { currentActor } from "../lib/actor-context";
 
 import { createLogger, errorMessage } from "../lib/logger";
 import { findUsers } from "./users";
@@ -9,6 +12,13 @@ import { findUsers } from "./users";
 const log = createLogger("activity");
 
 export interface ActivityInput {
+	/**
+	 * v4 F3: who acted. Defaults to the request's actor for user actions
+	 * (`api_key` with `keyId` for key requests), else "system".
+	 */
+	actorType?: ActorType;
+	/** v4 F3: the API key of an `api_key` action (defaults from the request). */
+	keyId?: string | null;
 	message: string;
 	metadata?: Record<string, unknown>;
 	serverId: string;
@@ -49,10 +59,13 @@ function notifyListeners(input: ActivityInput): void {
  * Append an activity entry and notify listeners. Never throws (activity is
  * best-effort).
  */
-export async function logActivity(input: ActivityInput): Promise<void> {
+export async function logActivity(raw: ActivityInput): Promise<void> {
+	const input = withActor(raw);
 	notifyListeners(input);
 	try {
 		await ActivityLog.create({
+			actorType: input.actorType ?? null,
+			keyId: input.keyId ?? null,
 			message: input.message.slice(0, 2000),
 			metadata: input.metadata ?? {},
 			serverId: toObjectId(input.serverId),
@@ -66,6 +79,22 @@ export async function logActivity(input: ActivityInput): Promise<void> {
 			type: input.type,
 		});
 	}
+}
+
+/** Fill `actorType` / `keyId` from the request's actor (v4 F3). */
+function withActor(input: ActivityInput): ActivityInput {
+	if (input.actorType) {
+		return input;
+	}
+	const actor = currentActor();
+	if (input.userId && actor) {
+		return {
+			...input,
+			actorType: actor.actorType,
+			keyId: input.keyId ?? actor.keyId,
+		};
+	}
+	return { ...input, actorType: input.userId ? "user" : "system" };
 }
 
 export type ActivityDto = ActivityEntryDto;
@@ -87,8 +116,10 @@ export async function listActivity(
 			actor: actor
 				? { email: actor.email || null, id: actor.id, name: actor.name }
 				: null,
+			actorType: row.actorType ?? (row.userId ? "user" : "system"),
 			createdAt: new Date(row.createdAt).toISOString(),
 			id: row._id.toString(),
+			keyId: row.keyId ?? null,
 			message: row.message,
 			metadata: row.metadata ?? {},
 			type: row.type,

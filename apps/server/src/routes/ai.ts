@@ -32,7 +32,7 @@ import { z } from "zod";
 import { badRequest, serviceUnavailable, tooManyRequests } from "../lib/errors";
 import { TokenBucketLimiter } from "../lib/rate-limit";
 import { readJson } from "../lib/validate";
-import { serverFor } from "../services/access";
+import { assertAccountScope, serverFor } from "../services/access";
 import { logActivity } from "../services/activity";
 import { effectiveVariables } from "../services/mods";
 import { performPower } from "../services/power";
@@ -216,6 +216,7 @@ export function createAiRoutes(deps: AppDeps) {
 
 	/** General chat (native app "General" tab; no tools). Signed-in users only. */
 	app.post("/ai", requireUser(deps), async (c) => {
+		assertAccountScope(c.var.principal?.scope, "use the general AI assistant");
 		const wait = chatLimiter.take(`user:${c.var.user.id}`);
 		if (wait > 0) {
 			throw tooManyRequests(wait);

@@ -179,14 +179,17 @@ export function isShared(server: GameServerDto): boolean {
  * Hibernated server that wakes when a player tries to join (F1). Auto-wake
  * only works where the platform runs a waker VM for the server's location, so
  * `wakerLocations` (from `GET /api/catalog`) must list it; an unknown list
- * (catalog not loaded or unreachable) counts as no waker.
+ * (catalog not loaded or unreachable) counts as no waker. A free trial with
+ * no hours left never wakes (v4 F10: the waker refuses it).
  */
 export function wakesOnConnect(
 	server: GameServerDto,
 	wakerLocations: readonly string[] | undefined
 ): boolean {
+	const trialExhausted = (server.trial?.freeHoursRemaining ?? 1) <= 0;
 	return (
 		server.status === "hibernated" &&
+		!trialExhausted &&
 		server.autoWake?.enabled === true &&
 		(wakerLocations?.includes(server.location) ?? false)
 	);

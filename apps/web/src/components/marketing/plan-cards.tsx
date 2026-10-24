@@ -90,7 +90,7 @@ export function PlanCards() {
 								) : null}
 							</div>
 							<p className="mt-1 font-mono text-muted-foreground text-xs">
-								Hetzner {plan.hetznerServerType}
+								Server type {plan.hetznerServerType}
 							</p>
 							<PriceTag className="mt-6 min-h-20" free={free} showNote>
 								{billing === "monthly" ? (

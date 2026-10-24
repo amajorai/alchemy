@@ -1,3 +1,4 @@
+import { API_KEY_HEADER } from "@alchemy/shared/api-keys";
 import type { BetterAuthInstance } from "evlog/better-auth";
 import { createAuthMiddleware } from "evlog/better-auth";
 import { createFsDrain } from "evlog/fs";
@@ -8,17 +9,23 @@ import { cors } from "hono/cors";
 
 import { errorBody, toApiHttpError } from "./lib/errors";
 import { createLogger } from "./lib/logger";
+import { createAccountRoutes } from "./routes/account";
+import { createAdminRoutes, createInternalAdminRoutes } from "./routes/admin";
 import { createAiRoutes } from "./routes/ai";
 import { createBackupRoutes } from "./routes/backups";
 import { createCatalogRoutes } from "./routes/catalog";
 import { createFileRoutes } from "./routes/files";
+import { createGameContentRoutes } from "./routes/game-content";
 import { createHealthRoutes } from "./routes/health";
 import { createInviteRoutes } from "./routes/invites";
 import { createMemberRoutes } from "./routes/members";
 import { createModRoutes } from "./routes/mods";
 import { createNotificationRoutes } from "./routes/notifications";
+import { createOpenApiRoutes } from "./routes/openapi";
 import { createPlayerRoutes } from "./routes/players";
+import { createPublicRoutes } from "./routes/public";
 import { createScheduleRoutes } from "./routes/schedules";
+import { createServerNetworkRoutes } from "./routes/server-network";
 import { createServerRoutes } from "./routes/servers";
 import { createSocketRoutes, isAllowedOrigin } from "./routes/socket";
 import { createWakerRoutes } from "./routes/waker";
@@ -112,6 +119,8 @@ export function createApp(deps: AppDeps) {
 	);
 	app.route("/", createWakerRoutes(deps));
 	app.route("/", createHealthRoutes(deps));
+	// v4 F4: operator scripts (ADMIN_TOKEN; not mounted without it).
+	app.route("/", createInternalAdminRoutes(deps));
 
 	app.use(
 		evlog({
@@ -126,6 +135,9 @@ export function createApp(deps: AppDeps) {
 				"/health",
 				"/health/**",
 				"/api/catalog",
+				"/api/catalog/**",
+				"/api/openapi.json",
+				"/api/public/**",
 				"/agent/**",
 				"/internal/**",
 			],
@@ -139,7 +151,7 @@ export function createApp(deps: AppDeps) {
 	app.use(
 		"/*",
 		cors({
-			allowHeaders: ["Content-Type", "Authorization"],
+			allowHeaders: ["Content-Type", "Authorization", API_KEY_HEADER],
 			allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 			credentials: true,
 			exposeHeaders: [
@@ -184,6 +196,11 @@ export function createApp(deps: AppDeps) {
 		})(c, next);
 	});
 
+	// v4 F3: API keys are managed through /api/account/api-keys (scope
+	// validation, limits); the plugin's own HTTP endpoints stay closed.
+	app.all("/api/auth/api-key/*", (c) =>
+		c.json(errorBody("not_found", "Not found"), 404)
+	);
 	app.on(["POST", "GET"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 
 	app.get("/polar/success", (c) => {
@@ -204,7 +221,11 @@ export function createApp(deps: AppDeps) {
 
 	app.get("/", (c) => c.text("OK"));
 
-	app.route("/api/catalog", createCatalogRoutes(config));
+	app.route("/api/catalog", createCatalogRoutes(config, deps.versions));
+	app.route("/", createOpenApiRoutes(config));
+	app.route("/", createPublicRoutes(deps));
+	app.route("/", createAccountRoutes(deps));
+	app.route("/api/admin", createAdminRoutes(deps));
 	app.route("/api/invites", createInviteRoutes(deps));
 	// Socket route before the generic server routes (it authenticates itself during the upgrade).
 	app.route("/api/servers", createSocketRoutes(deps));
@@ -216,6 +237,8 @@ export function createApp(deps: AppDeps) {
 	app.route("/api/servers", createPlayerRoutes(deps));
 	app.route("/api/servers", createModRoutes(deps));
 	app.route("/api/servers", createNotificationRoutes(deps));
+	app.route("/api/servers", createServerNetworkRoutes(deps));
+	app.route("/api/servers", createGameContentRoutes(deps));
 	app.route("/api/servers", createServerRoutes(deps));
 
 	return app;

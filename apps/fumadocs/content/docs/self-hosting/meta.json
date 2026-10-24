@@ -8,6 +8,7 @@
     "platform-stack",
     "wakers",
     "configuration",
+    "offsite-backups",
     "operations",
     "disaster-recovery"
   ]

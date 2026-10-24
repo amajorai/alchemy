@@ -1,5 +1,10 @@
 import type { GameDefinition, GameVariable } from "@alchemy/shared/games";
-import type { InstalledMod, ModVersion } from "@alchemy/shared/mods";
+import type {
+	InstalledMod,
+	ModSearchHit,
+	ModVersion,
+	PluginSource,
+} from "@alchemy/shared/mods";
 
 /** Mods tab helpers (F4). */
 
@@ -74,4 +79,62 @@ export function effectiveVariable(
 	key: string
 ): string | undefined {
 	return overrides[key] ?? game.variables.find((v) => v.key === key)?.default;
+}
+
+// ---------------------------------------------------------------------------
+// v4 F6: plugin sources (Modrinth, Hangar, Spiget)
+// ---------------------------------------------------------------------------
+
+export const PLUGIN_SOURCE_LABELS: Record<PluginSource, string> = {
+	hangar: "Hangar",
+	modrinth: "Modrinth",
+	spiget: "Spigot",
+};
+
+export function hitSource(hit: Pick<ModSearchHit, "source">): PluginSource {
+	return hit.source ?? "modrinth";
+}
+
+/** Project page on the source's website. */
+export function projectPageUrl(
+	hit: Pick<ModSearchHit, "projectId" | "slug" | "source">
+): string {
+	switch (hitSource(hit)) {
+		case "hangar":
+			return `https://hangar.papermc.io/${hit.projectId
+				.split("/")
+				.map(encodeURIComponent)
+				.join("/")}`;
+		case "spiget":
+			return `https://www.spigotmc.org/resources/${encodeURIComponent(hit.projectId)}/`;
+		default:
+			return `https://modrinth.com/project/${encodeURIComponent(hit.slug)}`;
+	}
+}
+
+/** `source:projectId` keys of installed jars (any source). */
+export function installedProjectKeys(
+	installed: readonly InstalledMod[]
+): Set<string> {
+	const keys = new Set<string>();
+	for (const mod of installed) {
+		if (mod.source) {
+			keys.add(`${mod.source.kind}:${mod.source.projectId}`);
+		}
+		if (mod.modrinth) {
+			keys.add(`modrinth:${mod.modrinth.projectId}`);
+		}
+	}
+	return keys;
+}
+
+export function projectKey(
+	hit: Pick<ModSearchHit, "projectId" | "source">
+): string {
+	return `${hitSource(hit)}:${hit.projectId}`;
+}
+
+/** Display title of an installed jar. */
+export function installedTitle(mod: InstalledMod): string {
+	return mod.source?.title ?? mod.modrinth?.title ?? mod.fileName;
 }

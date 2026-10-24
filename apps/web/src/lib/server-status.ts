@@ -63,7 +63,7 @@ export function isTransitional(server: Pick<GameServerDto, "status">) {
 /** Ordered provisioning milestones used by progress views. */
 export const PROVISION_STEPS: { status: ServerStatus; label: string }[] = [
 	{ label: "Payment confirmed", status: "queued" },
-	{ label: "Creating Hetzner VM, volume and firewall", status: "provisioning" },
+	{ label: "Creating your server, disk and firewall", status: "provisioning" },
 	{ label: "Installing game files", status: "installing" },
 	{ label: "Server online", status: "active" },
 ];

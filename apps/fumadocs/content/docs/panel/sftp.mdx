@@ -1,0 +1,110 @@
+---
+title: SFTP
+description: Connect FileZilla, WinSCP, Cyberduck or the sftp command to your server's files.
+icon: HardDriveUpload
+---
+
+For big uploads, syncing folders or your own tools, every server on a paid plan can
+offer **SFTP** next to the web file manager. It is off by default.
+
+## Turning it on
+
+**Settings → SFTP → Enable SFTP** (needs the **Settings** permission). The server's
+firewall opens port **2022** within a minute; turning SFTP off closes it again and
+ends every open session. SFTP isn't available on the
+[free trial](/docs/free-trial), and needs a server whose agent supports it
+(older servers show a **Redeploy** hint; the next wake updates them too).
+
+## Your SFTP password
+
+SFTP uses one password per **account**, not per server. Generate it under
+**Account → SFTP password** (or the **Generate password** link in the server's
+SFTP card).
+
+- The password is shown **once**. Store it in your SFTP client or password manager.
+- The platform keeps only an argon2id hash of it.
+- **Rotate** creates a new password: the old one stops working at once and open
+  sessions are closed on every server.
+- **Revoke** deletes it.
+
+## Connection details
+
+The SFTP card in **Settings** shows everything your client needs:
+
+| Field | Value |
+| --- | --- |
+| Host | Your server's address, e.g. `mc-ab12cd.play.example.com` |
+| Port | `2022` |
+| Username | `<your sftp id>.<server slug>`, e.g. `k7m2x9qa.mc-ab12cd` |
+| Password | Your SFTP password |
+| Host key | `SHA256:…` fingerprint |
+
+The username's first part is the same for every server; the second part says
+which server you mean.
+
+```bash
+sftp -P 2022 k7m2x9qa.mc-ab12cd@mc-ab12cd.play.example.com
+```
+
+<Tabs items={["FileZilla", "WinSCP", "Cyberduck"]}>
+<Tab value="FileZilla">
+
+**File → Site Manager → New site.** Protocol **SFTP**, the host, port `2022`,
+logon type **Normal**, then the username and password.
+
+</Tab>
+<Tab value="WinSCP">
+
+File protocol **SFTP**, the host name, port `2022`, the username and password.
+**Save**, then **Login**.
+
+</Tab>
+<Tab value="Cyberduck">
+
+**Open Connection**, choose **SFTP (SSH File Transfer Protocol)**, then the
+server, port `2022`, the username and password.
+
+</Tab>
+</Tabs>
+
+### Checking the host key
+
+The first time you connect, your client shows the server's host key fingerprint
+and asks whether to trust it. Compare it with the **Host key** in the SFTP card.
+They must match exactly. The key is stored on the server's Volume, so it stays the
+same across hibernation, wake-ups and plan changes. If your client later warns that
+the key changed and you didn't delete the server, don't connect.
+
+## What you can do
+
+Access follows your [permissions](/docs/panel/members) on that server, checked on
+every login:
+
+| You hold | SFTP session |
+| --- | --- |
+| Owner, or **Edit files** | Read and write |
+| **View files** only | Read-only: uploads, deletes and renames are refused |
+| Neither | Login refused |
+
+- You only see the server's data directory, the same folder as the file manager.
+  You can't leave it, and symlinks pointing outside it are refused. Creating
+  symlinks isn't supported.
+- Uploads are refused while the disk is at 98% or more.
+- Each server allows 8 sessions at once, and a session ends after 12 hours.
+- There is no shell, command execution or port forwarding: the server only speaks
+  the SFTP protocol.
+- After 5 wrong passwords in a minute from the same address, logins for that
+  username are refused for a while.
+
+Removing a member, or taking away their file permissions, closes their open
+sessions. Logins appear in the server's **Activity** log.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Connection times out | SFTP is enabled, the server is awake, you used port `2022` |
+| "Permission denied" at login | The username's slug part matches this server, the password is the current one, you still have file access |
+| Uploads fail | Your session is read-only (no **Edit files**), or the disk is full |
+
+See [Security](/docs/security#sftp) for how SFTP is contained.

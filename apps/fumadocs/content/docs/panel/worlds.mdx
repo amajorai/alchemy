@@ -1,0 +1,91 @@
+---
+title: Worlds
+description: Switch, reset, import, download and delete Minecraft worlds without touching the file manager.
+icon: Globe
+---
+
+The **Worlds** tab lists every world on a Minecraft Java or Bedrock server and
+lets you switch between them. It appears once the server's agent supports world
+management; older servers show it after their next **Redeploy** or wake.
+
+| Action | Permission |
+| --- | --- |
+| List worlds | **View files** |
+| Activate, reset, import | **Edit files** and **Power** |
+| Download | **View files** and **Edit files** (the export is written to the server first) |
+| Delete | **Edit files** |
+
+## The list
+
+Each world shows its name, size, seed (when it can be read), when it was last
+changed, and an **Active** badge on the world the server loads. On Java, the
+layout is shown too:
+
+- **Vanilla layout** (Vanilla, Fabric, Forge, NeoForge, Quilt): the Nether and the
+  End live inside the world folder (`world/DIM-1`, `world/DIM1`).
+- **Split layout** (Paper, Purpur, Spigot): they live next to it
+  (`world_nether`, `world_the_end`).
+
+Bedrock worlds live in `worlds/<name>`.
+
+## Switching worlds
+
+**Activate** makes another world the one the server loads. The panel:
+
+1. takes an automatic backup named `Before world activate <date>` (you can turn it off),
+2. stops the game if it is running,
+3. sets `level-name` in `server.properties` (and the `LEVEL` or `LEVEL_NAME`
+   startup variable, which the image applies on start),
+4. starts the game again if it was running.
+
+The previous world stays on disk, so you can switch back at any time.
+
+## Resetting
+
+**Reset** deletes the active world (or the one you pick) and lets the server
+generate a fresh one on the next start. You can enter a **seed**: any text, or a
+whole number. Leave it empty for a random seed. An automatic backup is taken
+first unless you turn it off.
+
+## Importing
+
+1. Click **Import** and pick a file: a `.zip`, `.tar.gz` or `.tgz` with a world
+   inside, or on Bedrock a `.mcworld` export. It is uploaded to `uploads/` on the
+   server.
+2. Enter the name the world should get, and whether it should become active.
+3. The agent extracts it into a temporary folder (with the same size and
+   zip-bomb checks as the file manager) and finds the world inside it.
+
+You don't need to repack your archive. The agent looks for the folder that holds
+`level.dat`, however deep it is (`MyWorld/level.dat`,
+`MyWorld/MyWorld/level.dat`, `saves/MyWorld/level.dat`). If the archive holds
+several worlds at the same depth, the import is refused: import them one at a time.
+
+Java worlds are converted to the server's layout on import. A single-player or
+Fabric world imported into a Paper server gets its Nether and End moved into
+`<name>_nether` and `<name>_the_end`, and the other way round.
+
+<Callout type="info">
+  `.mcworld` files are Bedrock worlds and can only be imported into a Bedrock
+  server. To move a world between Java and Bedrock you need a converter such as
+  Chunker; the formats are different.
+</Callout>
+
+## Downloading
+
+**Download** compresses the world into `exports/<name>-<date>.zip` on the
+server and then downloads it. Delete old exports from the file manager when you
+no longer need them; they count towards your disk.
+
+## Deleting
+
+**Delete** removes a world that is not active, including its `_nether` and
+`_the_end` folders on split layouts. It works while the game is running. To
+delete the active world, activate another one first, or use **Reset**.
+
+## While the game is running
+
+Activate, reset and import stop the game for you. Everything else that changes a
+world needs the game stopped and answers "Stop the server first" otherwise.
+
+See the [Worlds API reference](/docs/api/reference/worlds) for the endpoints.

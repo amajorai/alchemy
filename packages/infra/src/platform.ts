@@ -76,6 +76,9 @@ const API_PASSTHROUGH = [
 	// (its feature hidden) when unset; see packages/infra/README.md.
 	"CF_API_KEY",
 	"TURNSTILE_SECRET_KEY",
+	// The API reads TURNSTILE_SITE_KEY; when only the web's
+	// NEXT_PUBLIC_TURNSTILE_SITE_KEY is set, collectApiEnv copies it over.
+	"TURNSTILE_SITE_KEY",
 	"NEXT_PUBLIC_TURNSTILE_SITE_KEY",
 	"ADMIN_EMAILS",
 	"ADMIN_TOKEN",
@@ -174,6 +177,22 @@ const isApiPassthrough = (key: string): boolean =>
 		API_PASSTHROUGH_PREFIXES.some((prefix) => key.startsWith(prefix)));
 
 /**
+ * The API reports its Turnstile site key (`TURNSTILE_SITE_KEY`) to the web
+ * app, which only renders the widget when one is reported. Operators set the
+ * web's `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, so it is the fallback; without any
+ * site key the API would enforce verification behind a hidden widget.
+ */
+const turnstileSiteKeyEnv = (
+	env: Readonly<Partial<Record<string, string>>>
+): Record<string, string> => {
+	if (env.TURNSTILE_SITE_KEY?.trim()) {
+		return {};
+	}
+	const siteKey = env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+	return siteKey ? { TURNSTILE_SITE_KEY: siteKey } : {};
+};
+
+/**
  * Environment of the API server process: computed defaults, then
  * pass-through variables from the deploy environment, then explicit
  * `PLATFORM_API_ENV_*` overrides, then values the platform must control.
@@ -208,6 +227,7 @@ export const collectApiEnv = (
 		PUBLIC_WEB_URL: appUrl,
 		...passthrough,
 		...overrides,
+		...turnstileSiteKeyEnv({ ...passthrough, ...overrides }),
 		// The supervisor replaces it with the concrete release directory.
 		ALCHEMY_REPO_ROOT: PLATFORM_CURRENT_DIR,
 		HCLOUD_TOKEN:
@@ -358,6 +378,14 @@ export const platformWarnings = (
 	if (state === "local" && !backup) {
 		warnings.push(
 			"Game-server Alchemy state is local (ALCHEMY_STATE=local) and PLATFORM_BACKUP_S3_* is not set: losing the state Volume orphans every customer server. Use ALCHEMY_STATE=postgres or configure backups."
+		);
+	}
+	const turnstileSiteKey =
+		optional(env, "TURNSTILE_SITE_KEY") ??
+		optional(env, "NEXT_PUBLIC_TURNSTILE_SITE_KEY");
+	if (optional(env, "TURNSTILE_SECRET_KEY") && !turnstileSiteKey) {
+		warnings.push(
+			"TURNSTILE_SECRET_KEY is set without NEXT_PUBLIC_TURNSTILE_SITE_KEY: the verification widget cannot render, so Turnstile stays off. Set the site key too."
 		);
 	}
 	return warnings;

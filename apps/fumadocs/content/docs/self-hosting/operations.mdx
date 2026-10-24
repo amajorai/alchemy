@@ -88,9 +88,77 @@ VMs install Docker from Docker's apt repository with a pinned signing key
 fingerprint, and Bun from a pinned release archive checked against its published
 SHA-256 sums, so nothing is piped from `curl` into a shell at boot.
 
+## Fleet and agent rollouts
+
+Operators (verified emails listed in `ADMIN_EMAILS`) see an **Admin** link in the
+web app. `/admin` shows every game VM's agent: build id, whether it's outdated,
+whether it's connected, and a warning badge when the VM's egress rules are missing.
+Everyone else gets a `404` for `/admin` and `/api/admin/*`.
+
+### How the fleet is tracked
+
+- On every connect, the agent reports its version, build id (`AGENT_BUILD_ID`,
+  baked into the bundle), features and egress status. The API stores it on the
+  server (`GameServer.agent`).
+- The API computes the current build id at boot from the agent sources (or takes
+  `AGENT_BUILD_ID`). Agents reporting a different id, or none, are **outdated**;
+  the panel shows owners a **Redeploy** hint (`GameServerDto.agentOutdated`) and
+  `/health/ready` counts them (`agentsOutdated`).
+- Agents with `agent-health` re-check their `ALCHEMY-EGRESS` iptables chain and its
+  `DOCKER-USER` jump every few minutes and report `active`, `missing` or `unknown`
+  (process runtime, no iptables). **Missing** means the game container can reach
+  the metadata service and send SMTP; the `alchemy-egress` timer should restore the
+  rules within 5 minutes. If the warning stays, SSH in and run
+  `systemctl status alchemy-egress`.
+
+### Redeploying the fleet
+
+After a release that changes the agent, **Redeploy outdated** opens a dialog:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| Canary | 5% | The first batch, at least one server |
+| Batch size | 10 | Servers per later batch |
+| Batch interval | 300 s | Wait after a batch finishes before the next starts |
+| Max failures | 20% | A batch with more failures than this halts the rollout |
+| Selector | outdated only | Narrow by game, location or explicit servers |
+
+**Preview** (a dry run) shows the batches without creating jobs. Only running
+servers are redeployed: hibernated servers get the new agent on their next wake
+anyway. A server counts as failed when its `redeploy` job fails or its agent
+doesn't reconnect with the new build within 10 minutes.
+
+The **Rollouts** list shows each batch's progress. **Halt** stops a rollout after
+the current jobs; **Resume** continues it; **Cancel** also cancels the queued jobs
+of later batches. A rollout halted by the failure threshold says so.
+
+For scripts, set `ADMIN_TOKEN` and use the same routes under
+`/internal/admin/v1/fleet/*`:
+
+```bash
+curl -X POST https://api.example.com/internal/admin/v1/fleet/redeploy \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"dryRun": true, "canaryPercent": 5, "batchSize": 20}'
+```
+
+### Provisioner limits
+
+- **Priority.** Customer-visible jobs (deploy, wake, destroy) run first, then
+  background jobs (hibernate, plan changes, network redeploys), then fleet
+  rollouts. A rollout never delays a customer's wake.
+- **Global concurrency.** At most `PROVISIONER_GLOBAL_CONCURRENCY` jobs (default
+  4) run at once across all API instances, using lease documents in
+  `provisioner_slots`.
+- **Hetzner rate limits.** A `429` from the Hetzner API pauses job claiming
+  platform-wide until `Retry-After` (or `RateLimit-Reset`), otherwise with an
+  exponential backoff from 30 seconds to 15 minutes. `/admin` shows the pause.
+
 ## Provisioning jobs and their logs
 
 Every deploy, hibernate, wake, redeploy and destroy is a `ProvisionJob` in Mongo.
+Changes to a server's subdomain, extra ports or SFTP setting queue a `redeploy`
+with `scope: "network"`: it keeps the VM's running state and only updates DNS and
+the Firewall.
 
 - **Logs are redacted.** Agent and Hetzner tokens, `DATABASE_URL`, `WAKER_TOKEN`,
   `ALCHEMY_STATE_URL` and the other platform secrets (raw, URL-encoded and base64)

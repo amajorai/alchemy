@@ -3,7 +3,7 @@
 import type { GameServerDto } from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
 import { hasPermission, serverAccess } from "@alchemy/shared/permissions";
-import { getPlan, LOCATIONS } from "@alchemy/shared/plans";
+import { formatCents, getPlan, LOCATIONS } from "@alchemy/shared/plans";
 import { Badge } from "@alchemy/ui/components/badge";
 import { Button, buttonVariants } from "@alchemy/ui/components/button";
 import {
@@ -14,6 +14,7 @@ import {
 	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
+import { Input } from "@alchemy/ui/components/input";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -23,11 +24,14 @@ import {
 	List,
 	Loader2,
 	Plus,
+	Search,
+	SearchX,
 	Server,
 	ServerCrash,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
@@ -36,12 +40,32 @@ import { ServerPowerActions } from "@/components/server-power-actions";
 import { ServerStatusBadge } from "@/components/server-status-badge";
 import { api } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
+import { READY_IN, shortGameNamesSentence } from "@/lib/copy";
+import {
+	cardFooterText,
+	type DashboardFilters,
+	type DashboardSummary,
+	dashboardQueryString,
+	dashboardSummary,
+	filterServers,
+	parseDashboardFilters,
+	STATUS_FILTER_LABELS,
+	STATUS_FILTERS,
+	type StatusFilter,
+	syncFiltersFromUrl,
+	wantsPlayerCount,
+} from "@/lib/dashboard";
 import { errorMessage } from "@/lib/errors";
 import { formatMemory, formatRelativeTime } from "@/lib/format";
+import { panelKeys } from "@/lib/panel/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
-import { dashboardPollInterval } from "@/lib/server-status";
-import { useBillingEnabled } from "@/lib/use-billing";
+import {
+	DASHBOARD_IDLE_POLL_MS,
+	dashboardPollInterval,
+} from "@/lib/server-status";
+import { formatFreeHours } from "@/lib/trial";
+import { useBillingEnabled, useWakerAvailable } from "@/lib/use-billing";
 import { useCompleteCheckout } from "@/lib/use-checkout";
 
 const VIEW_KEY = "alchemy.dashboard.view";
@@ -56,14 +80,19 @@ function ServerCollection({
 	pending,
 	error,
 	data,
+	visible,
 	view,
 	onRetry,
+	onClearFilters,
 }: {
 	pending: boolean;
 	error: Error | null;
 	data: GameServerDto[] | undefined;
+	/** `data` after search and status filters. */
+	visible: GameServerDto[];
 	view: View;
 	onRetry: () => void;
+	onClearFilters: () => void;
 }) {
 	if (pending) {
 		return (
@@ -101,8 +130,8 @@ function ServerCollection({
 					</EmptyMedia>
 					<EmptyTitle>No servers yet</EmptyTitle>
 					<EmptyDescription>
-						Deploy your first Minecraft, CS2 or TF2 server. It takes about a
-						minute.
+						Deploy your first {shortGameNamesSentence()} server. It's ready in{" "}
+						{READY_IN}.
 					</EmptyDescription>
 				</EmptyHeader>
 				<EmptyContent>
@@ -116,10 +145,30 @@ function ServerCollection({
 			</Empty>
 		);
 	}
+	if (visible.length === 0) {
+		return (
+			<Empty className="rounded-xl border border-dashed py-16">
+				<EmptyHeader>
+					<EmptyMedia variant="icon">
+						<SearchX />
+					</EmptyMedia>
+					<EmptyTitle>No servers match</EmptyTitle>
+					<EmptyDescription>
+						Try another search or status filter.
+					</EmptyDescription>
+				</EmptyHeader>
+				<EmptyContent>
+					<Button onClick={onClearFilters} variant="outline">
+						Clear filters
+					</Button>
+				</EmptyContent>
+			</Empty>
+		);
+	}
 	if (view === "list") {
 		return (
 			<div className="divide-y overflow-hidden rounded-xl border">
-				{data.map((server) => (
+				{visible.map((server) => (
 					<ServerRow key={server.id} server={server} />
 				))}
 			</div>
@@ -127,7 +176,7 @@ function ServerCollection({
 	}
 	return (
 		<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-			{data.map((server) => (
+			{visible.map((server) => (
 				<ServerCard key={server.id} server={server} />
 			))}
 		</div>
@@ -174,6 +223,46 @@ export function DashboardView() {
 	const billingEnabled = useBillingEnabled();
 	const { refetch } = servers;
 	const retry = useCallback(() => refetch(), [refetch]);
+	const searchParams = useSearchParams();
+	const [filters, setFilters] = useState<DashboardFilters>(() =>
+		parseDashboardFilters(searchParams)
+	);
+	// Mirror search + status in the URL without a navigation (shareable, reload safe).
+	useEffect(() => {
+		const next = `${window.location.pathname}${dashboardQueryString(filters)}`;
+		if (`${window.location.pathname}${window.location.search}` !== next) {
+			window.history.replaceState(window.history.state, "", next);
+		}
+	}, [filters]);
+	// Adopt the URL's filters after a navigation that keeps this view mounted
+	// (header link to bare /dashboard, back/forward). Ignore stale router
+	// updates from our own replaceState that the address bar has moved past.
+	const urlQuery = searchParams.toString();
+	useEffect(() => {
+		const current = new URLSearchParams(window.location.search).toString();
+		if (current !== urlQuery) {
+			return;
+		}
+		const fromUrl = parseDashboardFilters(new URLSearchParams(urlQuery));
+		setFilters((prev) => syncFiltersFromUrl(prev, fromUrl));
+	}, [urlQuery]);
+	const onQuery = useCallback(
+		(event: React.ChangeEvent<HTMLInputElement>) =>
+			setFilters((prev) => ({ ...prev, q: event.target.value })),
+		[]
+	);
+	const onStatus = useCallback((status: StatusFilter) => {
+		setFilters((prev) => ({ ...prev, status }));
+	}, []);
+	const clearFilters = useCallback(
+		() => setFilters({ q: "", status: "all" }),
+		[]
+	);
+	const visible = useMemo(
+		() => (servers.data ? filterServers(servers.data, filters) : []),
+		[filters, servers.data]
+	);
+	const hasServers = (servers.data?.length ?? 0) > 0;
 
 	return (
 		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
@@ -190,7 +279,11 @@ export function DashboardView() {
 					</p>
 				</div>
 				<div className="flex items-center gap-2">
-					<fieldset className="hidden rounded-md border p-0.5 sm:flex">
+					<fieldset
+						className={
+							hasServers ? "hidden rounded-md border p-0.5 sm:flex" : "hidden"
+						}
+					>
 						<legend className="sr-only">Layout</legend>
 						<Button
 							aria-label="Grid view"
@@ -215,27 +308,156 @@ export function DashboardView() {
 							<List />
 						</Button>
 					</fieldset>
-					<Link
-						className={buttonVariants({ size: "lg" })}
-						href={routes.deploy()}
-					>
-						<Plus /> New server
-					</Link>
+					{hasServers ? (
+						<Link
+							className={buttonVariants({ size: "lg" })}
+							href={routes.deploy()}
+						>
+							<Plus /> New server
+						</Link>
+					) : null}
 				</div>
 			</div>
 
-			<div className="mt-8">
+			{servers.data && hasServers ? (
+				<div className="mt-8 space-y-4">
+					<SummaryStrip
+						summary={dashboardSummary(servers.data, billingEnabled)}
+					/>
+					<FilterBar filters={filters} onQuery={onQuery} onStatus={onStatus} />
+				</div>
+			) : null}
+
+			<div className="mt-6">
 				<ServerCollection
 					data={servers.data}
 					error={servers.error}
+					onClearFilters={clearFilters}
 					onRetry={retry}
 					pending={servers.isPending}
 					view={view}
+					visible={visible}
 				/>
 			</div>
 
 			{billingEnabled ? <BillingSection /> : null}
 		</div>
+	);
+}
+
+function SummaryStrip({ summary }: { summary: DashboardSummary }) {
+	return (
+		<dl className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border bg-border">
+			<div className="bg-background px-4 py-3">
+				<dt className="label-caps">Running</dt>
+				<dd className="mt-1 font-mono text-lg tabular-nums">
+					{summary.running}
+				</dd>
+			</div>
+			<div className="bg-background px-4 py-3">
+				<dt className="label-caps">Hibernated</dt>
+				<dd className="mt-1 font-mono text-lg tabular-nums">
+					{summary.hibernated}
+				</dd>
+			</div>
+			<div className="bg-background px-4 py-3">
+				<dt className="label-caps">Est. per month</dt>
+				<dd className="mt-1 font-mono text-lg tabular-nums">
+					{summary.estimatedMonthlyCents === null
+						? "Free"
+						: formatCents(summary.estimatedMonthlyCents)}
+				</dd>
+			</div>
+		</dl>
+	);
+}
+
+function StatusChip({
+	value,
+	active,
+	onSelect,
+}: {
+	value: StatusFilter;
+	active: boolean;
+	onSelect: (value: StatusFilter) => void;
+}) {
+	const onClick = useCallback(() => onSelect(value), [onSelect, value]);
+	return (
+		<Button
+			aria-pressed={active}
+			className="rounded-full"
+			onClick={onClick}
+			size="sm"
+			variant={active ? "secondary" : "ghost"}
+		>
+			{STATUS_FILTER_LABELS[value]}
+		</Button>
+	);
+}
+
+function FilterBar({
+	filters,
+	onQuery,
+	onStatus,
+}: {
+	filters: DashboardFilters;
+	onQuery: (event: React.ChangeEvent<HTMLInputElement>) => void;
+	onStatus: (status: StatusFilter) => void;
+}) {
+	return (
+		<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+			<div className="relative sm:w-72">
+				<Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+				<Input
+					aria-label="Search servers"
+					className="pl-8"
+					maxLength={64}
+					onChange={onQuery}
+					placeholder="Search servers"
+					type="search"
+					value={filters.q}
+				/>
+			</div>
+			<fieldset className="flex flex-wrap gap-1">
+				<legend className="sr-only">Status</legend>
+				{STATUS_FILTERS.map((value) => (
+					<StatusChip
+						active={filters.status === value}
+						key={value}
+						onSelect={onStatus}
+						value={value}
+					/>
+				))}
+			</fieldset>
+		</div>
+	);
+}
+
+/** Player count (U10): one cheap stats read per running card, refreshed slowly. */
+function CardFooterStatus({ server }: { server: GameServerDto }) {
+	const wakerAvailable = useWakerAvailable(server.location);
+	const wanted = wantsPlayerCount(server);
+	const stats = useQuery({
+		enabled: wanted,
+		queryFn: () => api.stats(server.id),
+		queryKey: panelKeys.statsSummary(server.id),
+		refetchInterval: DASHBOARD_IDLE_POLL_MS,
+		refetchIntervalInBackground: false,
+		retry: false,
+		staleTime: 30_000,
+	});
+	const text = cardFooterText(
+		server,
+		wanted ? (stats.data?.stats?.players ?? null) : null,
+		wakerAvailable
+	);
+	return (
+		<span className="text-[11px] text-muted-foreground">
+			{text ??
+				(server.lastSeenAt
+					? `Seen ${formatRelativeTime(server.lastSeenAt)}`
+					: `Created ${formatRelativeTime(server.createdAt)}`)}
+		</span>
 	);
 }
 
@@ -291,6 +513,7 @@ function ServerCard({ server }: { server: GameServerDto }) {
 						<p className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
 							<span className="truncate">{game?.name ?? server.gameId}</span>
 							<SharedBadge server={server} />
+							<TrialBadge server={server} />
 						</p>
 					</div>
 				</div>
@@ -317,14 +540,22 @@ function ServerCard({ server }: { server: GameServerDto }) {
 				) : null}
 			</div>
 			<div className="relative z-10 mt-auto flex min-h-12 items-center justify-between gap-2 border-t px-5 py-2.5">
-				<span className="text-[11px] text-muted-foreground">
-					{server.lastSeenAt
-						? `Seen ${formatRelativeTime(server.lastSeenAt)}`
-						: `Created ${formatRelativeTime(server.createdAt)}`}
-				</span>
+				<CardFooterStatus server={server} />
 				<ServerActionsOrLink server={server} />
 			</div>
 		</article>
+	);
+}
+
+/** Free trial hours left (v4 F10). */
+function TrialBadge({ server }: { server: GameServerDto }) {
+	if (!server.trial) {
+		return null;
+	}
+	return (
+		<Badge className="shrink-0" variant="outline">
+			Free · {formatFreeHours(server.trial.freeHoursRemaining)} left
+		</Badge>
 	);
 }
 

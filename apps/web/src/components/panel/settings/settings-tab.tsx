@@ -1,6 +1,6 @@
 "use client";
 
-import { formatCents } from "@alchemy/shared/plans";
+import { formatCents, serverLimits } from "@alchemy/shared/plans";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -21,18 +21,32 @@ import {
 	CardTitle,
 } from "@alchemy/ui/components/card";
 import { Checkbox } from "@alchemy/ui/components/checkbox";
+import {
+	Collapsible,
+	CollapsibleContent,
+	CollapsibleTrigger,
+} from "@alchemy/ui/components/collapsible";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import { Switch } from "@alchemy/ui/components/switch";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CreditCard, Loader2, Puzzle, RefreshCcw, Trash2 } from "lucide-react";
+import {
+	ChevronRight,
+	CreditCard,
+	Loader2,
+	Puzzle,
+	RefreshCcw,
+	Trash2,
+} from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useId, useState } from "react";
 import { toast } from "sonner";
+import { CopyButton } from "@/components/copy-button";
 import { api } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
+import { READY_IN } from "@/lib/copy";
 import { errorMessage } from "@/lib/errors";
 import { formatRate } from "@/lib/format";
 import {
@@ -47,30 +61,45 @@ import { routes } from "@/lib/routes";
 import { useWakerAvailable } from "@/lib/use-billing";
 
 import { agentAvailable, usePanel } from "../panel-context";
+import { AgentUpdateCard } from "./agent-update-card";
+import { DomainsCard } from "./domains-card";
 import { MembersCard, MembershipCard } from "./members-card";
 import { NotificationsCard } from "./notifications-card";
 import { PlanCard } from "./plan-card";
+import { PortsCard } from "./ports-card";
+import { PublicStatusCard } from "./public-status-card";
+import { SftpCard } from "./sftp-card";
+import { useServerUpdate } from "./use-server-update";
 import { VariablesCard } from "./variables-card";
+import { VersionCard } from "./version-card";
 
 const MIN_IDLE = 5;
 const MAX_IDLE = 1440;
 
-function useServerUpdate(successMessage: string) {
+/** Identifiers support may ask for (v4 U9: out of the main copy). */
+function AdvancedRow() {
 	const { server } = usePanel();
-	const queryClient = useQueryClient();
-	return useMutation({
-		mutationFn: (input: Parameters<typeof api.updateServer>[1]) =>
-			api.updateServer(server.id, input),
-		onError: (error) => toast.error(`Could not save: ${errorMessage(error)}`),
-		onSuccess: (next) => {
-			queryClient.setQueryData(queryKeys.server(server.id), next);
-			queryClient.invalidateQueries({
-				exact: true,
-				queryKey: queryKeys.servers,
-			});
-			toast.success(successMessage);
-		},
-	});
+	return (
+		<Collapsible>
+			<CollapsibleTrigger className="group inline-flex items-center gap-1 text-muted-foreground text-xs hover:text-foreground">
+				<ChevronRight className="size-3 transition-transform group-data-[panel-open]:rotate-90" />
+				Advanced
+			</CollapsibleTrigger>
+			<CollapsibleContent>
+				<dl className="mt-2 grid gap-1 text-xs sm:grid-cols-[7rem_1fr]">
+					<dt className="text-muted-foreground">Server ID</dt>
+					<dd className="flex items-center gap-1">
+						<code className="font-mono">{server.id}</code>
+						<CopyButton label="Copy server ID" value={server.id} />
+					</dd>
+					<dt className="text-muted-foreground">Stage</dt>
+					<dd>
+						<code className="font-mono">gs-{server.slug}</code>
+					</dd>
+				</dl>
+			</CollapsibleContent>
+		</Collapsible>
+	);
 }
 
 function GeneralCard() {
@@ -99,22 +128,24 @@ function GeneralCard() {
 				<CardHeader>
 					<CardTitle>General</CardTitle>
 					<CardDescription>
-						Server ID <code className="font-mono">{server.id}</code> · stage{" "}
-						<code className="font-mono">gs-{server.slug}</code>
+						The name only you and your members see.
 					</CardDescription>
 				</CardHeader>
-				<CardContent className="grid max-w-md gap-1.5 py-4">
-					<Label htmlFor={id}>Display name</Label>
-					<Input
-						aria-invalid={invalid}
-						id={id}
-						maxLength={48}
-						onChange={onChange}
-						value={name}
-					/>
-					{invalid ? (
-						<p className="text-destructive text-xs">Use 2–48 characters.</p>
-					) : null}
+				<CardContent className="grid gap-4 py-4">
+					<div className="grid max-w-md gap-1.5">
+						<Label htmlFor={id}>Display name</Label>
+						<Input
+							aria-invalid={invalid}
+							id={id}
+							maxLength={48}
+							onChange={onChange}
+							value={name}
+						/>
+						{invalid ? (
+							<p className="text-destructive text-xs">Use 2–48 characters.</p>
+						) : null}
+					</div>
+					<AdvancedRow />
 				</CardContent>
 				<CardFooter className="justify-end">
 					<Button
@@ -143,6 +174,10 @@ function AutoHibernateCard() {
 		String(server.autoHibernate.idleMinutes)
 	);
 	const mutation = useServerUpdate("Hibernation settings updated");
+	const forcedIdle = serverLimits(
+		plan,
+		Boolean(server.trial)
+	).forcedIdleMinutes;
 	const parsed = Number(minutes);
 	const valid =
 		Number.isInteger(parsed) && parsed >= MIN_IDLE && parsed <= MAX_IDLE;
@@ -191,8 +226,8 @@ function AutoHibernateCard() {
 				<CardHeader>
 					<CardTitle>Scale to zero</CardTitle>
 					<CardDescription>
-						Hibernate automatically when nobody is online. The VM is destroyed
-						and only the volume is kept (
+						Hibernate automatically when nobody is online. The server shuts down
+						and only its files are kept (
 						{formatRate(plan.priceHibernatedHourlyCents)}
 						/h instead of {formatRate(plan.priceHourlyCents)}/h). Wake it from
 						here, the dashboard or the app.
@@ -201,17 +236,24 @@ function AutoHibernateCard() {
 				<CardContent className="grid gap-4 py-4">
 					<div className="flex items-center gap-3">
 						<Switch
-							checked={enabled}
+							checked={enabled || forcedIdle !== null}
+							disabled={forcedIdle !== null}
 							id={switchId}
 							onCheckedChange={onSwitch}
 						/>
 						<Label htmlFor={switchId}>Auto-hibernate when idle</Label>
 					</div>
+					{forcedIdle === null ? null : (
+						<p className="text-muted-foreground text-xs">
+							Free trial servers sleep after {forcedIdle} idle minutes. Upgrade
+							to choose your own timeout.
+						</p>
+					)}
 					<div className="grid max-w-xs gap-1.5">
 						<Label htmlFor={minutesId}>Idle minutes before hibernating</Label>
 						<Input
 							aria-invalid={!valid}
-							disabled={!enabled}
+							disabled={!enabled || forcedIdle !== null}
 							id={minutesId}
 							inputMode="numeric"
 							max={MAX_IDLE}
@@ -237,7 +279,7 @@ function AutoHibernateCard() {
 								<span>Auto-wake on connect</span>
 								<span className="font-normal text-muted-foreground text-xs">
 									While hibernated, players see "Sleeping — join to wake".
-									Joining starts the server (~60s).
+									Joining starts the server in {READY_IN}.
 								</span>
 							</Label>
 						</div>
@@ -477,8 +519,8 @@ function DeleteAction() {
 			<div>
 				<p className="font-medium text-sm">Delete server</p>
 				<p className="text-muted-foreground text-xs">
-					Cancels billing and destroys the VM, volume, IP and backups. This
-					cannot be undone.
+					Cancels billing and removes the server, its files, address and
+					backups. This cannot be undone.
 				</p>
 			</div>
 			<Button disabled={deleting} onClick={openDialog} variant="destructive">
@@ -567,8 +609,7 @@ function GroupedVariablesHint() {
 	return (
 		<p className="flex items-center gap-1.5 px-1 text-muted-foreground text-xs">
 			<Puzzle className="size-3.5" />
-			{workshop ? "Steam Workshop maps" : "Modrinth modpacks"} are configured in
-			the{" "}
+			{workshop ? "Steam Workshop maps" : "Modpacks"} are configured in the{" "}
 			<Link
 				className="underline underline-offset-2 hover:text-foreground"
 				href={`${basePath}/mods` as Route}
@@ -585,18 +626,28 @@ export function SettingsTab() {
 	const canSettings = can("settings");
 	return (
 		<div className="grid gap-4">
+			<AgentUpdateCard />
 			{isOwner ? null : <MembershipCard />}
 			{canSettings ? (
 				<>
 					<GeneralCard key={`general-${server.name}`} />
+					<VersionCard />
 					<VariablesCard />
 					<GroupedVariablesHint />
+					<DomainsCard />
+					<PortsCard
+						key={`ports-${(server.extraPorts ?? []).map((p) => `${p.port}/${p.protocol}`).join(",")}`}
+					/>
+					<PublicStatusCard
+						key={`public-${JSON.stringify(server.publicStatus ?? null)}`}
+					/>
 					<AutoHibernateCard
 						key={`hibernate-${server.autoHibernate.enabled}-${server.autoHibernate.idleMinutes}-${server.autoWake?.enabled ?? false}`}
 					/>
 					<NotificationsCard />
 				</>
 			) : null}
+			<SftpCard />
 			{can("billing") ? (
 				<>
 					<PlanCard />

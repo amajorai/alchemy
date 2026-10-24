@@ -12,6 +12,7 @@ import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { queryKeys } from "@/lib/query-keys";
 import { isTransitional } from "@/lib/server-status";
+import { trialHoursUsedUp } from "@/lib/trial";
 
 export type QuickAction = "start" | "stop" | "restart" | "wake";
 
@@ -28,7 +29,8 @@ export function availableActions(server: GameServerDto): QuickAction[] {
 		return [];
 	}
 	if (server.status === "hibernated") {
-		return ["wake"];
+		// An exhausted free trial cannot wake (the card footer says why).
+		return trialHoursUsedUp(server) ? [] : ["wake"];
 	}
 	if (server.status !== "active" || !server.agentConnected) {
 		return [];

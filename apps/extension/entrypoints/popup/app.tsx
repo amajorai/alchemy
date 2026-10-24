@@ -17,7 +17,13 @@ import {
 	wakesOnConnect,
 } from "@/lib/api";
 import { deployUrl, type GameOffer, recommendedOffers } from "@/lib/catalog";
-import { gameLabel, isTransitional, serverBadge } from "@/lib/format";
+import {
+	gameLabel,
+	isTransitional,
+	serverBadge,
+	sleepFooter,
+	trialBadge,
+} from "@/lib/format";
 import { type JobRow, jobLine } from "@/lib/jobs";
 import { requestBadgeRefresh } from "@/lib/messages";
 import { type ExtensionSettings, getSettings } from "@/lib/settings";
@@ -174,6 +180,8 @@ function ServerItem({
 		}
 	}, [server.id]);
 	const shared = isShared(server);
+	const trial = trialBadge(server);
+	const footer = sleepFooter(server, wakesOnConnect(server, wakerLocations));
 	const canPay =
 		server.status === "pending_payment" && canUse(server, "billing");
 
@@ -194,15 +202,17 @@ function ServerItem({
 							Shared
 						</span>
 					) : null}
+					{trial ? (
+						<span className={`badge badge-${trial.tone}`} title={trial.title}>
+							{trial.label}
+						</span>
+					) : null}
 					<span className={`badge badge-${badge.tone}`}>{badge.label}</span>
 				</span>
 			</div>
 			<div className="server-meta">
 				{gameLabel(server.gameId)} · {server.location}
 			</div>
-			{wakesOnConnect(server, wakerLocations) ? (
-				<div className="muted small">Wakes when a player joins</div>
-			) : null}
 			{server.pendingPlanId ? (
 				<div className="warning small">Changing plan…</div>
 			) : null}
@@ -243,6 +253,9 @@ function ServerItem({
 				</div>
 			) : null}
 			{error ? <div className="error small">{error}</div> : null}
+			{footer ? (
+				<div className="server-footer muted small">{footer}</div>
+			) : null}
 		</li>
 	);
 }

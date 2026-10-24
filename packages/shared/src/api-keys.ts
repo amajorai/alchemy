@@ -31,7 +31,9 @@ import {
  *   GET    /api/openapi.json                     -> OpenAPI 3.1 document  (public)
  *
  * Keys cannot manage keys, SFTP credentials or the account (those routes
- * need a session). Activity entries written by key requests carry
+ * need a session). Account-level actions (create a server, the general AI
+ * assistant, leave a shared server) need a session or an owner key scoped
+ * to all servers ({@link apiKeyHasAccountScope}). Activity entries written by key requests carry
  * `actorType: "api_key"` and `keyId`.
  */
 
@@ -93,6 +95,18 @@ export function apiKeyCoversServer(
 	serverId: string
 ): boolean {
 	return scope.serverIds === "*" || scope.serverIds.includes(serverId);
+}
+
+/**
+ * Whether a request may take account-level actions (create a server, the
+ * general AI assistant, leave a shared server). Sessions always may (no
+ * scope); an API key only when it is an owner key scoped to every server,
+ * so a narrow key can never act beyond the servers it names.
+ */
+export function apiKeyHasAccountScope(
+	scope: Pick<ApiKeyScope, "ownerKey" | "serverIds"> | null | undefined
+): boolean {
+	return !scope || (scope.ownerKey && scope.serverIds === "*");
 }
 
 /**

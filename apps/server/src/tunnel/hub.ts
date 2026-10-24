@@ -1,23 +1,34 @@
 import {
 	AGENT_FEATURES,
 	AGENT_MAX_PAYLOAD_BYTES,
+	AGENT_MAX_PENDING_REQUESTS,
 	AGENT_MAX_RPC_RESULT_BYTES,
 	AGENT_PROTOCOL_VERSION,
 	AGENT_RATE_LIMIT_BYTES_PER_SECOND,
 	AGENT_RATE_LIMIT_MESSAGES_PER_SECOND,
 	type AgentEvent,
 	type AgentFeature,
+	type AgentRequestMethod,
+	AgentRequestMethods,
 	type AgentToControlMessage,
 	AgentToControlMessageSchema,
+	CONTROL_FEATURES,
 	type GameRuntimeConfig,
 	HEARTBEAT_INTERVAL_MS,
+	RPC_METHOD_FEATURES,
+	type RpcErrorCode,
 	type RpcMethod,
 	type RpcParams,
 	type RpcResult,
 } from "@alchemy/shared/protocol";
 
 import { createLogger, errorMessage } from "../lib/logger";
-import { type RpcCallOptions, RpcClient, RpcError } from "./rpc";
+import {
+	FeatureMissingError,
+	type RpcCallOptions,
+	RpcClient,
+	RpcError,
+} from "./rpc";
 
 const log = createLogger("tunnel");
 
@@ -48,6 +59,10 @@ const HEALTHY_MAX_MISSED_BEATS = 1;
 const RPC_RESULT_HEAD = /^\{"id":"([^"\\]{1,128})"/;
 const RPC_RESULT_TAIL = '"type":"rpc_result"}';
 
+/** v4: agent `request` frames per connection: sustained rate and burst. */
+export const AGENT_REQUESTS_PER_SECOND = 2;
+const AGENT_REQUEST_BURST_SECONDS = 10;
+
 /** Per-connection token bucket (v3 H10). */
 export class RateBucket {
 	private tokens: number;
@@ -55,8 +70,12 @@ export class RateBucket {
 	private readonly capacity: number;
 	private readonly refillPerMs: number;
 
-	constructor(perSecond: number, now = Date.now()) {
-		this.capacity = perSecond * RATE_BURST_SECONDS;
+	constructor(
+		perSecond: number,
+		now = Date.now(),
+		burstSeconds = RATE_BURST_SECONDS
+	) {
+		this.capacity = perSecond * burstSeconds;
 		this.refillPerMs = perSecond / 1000;
 		this.tokens = this.capacity;
 		this.updatedAt = now;
@@ -162,8 +181,12 @@ export interface AgentConnection {
 	pendingBytes: number;
 	/** Events received before `welcome`, replayed once the connection is ready. */
 	pendingEvents: { bytes: number; event: AgentEvent }[];
+	/** v4: agent `request` frames being answered. */
+	pendingRequests: number;
 	/** True once `welcome` has been sent; RPCs are only allowed afterwards. */
 	ready: boolean;
+	/** v4: agent `request` bucket. */
+	readonly requests: RateBucket;
 	readonly rpc: RpcClient;
 	readonly serverId: string;
 	readonly socket: AgentSocket;
@@ -182,6 +205,16 @@ export interface TunnelHooks {
 	) => Promise<GameRuntimeConfig | null>;
 	/** Called after `welcome` was sent (e.g. to seed console scrollback). */
 	onReady?: (serverId: string) => Promise<void> | void;
+	/**
+	 * v4: answer an agent `request` (params already validated). Throw an
+	 * `RpcError` to answer `ok: false` with its code.
+	 */
+	onRequest?: (
+		serverId: string,
+		method: AgentRequestMethod,
+		params: unknown,
+		meta: ConnectionMeta
+	) => Promise<unknown>;
 	/** The tunnel was closed for sustained protocol / rate violations (v3 H10). */
 	onViolation?: (serverId: string, reason: string) => Promise<void> | void;
 }
@@ -250,6 +283,12 @@ export class TunnelHub {
 		return conn?.ready === true && conn.missedBeats <= HEALTHY_MAX_MISSED_BEATS;
 	}
 
+	/** Features of the connected agent (empty when offline). */
+	featuresOf(serverId: string): AgentFeature[] {
+		const conn = this.connections.get(serverId);
+		return conn?.ready === true ? [...(conn.meta.features ?? [])] : [];
+	}
+
 	/** Whether the connected agent advertised `feature` (false when offline). */
 	hasFeature(serverId: string, feature: AgentFeature): boolean {
 		const conn = this.connections.get(serverId);
@@ -279,7 +318,13 @@ export class TunnelHub {
 			missedBeats: 0,
 			pendingBytes: 0,
 			pendingEvents: [],
+			pendingRequests: 0,
 			ready: false,
+			requests: new RateBucket(
+				AGENT_REQUESTS_PER_SECOND,
+				now,
+				AGENT_REQUEST_BURST_SECONDS
+			),
 			rpc: new RpcClient(socket),
 			serverId,
 			socket,
@@ -351,6 +396,9 @@ export class TunnelHub {
 				return;
 			case "pong":
 				return;
+			case "request":
+				await this.onAgentRequest(conn, message);
+				return;
 			case "event":
 				if (!conn.ready) {
 					this.bufferEvent(conn, message.payload, bytes);
@@ -360,6 +408,78 @@ export class TunnelHub {
 				return;
 			default:
 				return;
+		}
+	}
+
+	/**
+	 * v4: answer an agent -> control request (`agent-requests`). Unknown
+	 * methods get `unsupported`; requests before `welcome`, beyond
+	 * AGENT_MAX_PENDING_REQUESTS or over the per-connection rate get `busy`.
+	 */
+	private async onAgentRequest(
+		conn: AgentConnection,
+		message: Extract<AgentToControlMessage, { type: "request" }>
+	): Promise<void> {
+		const reply = (
+			frame:
+				| { ok: true; result: unknown }
+				| { error: { code: RpcErrorCode; message: string }; ok: false }
+		) => {
+			try {
+				conn.socket.send(
+					JSON.stringify({ id: message.id, type: "response", ...frame })
+				);
+			} catch {
+				// Socket closing; the agent times the request out.
+			}
+		};
+		const fail = (code: RpcErrorCode, text: string) =>
+			reply({ error: { code, message: text }, ok: false });
+		if (!(conn.ready && this.hooks.onRequest)) {
+			fail("unsupported", "Agent requests are not available");
+			return;
+		}
+		if (!Object.hasOwn(AgentRequestMethods, message.method)) {
+			fail("unsupported", `Unknown request method ${message.method}`);
+			return;
+		}
+		const method = message.method as AgentRequestMethod;
+		if (
+			conn.pendingRequests >= AGENT_MAX_PENDING_REQUESTS ||
+			!conn.requests.take(1)
+		) {
+			fail("busy", "Too many requests");
+			return;
+		}
+		const parsed = AgentRequestMethods[method].params.safeParse(
+			message.params ?? {}
+		);
+		if (!parsed.success) {
+			fail("invalid_params", "Invalid request params");
+			return;
+		}
+		conn.pendingRequests += 1;
+		try {
+			const result = await this.hooks.onRequest(
+				conn.serverId,
+				method,
+				parsed.data,
+				conn.meta
+			);
+			reply({ ok: true, result });
+		} catch (error) {
+			if (error instanceof RpcError) {
+				fail(error.code, error.message);
+			} else {
+				log.error("agent request failed", {
+					error: errorMessage(error),
+					method,
+					serverId: conn.serverId,
+				});
+				fail("internal", "Request failed");
+			}
+		} finally {
+			conn.pendingRequests -= 1;
 		}
 	}
 
@@ -516,6 +636,13 @@ export class TunnelHub {
 				new RpcError("agent_offline", "Agent is not connected")
 			);
 		}
+		// v4: never call a feature-gated RPC on an agent that lacks it.
+		const feature = (
+			RPC_METHOD_FEATURES as Partial<Record<RpcMethod, AgentFeature>>
+		)[method];
+		if (feature && !(conn.meta.features ?? []).includes(feature)) {
+			return Promise.reject(new FeatureMissingError(feature));
+		}
 		return conn.rpc.call(method, params, options);
 	}
 
@@ -585,6 +712,7 @@ export class TunnelHub {
 		conn.socket.send(
 			JSON.stringify({
 				config,
+				controlFeatures: [...CONTROL_FEATURES],
 				protocolVersion: AGENT_PROTOCOL_VERSION,
 				type: "welcome",
 			})

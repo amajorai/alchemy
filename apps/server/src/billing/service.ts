@@ -28,6 +28,11 @@ const PAYMENT_FAILED_STATUSES = new Set(["past_due", "unpaid"]);
 
 export interface BillingServiceOptions {
 	mode: BillingMode;
+	/**
+	 * v4 F10: a trial upgrade checkout was paid: end the trial and move the
+	 * server to `planId` (wired to the plan-change service).
+	 */
+	onTrialUpgradePaid?: (serverId: string, planId: string) => Promise<void>;
 	polar: PolarClient | null;
 	products: Record<string, string>;
 	queue: JobQueue;
@@ -83,6 +88,13 @@ export class BillingService {
 		this.options = options;
 	}
 
+	/** v4 F10: wire the trial upgrade handler (set once the services exist). */
+	setTrialUpgradeHandler(
+		handler: (serverId: string, planId: string) => Promise<void>
+	): void {
+		this.options.onTrialUpgradePaid = handler;
+	}
+
 	get enabled(): boolean {
 		return this.mode !== "disabled";
 	}
@@ -98,7 +110,7 @@ export class BillingService {
 
 	/** Create a Polar checkout for a pending server. */
 	async createCheckout(
-		server: GameServerDoc,
+		server: Pick<GameServerDoc, "_id" | "planId" | "slug">,
 		user: CheckoutUser
 	): Promise<{ id: string; url: string }> {
 		const { polar } = this.options;
@@ -332,6 +344,9 @@ export class BillingService {
 		if (Object.keys(set).length > 0) {
 			await GameServer.updateOne({ _id: server._id }, { $set: set }).exec();
 		}
+		if (await this.completeTrialUpgrade(server, input)) {
+			return;
+		}
 		// First payment: pending_payment -> queued (atomic, so duplicate webhooks deploy once).
 		const queued = await this.options.store.update(
 			serverId,
@@ -381,6 +396,28 @@ export class BillingService {
 				});
 			}
 		}
+	}
+
+	/**
+	 * v4 F10: the paid checkout of a trial upgrade ends the trial and applies
+	 * the plan. Returns whether the payment was such an upgrade.
+	 */
+	private async completeTrialUpgrade(
+		server: GameServerDoc,
+		input: PaymentEvent
+	): Promise<boolean> {
+		const planId = server.trial?.active ? server.trial.upgradePlanId : null;
+		// Subscription billing needs the new subscription; usage billing only
+		// the Polar customer the usage is reported against.
+		const paid =
+			this.mode === "usage"
+				? Boolean(input.customerId ?? server.billing?.polarCustomerId)
+				: Boolean(input.subscriptionId);
+		if (!(planId && paid)) {
+			return false;
+		}
+		await this.options.onTrialUpgradePaid?.(server._id.toString(), planId);
+		return true;
 	}
 
 	/** Subscription lapsed (revoked / past due): suspend and hibernate. */
@@ -536,8 +573,12 @@ export class BillingService {
 	 */
 	private verifyBinding(server: GameServerDoc, ev: PaymentEvent): boolean {
 		// After a plan change (F6) the subscription carries the new product;
-		// accept the plan's and the pending plan's product.
-		const expected = [server.planId, server.pendingPlanId]
+		// accept the plan's and the pending plan's product, and (v4 F10) the
+		// product of a trial upgrade's target plan.
+		const upgradePlanId = server.trial?.active
+			? (server.trial.upgradePlanId ?? null)
+			: null;
+		const expected = [server.planId, server.pendingPlanId, upgradePlanId]
 			.map((planId) => (planId ? this.productIdForPlan(planId) : null))
 			.filter((id): id is string => Boolean(id));
 		const recordedSub = server.billing?.subscriptionId ?? null;

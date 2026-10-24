@@ -13,6 +13,7 @@ import {
 	API_KEY_PREFIX,
 	ApiKeyScopeSchema,
 	apiKeyAccess,
+	apiKeyHasAccountScope,
 	isApiKeyToken,
 } from "./api-keys";
 import {
@@ -428,6 +429,20 @@ describe("api keys", () => {
 		});
 		expect(apiKeyAccess(OWNER_ACCESS, key, "s2")).toBeNull();
 		expect(apiKeyAccess(null, key, "s1")).toBeNull();
+	});
+
+	test("account actions need a session or an all-server owner key", () => {
+		expect(apiKeyHasAccountScope(null)).toBe(true);
+		expect(apiKeyHasAccountScope(undefined)).toBe(true);
+		expect(apiKeyHasAccountScope({ ownerKey: true, serverIds: "*" })).toBe(
+			true
+		);
+		expect(apiKeyHasAccountScope({ ownerKey: false, serverIds: "*" })).toBe(
+			false
+		);
+		expect(apiKeyHasAccountScope({ ownerKey: true, serverIds: ["s1"] })).toBe(
+			false
+		);
 	});
 
 	test("owner-only permissions need an owner key on an owned server", () => {

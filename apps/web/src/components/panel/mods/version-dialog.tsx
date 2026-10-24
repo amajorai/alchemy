@@ -19,7 +19,7 @@ import { useCallback, useState } from "react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatDateTime } from "@/lib/panel/format";
-import { formatCount, sortVersions } from "@/lib/panel/mods";
+import { formatCount, hitSource, sortVersions } from "@/lib/panel/mods";
 import { panelKeys } from "@/lib/panel/queries";
 
 import { usePanel } from "../panel-context";
@@ -89,7 +89,7 @@ function VersionRow({
 	);
 }
 
-/** Version picker for one Modrinth project (compatible versions only). */
+/** Version picker for one project of any source (compatible versions only). */
 export function VersionDialog({
 	hit,
 	installedVersionIds,
@@ -107,8 +107,17 @@ export function VersionDialog({
 	const [pendingId, setPendingId] = useState<string | null>(null);
 	const query = useQuery({
 		enabled: hit !== null,
-		queryFn: () => api.mods.versions(server.id, hit?.projectId ?? ""),
-		queryKey: panelKeys.modVersions(server.id, hit?.projectId ?? ""),
+		queryFn: () =>
+			api.mods.versions(
+				server.id,
+				hit?.projectId ?? "",
+				hit ? hitSource(hit) : undefined
+			),
+		queryKey: panelKeys.modVersions(
+			server.id,
+			hit?.projectId ?? "",
+			hit ? hitSource(hit) : undefined
+		),
 		staleTime: 10 * 60_000,
 	});
 	const onOpenChange = useCallback(

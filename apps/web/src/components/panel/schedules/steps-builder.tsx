@@ -11,6 +11,7 @@ import {
 	type ScheduleStepType,
 } from "@alchemy/shared/schedules";
 import { Button } from "@alchemy/ui/components/button";
+import { Checkbox } from "@alchemy/ui/components/checkbox";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -37,6 +38,7 @@ import {
 	STEP_TYPES,
 	stepError,
 } from "@/lib/panel/schedule-steps";
+import { useFeatures } from "@/lib/use-billing";
 
 import { usePanel } from "../panel-context";
 
@@ -103,6 +105,17 @@ function StepFields({
 		},
 		[onChange, step]
 	);
+	const onOffsite = useCallback(
+		(checked: boolean) => {
+			if (step.type !== "backup") {
+				return;
+			}
+			const { offsite: _previous, ...rest } = step;
+			onChange(checked ? { ...rest, offsite: true } : rest);
+		},
+		[onChange, step]
+	);
+	const { offsiteBackups } = useFeatures();
 	const error = stepError(step);
 
 	switch (step.type) {
@@ -188,6 +201,22 @@ function StepFields({
 								"Older backups from this schedule are deleted. Empty keeps all."}
 						</p>
 					</div>
+					{offsiteBackups || step.offsite ? (
+						<div className="flex items-start gap-2 sm:col-span-2">
+							<Checkbox
+								checked={step.offsite ?? false}
+								id={`${id}-offsite`}
+								onCheckedChange={onOffsite}
+							/>
+							<Label className="grid gap-0.5" htmlFor={`${id}-offsite`}>
+								<span>Also copy offsite</span>
+								<span className="font-normal text-muted-foreground text-xs">
+									Uses an offsite slot; with Keep last, older offsite copies
+									from this schedule rotate too.
+								</span>
+							</Label>
+						</div>
+					) : null}
 				</div>
 			);
 		}

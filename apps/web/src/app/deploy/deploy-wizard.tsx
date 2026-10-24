@@ -1,25 +1,36 @@
 "use client";
 
-import { getGame } from "@alchemy/shared/games";
+import { type GameDefinition, getGame } from "@alchemy/shared/games";
 import {
 	getPlan,
 	LOCATION_LIST,
 	type LocationId,
 	type PlanId,
+	type TrialStatusDto,
+	trialSupportsGame,
 } from "@alchemy/shared/plans";
+import { TURNSTILE_ACTIONS } from "@alchemy/shared/turnstile";
+import {
+	Alert,
+	AlertDescription,
+	AlertTitle,
+} from "@alchemy/ui/components/alert";
 import { Button } from "@alchemy/ui/components/button";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, MailWarning } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { TurnstileWidget } from "@/components/turnstile-widget";
 import { api } from "@/lib/api";
+import { READY_IN } from "@/lib/copy";
 import { errorMessage } from "@/lib/errors";
-import { defaultPlanFor } from "@/lib/plans-view";
+import { type BillingMode, defaultPlanFor } from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
-import { useCatalog } from "@/lib/use-billing";
+import { TRIAL_CHOICE, trialUnavailableText } from "@/lib/trial";
+import { useAccount, useCatalog, useFeatures } from "@/lib/use-billing";
 
 import {
 	buildCreateInput,
@@ -36,6 +47,7 @@ import {
 	stepComplete,
 	suggestName,
 	validateVariables,
+	withTrial,
 } from "./deploy-state";
 import {
 	StepConfigure,
@@ -43,6 +55,7 @@ import {
 	StepPlan,
 	Stepper,
 	StepRegion,
+	type TrialOption,
 } from "./deploy-steps";
 import { DeploySummary, MobileDeployBar } from "./deploy-summary";
 
@@ -65,6 +78,61 @@ function stepForErrors(errors: Record<string, string>): DeployStep | null {
 	return null;
 }
 
+function trialOptionFor(
+	offered: boolean,
+	game: GameDefinition | undefined,
+	status: TrialStatusDto | undefined
+): TrialOption | null {
+	if (!(offered && game && trialSupportsGame(game.id))) {
+		return null;
+	}
+	return { unavailable: trialUnavailableText(status) };
+}
+
+function submitLabelFor(billingMode: BillingMode, trial: boolean): string {
+	if (trial) {
+		return "Start free server";
+	}
+	return billingMode === "free" ? "Deploy server" : "Continue to checkout";
+}
+
+/** Trial-only checks on the last step: verified email and Turnstile (v4 F10). */
+function TrialChecks({
+	emailVerified,
+	siteKey,
+	onToken,
+	resetKey,
+}: {
+	emailVerified: boolean;
+	siteKey: string | null;
+	onToken: (token: string | null) => void;
+	resetKey: number;
+}) {
+	return (
+		<div className="mt-8 grid gap-4 border-t pt-6">
+			<h3 className="label-caps">Free trial</h3>
+			{emailVerified ? null : (
+				<Alert>
+					<MailWarning />
+					<AlertTitle>Verify your email first</AlertTitle>
+					<AlertDescription>
+						Free servers need a verified email address. Open the link we sent
+						you, then come back to deploy.
+					</AlertDescription>
+				</Alert>
+			)}
+			{siteKey ? (
+				<TurnstileWidget
+					action={TURNSTILE_ACTIONS.createServer}
+					onToken={onToken}
+					resetKey={resetKey}
+					siteKey={siteKey}
+				/>
+			) : null}
+		</div>
+	);
+}
+
 export function DeployWizard() {
 	const searchParams = useSearchParams();
 	const router = useRouter();
@@ -78,6 +146,11 @@ export function DeployWizard() {
 
 	const catalog = useCatalog();
 	const billingMode = catalog.data?.billingMode ?? "subscription";
+	const features = useFeatures();
+	const account = useAccount(features.trial);
+	const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+	// Bumped after a failed submit that spent the single-use Turnstile token.
+	const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
 	// Mirror step, game, plan, region and name in the URL (reload / share safe).
 	// The native History API keeps Next's router in sync without a navigation.
@@ -115,13 +188,18 @@ export function DeployWizard() {
 
 	const create = useMutation({
 		mutationFn: api.createServer,
-		onError: (error) => {
+		onError: (error, input) => {
 			submittingRef.current = false;
+			if (input.turnstileToken) {
+				setTurnstileToken(null);
+				setTurnstileResetKey((key) => key + 1);
+			}
 			toast.error(errorMessage(error, "Could not create the server"));
 		},
 		onSuccess: async ({ checkoutUrl, server }) => {
 			setRedirecting(true);
 			await queryClient.invalidateQueries({ queryKey: queryKeys.servers });
+			queryClient.invalidateQueries({ queryKey: queryKeys.account });
 			if (checkoutUrl) {
 				toast.loading("Redirecting to checkout…");
 				window.location.assign(checkoutUrl);
@@ -148,6 +226,7 @@ export function DeployWizard() {
 					d.planId && isPlanAllowed(d.planId, next.id)
 						? d.planId
 						: defaultPlanFor(next, d.location),
+				trial: Boolean(d.trial) && trialSupportsGame(next.id),
 				variables: d.gameId === next.id ? d.variables : defaultVariables(next),
 			}));
 			setErrors({});
@@ -158,12 +237,16 @@ export function DeployWizard() {
 	// Plan and region constrain each other: picking one clears the other if the pair is invalid.
 	const selectPlan = useCallback((planId: string) => {
 		setDraft((d) => {
+			if (planId === TRIAL_CHOICE) {
+				return withTrial(d, true);
+			}
 			const next = planId as PlanId;
 			return {
 				...d,
 				location:
 					d.location && isLocationAllowed(next, d.location) ? d.location : null,
 				planId: next,
+				trial: false,
 			};
 		});
 		setErrors(({ planId: _plan, location: _location, ...rest }) => rest);
@@ -176,6 +259,10 @@ export function DeployWizard() {
 				...d,
 				location: next,
 				planId: d.planId && isLocationAllowed(d.planId, next) ? d.planId : null,
+				trial:
+					Boolean(d.trial) &&
+					d.planId !== null &&
+					isLocationAllowed(d.planId, next),
 			};
 		});
 		setErrors(({ location: _location, ...rest }) => rest);
@@ -191,6 +278,10 @@ export function DeployWizard() {
 		setDraft((d) => ({ ...d, variables: { ...d.variables, [key]: value } }));
 	}, []);
 
+	const trialOption = trialOptionFor(features.trial, game, account.data?.trial);
+	const isTrial = Boolean(draft.trial);
+	const needsTurnstile = isTrial && features.turnstileSiteKey !== null;
+
 	const submit = useCallback(() => {
 		if (submittingRef.current) {
 			return;
@@ -205,10 +296,18 @@ export function DeployWizard() {
 			toast.error("Please fix the highlighted fields");
 			return;
 		}
+		if (result.input.trial && needsTurnstile && !turnstileToken) {
+			toast.error("Complete the verification first");
+			return;
+		}
 		setErrors({});
 		submittingRef.current = true;
-		createServer(result.input);
-	}, [draft, createServer]);
+		createServer(
+			result.input.trial && turnstileToken
+				? { ...result.input, turnstileToken }
+				: result.input
+		);
+	}, [draft, createServer, needsTurnstile, turnstileToken]);
 
 	const goBack = useCallback(() => {
 		setStep((s) => Math.max(0, s - 1) as DeployStep);
@@ -241,8 +340,8 @@ export function DeployWizard() {
 			}
 		: errors;
 	const busy = create.isPending || redirecting;
-	const submitLabel =
-		billingMode === "free" ? "Deploy server" : "Continue to checkout";
+	const submitLabel = submitLabelFor(billingMode, isTrial);
+	const summaryBilling = isTrial ? "free" : billingMode;
 
 	return (
 		<div className="mx-auto w-full max-w-6xl px-4 pt-10 pb-32 sm:px-6 sm:pt-14 lg:pb-14">
@@ -251,7 +350,7 @@ export function DeployWizard() {
 					Deploy a game server
 				</h1>
 				<p className="mt-2 text-muted-foreground">
-					A dedicated Hetzner VM, ready in about a minute.
+					A dedicated server, ready in {READY_IN}.
 				</p>
 			</div>
 
@@ -278,7 +377,8 @@ export function DeployWizard() {
 							game={game}
 							location={draft.location}
 							onSelect={selectPlan}
-							selected={draft.planId}
+							selected={isTrial ? TRIAL_CHOICE : draft.planId}
+							trial={trialOption}
 						/>
 					) : null}
 					{step === 2 ? (
@@ -297,6 +397,14 @@ export function DeployWizard() {
 							onNameChange={changeName}
 							onVariableChange={changeVariable}
 							variables={draft.variables}
+						/>
+					) : null}
+					{step === 3 && isTrial ? (
+						<TrialChecks
+							emailVerified={account.data?.user.emailVerified ?? true}
+							onToken={setTurnstileToken}
+							resetKey={turnstileResetKey}
+							siteKey={features.turnstileSiteKey}
 						/>
 					) : null}
 
@@ -324,7 +432,7 @@ export function DeployWizard() {
 				</form>
 
 				<DeploySummary
-					billingMode={billingMode}
+					billingMode={summaryBilling}
 					game={game}
 					isLastStep={step === 3}
 					location={location}
@@ -336,7 +444,7 @@ export function DeployWizard() {
 				/>
 			</div>
 			<MobileDeployBar
-				billingMode={billingMode}
+				billingMode={summaryBilling}
 				canContinue={stepComplete(draft, step)}
 				formId={FORM_ID}
 				game={game}

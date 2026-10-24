@@ -9,6 +9,11 @@ import {
 	type ServerMemberFields,
 } from "@alchemy/db/models/server-member.model";
 import {
+	type ApiKeyScope,
+	apiKeyAccess,
+	apiKeyHasAccountScope,
+} from "@alchemy/shared/api-keys";
+import {
 	accessFor,
 	hasPermission,
 	OWNER_ACCESS,
@@ -23,6 +28,18 @@ export interface ServerContext {
 	access: ServerAccess;
 	server: GameServerDoc;
 	serverId: string;
+}
+
+/** Throw 403 unless `apiKeyHasAccountScope`; `action` ends the message. */
+export function assertAccountScope(
+	scope: ApiKeyScope | null | undefined,
+	action: string
+): void {
+	if (!apiKeyHasAccountScope(scope)) {
+		throw forbidden(
+			`This API key cannot ${action} (it needs an owner key scoped to all servers)`
+		);
+	}
 }
 
 /** A permission, or "owner" for owner-only routes (members, invites). */
@@ -142,15 +159,69 @@ export async function requireServerPermission(
 /** Minimal Hono context shape of `/:id/*` routes behind `requireUser`. */
 export interface ServerRouteContext {
 	req: { param: (name: "id") => string };
-	var: { user: { id: string } };
+	var: {
+		principal?: { scope: ApiKeyScope | null } | undefined;
+		user: { id: string };
+	};
 }
 
-/** `requireServerPermission` for the route's `:id` and the session user. */
-export function serverFor(
+/**
+ * Load a server with the caller's access, narrowed to an API key's scope
+ * (v4 F3): out of scope or nothing left = 404, like a stranger.
+ */
+export async function loadScopedServerAccess(
+	id: string,
+	userId: string,
+	scope: ApiKeyScope | null | undefined
+): Promise<ServerContext> {
+	const context = await loadServerAccess(id, userId);
+	if (!scope) {
+		return context;
+	}
+	const access = apiKeyAccess(context.access, scope, context.serverId);
+	if (!access) {
+		throw notFound("Server not found");
+	}
+	return { ...context, access };
+}
+
+/** `requireServerPermission` for the route's `:id` and the caller (session or API key). */
+export async function serverFor(
 	c: ServerRouteContext,
 	requirement: AccessRequirement | null
 ): Promise<ServerContext> {
-	return requireServerPermission(c.req.param("id"), c.var.user.id, requirement);
+	const context = await loadScopedServerAccess(
+		c.req.param("id"),
+		c.var.user.id,
+		c.var.principal?.scope
+	);
+	if (requirement) {
+		assertPermission(context.access, requirement);
+	}
+	return context;
+}
+
+/** {@link listAccessibleServers} narrowed to an API key's scope. */
+export async function listScopedServers(
+	userId: string,
+	scope: ApiKeyScope | null | undefined
+): Promise<{ access: ServerAccess; server: GameServerDoc }[]> {
+	const servers = await listAccessibleServers(userId);
+	if (!scope) {
+		return servers;
+	}
+	const out: { access: ServerAccess; server: GameServerDoc }[] = [];
+	for (const entry of servers) {
+		const access = apiKeyAccess(
+			entry.access,
+			scope,
+			entry.server._id.toString()
+		);
+		if (access) {
+			out.push({ access, server: entry.server });
+		}
+	}
+	return out;
 }
 
 /** Servers a user owns, newest first (uses the {userId, createdAt} index). */

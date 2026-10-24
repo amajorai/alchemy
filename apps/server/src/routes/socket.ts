@@ -3,29 +3,89 @@ import {
 	ClientSocketMessageSchema,
 	type ServerSocketMessage,
 } from "@alchemy/shared/api";
+import {
+	type ApiKeyScope,
+	apiKeyAccess,
+	WS_TICKET_QUERY_PARAM,
+} from "@alchemy/shared/api-keys";
 import { hasPermission, type ServerAccess } from "@alchemy/shared/permissions";
 import { Hono } from "hono";
 import { upgradeWebSocket } from "hono/bun";
 import type { WSContext } from "hono/ws";
 import type { AppConfig } from "../config";
+import { runAsActor } from "../lib/actor-context";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
-import { loadServerAccess, missingPermissionMessage } from "../services/access";
+import {
+	loadScopedServerAccess,
+	missingPermissionMessage,
+} from "../services/access";
 import { performPower } from "../services/power";
-import { getSessionUser } from "../services/session";
+import {
+	authenticateApiKey,
+	getSessionUser,
+	presentedApiKey,
+} from "../services/session";
+import { findSessionUser } from "../services/users";
+import { redeemWsTicket } from "../services/ws-tickets";
 import type { AppDeps, SessionUser } from "../types";
 
 const log = createLogger("routes.socket");
 
 const CONSOLE_INIT_LINES = 500;
+/** How often a socket opened with an API key re-checks the key (v4 F3). */
+export const KEY_RECHECK_MS = 60_000;
 const MAX_CLIENT_FRAME = 16 * 1024;
 /** Close code when the user's access to the server was removed (F5). */
 export const CLOSE_ACCESS_REMOVED = 4403;
 
 interface SocketContext {
 	access: ServerAccess;
+	/** v4 F3: the API key behind the socket (ticket or header); null for sessions. */
+	keyId: string | null;
+	scope: ApiKeyScope | null;
 	server: GameServerDoc;
 	user: SessionUser;
+}
+
+interface SocketCaller {
+	keyId: string | null;
+	scope: ApiKeyScope | null;
+	user: SessionUser;
+}
+
+/**
+ * Who opens the socket: a single-use `?ticket=` (v4 F3), an API key
+ * header, else the session. Null = 401.
+ */
+async function socketCaller(
+	deps: AppDeps,
+	headers: Headers,
+	ticket: string | undefined,
+	serverId: string
+): Promise<SocketCaller | null> {
+	if (ticket) {
+		const redeemed = await redeemWsTicket(ticket, serverId);
+		const user = redeemed ? await findSessionUser(redeemed.userId) : null;
+		return redeemed && user
+			? {
+					keyId: redeemed.keyId,
+					scope: redeemed.scope,
+					user: user as SessionUser,
+				}
+			: null;
+	}
+	const token = presentedApiKey(headers);
+	if (token) {
+		try {
+			const { principal, user } = await authenticateApiKey(deps.apiKeys, token);
+			return { keyId: principal.keyId, scope: principal.scope, user };
+		} catch {
+			return null;
+		}
+	}
+	const user = await getSessionUser(deps, headers);
+	return user ? { keyId: null, scope: null, user } : null;
 }
 
 /**
@@ -55,6 +115,8 @@ export function filterFrame(
 			return hasPermission(access, "players") ? message : null;
 		case "schedule":
 			return hasPermission(access, "schedules") ? message : null;
+		case "backupRecord":
+			return hasPermission(access, "backups") ? message : null;
 		case "job":
 			// v3 H7: raw provisioning output only for `settings` holders.
 			return hasPermission(access, "settings") || message.logAppend === ""
@@ -113,13 +175,19 @@ export function isAllowedOrigin(
 	});
 }
 
-/** Handle one browser frame; returns an error message to send back, if any. */
+/**
+ * Handle one browser frame; returns an error message to send back, if any.
+ * `checkKey` runs before any action (not for pings): it re-checks the API
+ * key behind the socket and returns false once the socket was closed.
+ */
 async function handleClientFrame(
 	deps: AppDeps,
 	serverId: string,
-	user: SessionUser,
-	raw: string
+	caller: SocketCaller,
+	raw: string,
+	checkKey: () => Promise<boolean>
 ): Promise<string | null> {
+	const { user } = caller;
 	if (raw.length === 0 || raw.length > MAX_CLIENT_FRAME) {
 		return null;
 	}
@@ -138,10 +206,14 @@ async function handleClientFrame(
 		return null;
 	}
 	try {
+		if (!(await checkKey())) {
+			return null;
+		}
 		// Re-check access/state on every action (membership may have changed).
-		const { access, server: current } = await loadServerAccess(
+		const { access, server: current } = await loadScopedServerAccess(
 			serverId,
-			user.id
+			user.id,
+			caller.scope
 		);
 		if (message.type === "power") {
 			if (!hasPermission(access, "power")) {
@@ -192,6 +264,94 @@ async function initialConsole(
 	}
 }
 
+interface KeyGuard {
+	/** Re-check the key now; false once the socket was closed. */
+	check: () => Promise<boolean>;
+	start: () => void;
+	stop: () => void;
+}
+
+/**
+ * v4 F3: keeps a socket opened with an API key honest. The key is
+ * re-checked before every action, every KEY_RECHECK_MS and at once when it
+ * changes (`bus.onKeyChange`): a deleted, disabled or expired key, or one
+ * no longer covering the server, closes the socket (`revoke`); a changed
+ * scope updates `caller.scope` and the socket's access. Null for sessions.
+ */
+function keyGuard(
+	deps: Pick<AppDeps, "apiKeys" | "bus">,
+	serverId: string,
+	caller: SocketCaller,
+	socket: {
+		isRevoked: () => boolean;
+		revoke: () => void;
+		setAccess: (access: ServerAccess) => void;
+	}
+): KeyGuard | null {
+	const { keyId, user } = caller;
+	if (!keyId) {
+		return null;
+	}
+	let timer: ReturnType<typeof setInterval> | null = null;
+	let off: (() => void) | null = null;
+	const check = async (): Promise<boolean> => {
+		if (socket.isRevoked()) {
+			return false;
+		}
+		const scope = await deps.apiKeys.currentScope(user.id, keyId);
+		if (socket.isRevoked()) {
+			return false;
+		}
+		if (!scope) {
+			socket.revoke();
+			return false;
+		}
+		if (JSON.stringify(scope) === JSON.stringify(caller.scope)) {
+			return true;
+		}
+		caller.scope = scope;
+		try {
+			const { access } = await loadScopedServerAccess(serverId, user.id, scope);
+			socket.setAccess(access);
+			return true;
+		} catch (error) {
+			if (toApiHttpError(error).status >= 500) {
+				throw error;
+			}
+			socket.revoke();
+			return false;
+		}
+	};
+	const recheck = () => {
+		check().catch((error) =>
+			log.warn("api key re-check failed", {
+				error: errorMessage(error),
+				serverId,
+			})
+		);
+	};
+	return {
+		check,
+		start: () => {
+			timer = setInterval(recheck, KEY_RECHECK_MS);
+			timer.unref?.();
+			off = deps.bus.onKeyChange((changed) => {
+				if (changed === keyId) {
+					recheck();
+				}
+			});
+		},
+		stop: () => {
+			if (timer) {
+				clearInterval(timer);
+				timer = null;
+			}
+			off?.();
+			off = null;
+		},
+	};
+}
+
 /** `GET /api/servers/:id/ws` — live panel socket. */
 export function createSocketRoutes(deps: AppDeps) {
 	const { bus, store } = deps;
@@ -210,16 +370,22 @@ export function createSocketRoutes(deps: AppDeps) {
 			if (!isAllowedOrigin(c.req.header("origin"), allowedOrigins)) {
 				return c.json(errorBody("forbidden", "Origin not allowed"), 403);
 			}
-			const user = await getSessionUser(deps, c.req.raw.headers);
-			if (!user) {
+			const caller = await socketCaller(
+				deps,
+				c.req.raw.headers,
+				c.req.query(WS_TICKET_QUERY_PARAM),
+				c.req.param("id")
+			);
+			if (!caller) {
 				return c.json(errorBody("unauthorized", "Sign in required"), 401);
 			}
 			try {
-				const { access, server } = await loadServerAccess(
+				const { access, server } = await loadScopedServerAccess(
 					c.req.param("id"),
-					user.id
+					caller.user.id,
+					caller.scope
 				);
-				c.set("socket", { access, server, user });
+				c.set("socket", { access, server, ...caller });
 			} catch (error) {
 				const http = toApiHttpError(error);
 				return c.json(errorBody(http.code, http.message), http.status);
@@ -229,6 +395,11 @@ export function createSocketRoutes(deps: AppDeps) {
 		upgradeWebSocket((c) => {
 			const context = c.get("socket") as SocketContext;
 			const { server, user } = context;
+			const caller: SocketCaller = {
+				keyId: context.keyId,
+				scope: context.scope,
+				user,
+			};
 			let { access } = context;
 			const serverId = server._id.toString();
 			let unsubscribe: (() => void) | null = null;
@@ -251,42 +422,69 @@ export function createSocketRoutes(deps: AppDeps) {
 					// Socket closing.
 				}
 			};
-			const onAccess = (ws: WSContext, next: ServerAccess | null) => {
+			let guard: KeyGuard | null = null;
+			const cleanup = () => {
+				unsubscribe?.();
+				unsubscribe = null;
+				guard?.stop();
+				guard = null;
+			};
+			const onAccess = (ws: WSContext, raw: ServerAccess | null) => {
+				const next =
+					raw && caller.scope ? apiKeyAccess(raw, caller.scope, serverId) : raw;
 				send(ws, { access: next, type: "access" });
 				if (next) {
 					access = next;
 					return;
 				}
 				revoked = true;
-				unsubscribe?.();
-				unsubscribe = null;
+				cleanup();
 				try {
 					ws.close(CLOSE_ACCESS_REMOVED, "access removed");
 				} catch {
 					// Already closed.
 				}
 			};
-
 			return {
 				onClose() {
-					unsubscribe?.();
-					unsubscribe = null;
+					cleanup();
 				},
 				onError() {
-					unsubscribe?.();
-					unsubscribe = null;
+					cleanup();
 				},
 				async onMessage(event, ws) {
 					if (revoked) {
 						return;
 					}
 					const raw = typeof event.data === "string" ? event.data : "";
-					const problem = await handleClientFrame(deps, serverId, user, raw);
+					const problem = await runAsActor(
+						{
+							actorType: caller.keyId ? "api_key" : "user",
+							keyId: caller.keyId,
+						},
+						() =>
+							handleClientFrame(
+								deps,
+								serverId,
+								caller,
+								raw,
+								async () => (await guard?.check()) ?? !revoked
+							)
+					);
 					if (problem) {
 						send(ws, { message: problem, type: "error" });
 					}
 				},
 				async onOpen(_event, ws) {
+					guard = keyGuard(deps, serverId, caller, {
+						isRevoked: () => revoked,
+						revoke: () => onAccess(ws, null),
+						setAccess: (next) => {
+							access = next;
+							send(ws, { access: next, type: "access" });
+						},
+					});
+					guard?.start();
 					unsubscribe = bus.subscribe(
 						serverId,
 						(message) => {

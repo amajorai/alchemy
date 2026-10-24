@@ -4,7 +4,12 @@ import { Card, useThemeColor } from "heroui-native";
 import { Pressable, Text, View } from "react-native";
 
 import { CopyAddress } from "@/components/copy-address";
-import { PowerChip, SharedChip, StatusChip } from "@/components/status-chip";
+import {
+	PowerChip,
+	SharedChip,
+	StatusChip,
+	TrialChip,
+} from "@/components/status-chip";
 import { useWakerLocations } from "@/hooks/use-waker-locations";
 import { isShared, wakesOnConnect } from "@/lib/api";
 import {
@@ -13,6 +18,19 @@ import {
 	planName,
 	statusMeta,
 } from "@/lib/format";
+import { trialChip } from "@/lib/server-extras";
+
+function serverCardLabel(server: GameServerDto, shared: boolean): string {
+	const parts = [server.name, statusMeta(server.status).label];
+	if (shared) {
+		parts.push("shared with you");
+	}
+	const trial = trialChip(server);
+	if (trial) {
+		parts.push(trial.accessibilityLabel);
+	}
+	return parts.join(", ");
+}
 
 export function ServerCard({
 	onPress,
@@ -29,7 +47,7 @@ export function ServerCard({
 
 	return (
 		<Pressable
-			accessibilityLabel={`${server.name}, ${statusMeta(server.status).label}${shared ? ", shared with you" : ""}`}
+			accessibilityLabel={serverCardLabel(server, shared)}
 			accessibilityRole="button"
 			className="active:opacity-80"
 			onPress={onPress}
@@ -56,14 +74,13 @@ export function ServerCard({
 						<PowerChip state={server.powerState} />
 					) : null}
 					{shared ? <SharedChip /> : null}
+					<TrialChip server={server} />
 					{server.status === "active" && !server.agentConnected ? (
 						<Text className="text-danger text-xs">Agent offline</Text>
 					) : null}
 				</View>
 				{wakesOnConnect(server, wakerLocations) ? (
-					<Text className="text-muted text-xs">
-						Wakes automatically when a player joins
-					</Text>
+					<Text className="text-muted text-xs">Wakes on join</Text>
 				) : null}
 				{pendingPlan ? (
 					<Text className="text-warning text-xs">

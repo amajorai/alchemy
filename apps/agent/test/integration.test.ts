@@ -7,6 +7,7 @@ import type {
 } from "@alchemy/shared/protocol";
 import { AGENT_CONNECT_PATH } from "@alchemy/shared/protocol";
 import type { Server, ServerWebSocket, Subprocess } from "bun";
+import { Client } from "ssh2";
 import { tempDir } from "./helpers";
 
 const AGENT_DIR = resolve(import.meta.dir, "..");
@@ -261,7 +262,16 @@ describe("agent integration (process runtime + fake game)", () => {
 			"disk-events",
 			"owned-reads",
 			"hardened-runtime",
+			"offsite-backups",
+			"worlds",
+			"sftp",
+			"agent-health",
+			"agent-requests",
 		]);
+		// Unbundled agents have no build id.
+		expect(hello.type === "hello" && hello.buildId).toBeUndefined();
+		// Process runtime: the egress policy cannot be checked.
+		expect(hello.type === "hello" && hello.egress).toBe("unknown");
 		expect(cp.authHeaders[0]).toEqual({
 			auth: `Bearer ${TOKEN}`,
 			id: SERVER_ID,
@@ -558,5 +568,87 @@ describe("agent integration (process runtime + fake game)", () => {
 		await rebooted.cp.waitFor(isState("running"), 20_000);
 		rebooted.agent.kill("SIGTERM");
 		expect(await rebooted.agent.exited).toBe(0);
+	}, 60_000);
+
+	test("v4: control features, health, SFTP through agent requests, worlds", async () => {
+		const { cp, gamePort } = await launch();
+		await cp.waitFor((m) => m.type === "hello");
+		const sftpPort = freePort();
+		cp.send({
+			config: {
+				...gameConfig(gamePort),
+				autoStart: false,
+				sftp: { enabled: true, port: sftpPort },
+			},
+			controlFeatures: ["agent-requests"],
+			protocolVersion: 1,
+			type: "welcome",
+		});
+		const health = await cp.waitFor(
+			(m) =>
+				m.type === "event" &&
+				m.payload.event === "health" &&
+				m.payload.sftp?.listening === true
+		);
+		expect(health.type === "event" && health.payload).toMatchObject({
+			egress: "unknown",
+			event: "health",
+			sftp: { listening: true, port: sftpPort, sessions: 0 },
+		});
+
+		const client = new Client();
+		const ready = new Promise<void>((resolveReady, reject) => {
+			client.on("ready", () => resolveReady()).on("error", reject);
+		});
+		client.connect({
+			host: "127.0.0.1",
+			hostVerifier: () => true,
+			password: "secret-password",
+			port: sftpPort,
+			username: "k7m2x9qa.mc-test",
+		});
+		const request = await cp.waitFor(
+			(m) => m.type === "request" && m.method === "sftp.auth"
+		);
+		expect(request.type === "request" && request.params).toEqual({
+			password: "secret-password",
+			remoteIp: "127.0.0.1",
+			username: "k7m2x9qa.mc-test",
+		});
+		cp.send({
+			id: request.type === "request" ? request.id : "",
+			ok: true,
+			result: {
+				maxSessionSeconds: 600,
+				ok: true,
+				permissions: { read: true, write: false },
+				userId: "usr_1",
+			},
+			type: "response",
+		});
+		await ready;
+		const status = await cp.rpc("sftp.status", {});
+		expect(status.result).toMatchObject({ listening: true, sessions: 1 });
+		const closed = new Promise<void>((resolveClosed) =>
+			client.on("close", () => resolveClosed())
+		);
+		const revoked = await cp.rpc("sftp.revoke", { userIds: ["usr_1"] });
+		expect(revoked.result).toEqual({ closed: 1 });
+		await closed;
+
+		const worlds = await cp.rpc("world.list", {});
+		expect(worlds.ok).toBe(true);
+		expect(worlds.result).toMatchObject({ active: null, worlds: [] });
+
+		// Disabling SFTP stops the listener.
+		cp.send({
+			id: "apply1",
+			method: "config.apply",
+			params: { config: { ...gameConfig(gamePort), autoStart: false } },
+			type: "rpc",
+		});
+		await cp.waitFor((m) => m.type === "rpc_result" && m.id === "apply1");
+		const after = await cp.rpc("sftp.status", {});
+		expect(after.result).toMatchObject({ listening: false });
 	}, 60_000);
 });

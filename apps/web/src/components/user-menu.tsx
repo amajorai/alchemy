@@ -12,7 +12,14 @@ import {
 } from "@alchemy/ui/components/dropdown-menu";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useQueryClient } from "@tanstack/react-query";
-import { CreditCard, LayoutDashboard, LogOut } from "lucide-react";
+import {
+	CreditCard,
+	HardDriveUpload,
+	KeyRound,
+	LayoutDashboard,
+	LogOut,
+	Shield,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback } from "react";
@@ -20,7 +27,7 @@ import { toast } from "sonner";
 
 import { authClient } from "@/lib/auth-client";
 import { routes } from "@/lib/routes";
-import { useBillingEnabled } from "@/lib/use-billing";
+import { useAccount, useBillingEnabled, useFeatures } from "@/lib/use-billing";
 
 export default function UserMenu() {
 	const router = useRouter();
@@ -28,6 +35,8 @@ export default function UserMenu() {
 	const queryClient = useQueryClient();
 	const { data: session, isPending } = authClient.useSession();
 	const billingEnabled = useBillingEnabled();
+	const account = useAccount(Boolean(session));
+	const features = useFeatures();
 
 	const openBillingPortal = useCallback(async () => {
 		try {
@@ -115,6 +124,21 @@ export default function UserMenu() {
 					{billingEnabled ? (
 						<DropdownMenuItem onClick={openBillingPortal}>
 							<CreditCard /> Billing
+						</DropdownMenuItem>
+					) : null}
+					{account.data ? (
+						<DropdownMenuItem render={<Link href={routes.accountApiKeys} />}>
+							<KeyRound /> API keys
+						</DropdownMenuItem>
+					) : null}
+					{account.data && features.sftp ? (
+						<DropdownMenuItem render={<Link href={routes.accountSftp} />}>
+							<HardDriveUpload /> SFTP
+						</DropdownMenuItem>
+					) : null}
+					{account.data?.isAdmin ? (
+						<DropdownMenuItem render={<Link href={routes.admin} />}>
+							<Shield /> Operator
 						</DropdownMenuItem>
 					) : null}
 				</DropdownMenuGroup>

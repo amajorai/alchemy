@@ -17,6 +17,7 @@ import {
 	type ServerAccess,
 } from "@alchemy/shared/permissions";
 import type { PlanId } from "@alchemy/shared/plans";
+import { TRIAL } from "@alchemy/shared/plans";
 import {
 	type ScheduleCreator,
 	type ScheduleDto,
@@ -35,18 +36,55 @@ import { maskVariables } from "./variables";
 type WithId<T> = T & { _id: { toString: () => string } };
 
 export interface ConnectAddressOptions {
-	/** Hetzner DNS zone (GS_DNS_ZONE); when set the address is `<slug>.<zone>:<port>`. */
+	/** Hetzner DNS zone (GS_DNS_ZONE); when set the address is `<label|slug>.<zone>:<port>`. */
 	dnsZone?: string | null;
 }
 
 export interface GameServerDtoOptions extends ConnectAddressOptions {
 	/** The calling user's access (F5); defaults to the owner's. */
 	access?: ServerAccess;
+	/**
+	 * v4 F4: build id of the current agent bundle; when set, a connected
+	 * agent with another build is reported as `agentOutdated`.
+	 */
+	agentBuildId?: string | null;
+}
+
+type AddressFields = Pick<
+	GameServerFields,
+	"gameId" | "ipv4" | "localPort" | "slug"
+> &
+	Partial<Pick<GameServerFields, "customDomains" | "subdomain">>;
+
+/** `<label|slug>.<zone>` (v4 F5), or null without a DNS zone. */
+export function platformHostname(
+	server: Pick<GameServerFields, "slug"> &
+		Partial<Pick<GameServerFields, "subdomain">>,
+	dnsZone: string | null | undefined
+): string | null {
+	if (!dnsZone) {
+		return null;
+	}
+	return `${server.subdomain || server.slug}.${dnsZone}`;
+}
+
+/** Host players connect to: a verified custom domain, the platform hostname, else the IP. */
+export function connectHost(
+	server: AddressFields,
+	options: ConnectAddressOptions = {}
+): string | null {
+	const verified = (server.customDomains ?? []).find(
+		(domain) => domain.status === "verified"
+	);
+	if (verified) {
+		return verified.host;
+	}
+	return platformHostname(server, options.dnsZone) ?? server.ipv4 ?? null;
 }
 
 /** Public address players connect to, or null when the server has no address yet. */
 export function connectAddress(
-	server: Pick<GameServerFields, "gameId" | "ipv4" | "localPort" | "slug">,
+	server: AddressFields,
 	options: ConnectAddressOptions = {}
 ): string | null {
 	if (server.localPort) {
@@ -55,12 +93,7 @@ export function connectAddress(
 	const game = getGame(server.gameId);
 	const port =
 		game?.ports.find((p) => p.name === "game")?.port ?? game?.ports[0]?.port;
-	let host: string | null = null;
-	if (options.dnsZone) {
-		host = `${server.slug}.${options.dnsZone}`;
-	} else if (server.ipv4) {
-		host = server.ipv4;
-	}
+	const host = connectHost(server, options);
 	if (!host) {
 		return null;
 	}
@@ -76,12 +109,16 @@ export function toGameServerDto(
 	options: GameServerDtoOptions = {}
 ): GameServerDto {
 	return {
+		...v4Fields(server, options),
 		access: options.access ?? OWNER_ACCESS,
 		agentConnected: Boolean(server.agentConnected),
-		autoHibernate: {
-			enabled: server.autoHibernate?.enabled ?? true,
-			idleMinutes: server.autoHibernate?.idleMinutes ?? 15,
-		},
+		// v4 F10: trial servers always auto-hibernate after TRIAL.idleMinutes.
+		autoHibernate: server.trial?.active
+			? { enabled: true, idleMinutes: TRIAL.idleMinutes }
+			: {
+					enabled: server.autoHibernate?.enabled ?? true,
+					idleMinutes: server.autoHibernate?.idleMinutes ?? 15,
+				},
 		autoWake: { enabled: server.autoWake?.enabled ?? false },
 		billing: {
 			currentPeriodEnd: iso(server.billing?.currentPeriodEnd),
@@ -106,6 +143,78 @@ export function toGameServerDto(
 		statusMessage: server.statusMessage ?? null,
 		updatedAt: iso(server.updatedAt) ?? new Date(0).toISOString(),
 		variables: maskVariables(server.gameId, server.variables),
+	};
+}
+
+/** The optional v4 fields of `GameServerDto` (F4, F5, F9, F10, F12, F13). */
+function v4Fields(
+	server: WithId<GameServerFields>,
+	options: GameServerDtoOptions
+): Pick<
+	GameServerDto,
+	| "agentOutdated"
+	| "extraPorts"
+	| "platformHostname"
+	| "publicStatus"
+	| "sftpEnabled"
+	| "subdomain"
+	| "trial"
+> {
+	const buildId = server.agent?.buildId ?? null;
+	return {
+		...(options.agentBuildId && server.agentConnected
+			? { agentOutdated: buildId !== options.agentBuildId }
+			: {}),
+		extraPorts: (server.extraPorts ?? []).map((port) => ({
+			label: port.label,
+			port: port.port,
+			preset: port.preset ?? null,
+			protocol: port.protocol,
+		})),
+		platformHostname: platformHostname(server, options.dnsZone),
+		publicStatus: {
+			enabled: Boolean(server.publicStatus?.enabled),
+			publicWake: Boolean(server.publicStatus?.publicWake),
+			showPlayerNames: Boolean(server.publicStatus?.showPlayerNames),
+		},
+		sftpEnabled: Boolean(server.sftpEnabled),
+		subdomain: server.subdomain ?? null,
+		trial: trialDto(server),
+	};
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * `GameServerDto.trial` (v4 F10): null for paid servers. The deletion date
+ * is shown only from the warning on (TRIAL.deletionWarningDays before, when
+ * the owner is also emailed), so a freshly hibernated trial server does not
+ * read as "scheduled for deletion" for a month.
+ */
+export function trialDto(
+	server: Pick<GameServerFields, "status" | "trial">,
+	now: number = Date.now()
+): GameServerDto["trial"] {
+	const { trial } = server;
+	if (!trial?.active) {
+		return null;
+	}
+	const idle = server.status === "hibernated" || server.status === "suspended";
+	const anchor = trial.lastActiveAt
+		? new Date(trial.lastActiveAt).getTime()
+		: null;
+	const deletionAt =
+		idle && anchor !== null ? anchor + TRIAL.inactiveDeleteDays * DAY_MS : null;
+	const warned =
+		deletionAt !== null &&
+		(Boolean(trial.deletionWarnedAt) ||
+			deletionAt - now <= TRIAL.deletionWarningDays * DAY_MS);
+	return {
+		deletionScheduledAt:
+			warned && deletionAt !== null ? new Date(deletionAt).toISOString() : null,
+		freeHoursRemaining:
+			Math.max(0, Math.floor(((trial.freeMinutesRemaining ?? 0) / 60) * 10)) /
+			10,
 	};
 }
 
@@ -169,6 +278,9 @@ export function toJobSummaryDto(
 	};
 	if (job.errorClass) {
 		dto.errorClass = job.errorClass;
+	}
+	if (job.scope === "network") {
+		dto.scope = "network";
 	}
 	if (options.includeLogTail) {
 		dto.logTail = job.logTail || jobLogTail(job.log ?? "");

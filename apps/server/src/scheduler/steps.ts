@@ -15,6 +15,7 @@ import type { BillingService } from "../billing/service";
 import { toApiHttpError } from "../lib/errors";
 import type { JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
+import type { OffsiteBackupService } from "../services/offsite-backups";
 import { performPower, queueHibernate, queueWake } from "../services/power";
 import type { ServerStore } from "../services/server-store";
 import type { TunnelHub } from "../tunnel/hub";
@@ -28,6 +29,8 @@ export interface StepDeps {
 		TunnelHub,
 		"call" | "hasFeature" | "isConnected" | "waitForConnection"
 	>;
+	/** v4 F2: offsite copies of backup steps with `offsite: true`. */
+	offsite?: Pick<OffsiteBackupService, "enabled" | "rotateSchedule" | "upload">;
 	queue: JobQueue;
 	store: ServerStore;
 }
@@ -347,7 +350,10 @@ async function runBackupStep(
 			`Backup "${name}" failed${backup.error ? `: ${backup.error}` : ""}`
 		);
 	}
-	const summary = `${name} (${Math.round(backup.sizeBytes / 1024 / 1024)} MiB)`;
+	let summary = `${name} (${Math.round(backup.sizeBytes / 1024 / 1024)} MiB)`;
+	if (step.offsite) {
+		summary += await copyOffsite(deps, schedule, backup.id, step.keepLast);
+	}
 	if (rotateId === undefined || step.keepLast === undefined) {
 		return summary;
 	}
@@ -355,6 +361,41 @@ async function runBackupStep(
 	return removed > 0
 		? `${summary}; removed ${removed} older backup${removed === 1 ? "" : "s"} of this schedule`
 		: summary;
+}
+
+/** v4 F2: copy a scheduled backup offsite (rotating the schedule's copies). */
+async function copyOffsite(
+	deps: StepDeps,
+	schedule: RunnableSchedule,
+	backupId: string,
+	keepLast: number | undefined
+): Promise<string> {
+	if (!deps.offsite?.enabled) {
+		throw new StepFailure(
+			"Offsite backups are not configured on this platform"
+		);
+	}
+	try {
+		await deps.offsite.upload(schedule.serverId, backupId, {
+			reason: "schedule",
+			...(schedule.id ? { scheduleId: schedule.id } : {}),
+		});
+	} catch (error) {
+		throw new StepFailure(
+			`Offsite copy failed: ${toApiHttpError(error).message}`
+		);
+	}
+	if (schedule.id && keepLast !== undefined) {
+		const removed = await deps.offsite.rotateSchedule(
+			schedule.serverId,
+			schedule.id,
+			keepLast
+		);
+		return removed > 0
+			? `; copied offsite (removed ${removed} older offsite cop${removed === 1 ? "y" : "ies"})`
+			: "; copied offsite";
+	}
+	return "; copied offsite";
 }
 
 async function runStep(

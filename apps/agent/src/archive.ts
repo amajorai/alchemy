@@ -136,9 +136,9 @@ async function listMembers(
 
 export interface ExtractOptions {
 	archive: string;
+	destination: string;
 	/** Archive format when the extension does not tell (`.mcworld` is a zip). */
 	kind?: ArchiveKind;
-	destination: string;
 	/** Override the size/entry limits (tests); defaults to {@link extractLimits}. */
 	limits?: ArchiveLimits;
 	/** Real path of the data root; the staging dir is created directly inside it. */

@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { api } from "@/lib/api";
+import { READY_IN } from "@/lib/copy";
 import { errorMessage } from "@/lib/errors";
 import {
 	POWER_DONE_LABELS,
@@ -68,7 +69,7 @@ export function usePanelActions(server: GameServerDto) {
 		onError: (error) => toast.error(`Wake failed: ${errorMessage(error)}`),
 		onSuccess: (next) => {
 			setServer(next);
-			toast.success("Waking up — your VM is being recreated from its volume");
+			toast.success(`Waking up. Ready in ${READY_IN}.`);
 		},
 	});
 
@@ -77,7 +78,7 @@ export function usePanelActions(server: GameServerDto) {
 		onError: (error) => toast.error(`Hibernate failed: ${errorMessage(error)}`),
 		onSuccess: (next) => {
 			setServer(next);
-			toast.success("Hibernating — the world is saved to your volume");
+			toast.success("Hibernating. The world is saved first.");
 		},
 	});
 
@@ -86,7 +87,7 @@ export function usePanelActions(server: GameServerDto) {
 		onError: (error) => toast.error(`Redeploy failed: ${errorMessage(error)}`),
 		onSuccess: (next) => {
 			setServer(next);
-			toast.success("Redeploy queued — your VM is being recreated");
+			toast.success("Redeploy queued. Your server is being rebuilt.");
 		},
 	});
 

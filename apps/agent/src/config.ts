@@ -5,8 +5,18 @@ import { AGENT_VERSION } from "./version";
 const HTTP_URL = /^https?:\/\//i;
 const TRAILING_SLASHES = /\/+$/;
 
+const BooleanFlag = z
+	.enum(["true", "false", "1", "0"])
+	.default("false")
+	.transform((value) => value === "true" || value === "1");
+
 const EnvSchema = z
 	.object({
+		/**
+		 * v4 F2, dev/MinIO only: accept plain-http presigned backup URLs to
+		 * loopback or private hosts.
+		 */
+		AGENT_ALLOW_INSECURE_BACKUP_URLS: BooleanFlag,
 		AGENT_BACKUP_DIR: z.string().min(1).default("/mnt/gamevol/backups"),
 		AGENT_CONTROL_PLANE_URL: z
 			.string()
@@ -25,12 +35,15 @@ const EnvSchema = z
 		 * v3 H5 production flag: only run images pinned by digest
 		 * (`repo@sha256:…`) and never fall back to a cached tag.
 		 */
-		AGENT_REQUIRE_IMAGE_DIGEST: z
-			.enum(["true", "false", "1", "0"])
-			.default("false")
-			.transform((value) => value === "true" || value === "1"),
+		AGENT_REQUIRE_IMAGE_DIGEST: BooleanFlag,
 		AGENT_RUNTIME: z.enum(["docker", "process"]).default("docker"),
 		AGENT_SERVER_ID: z.string().min(1),
+		/**
+		 * v4 F9: directory of the SFTP host key (default: the state dir; the
+		 * launcher in service.ts mirrors it to the Volume so the key survives
+		 * hibernation and VM replacement).
+		 */
+		AGENT_SFTP_HOST_KEY_DIR: z.string().min(1).optional(),
 		AGENT_STATE_DIR: z.string().min(1).default("/var/lib/alchemy-agent"),
 		AGENT_STATS_INTERVAL_MS: z.coerce
 			.number()
@@ -52,6 +65,8 @@ const EnvSchema = z
 
 export interface AgentConfigShape {
 	agentVersion: string;
+	/** Accept http presigned backup URLs to private hosts (v4 F2, dev only). */
+	allowInsecureBackupUrls: boolean;
 	/** Absolute directory holding backup archives + metadata sidecars. */
 	backupDir: string;
 	/** http(s) base URL of the control plane. */
@@ -67,6 +82,8 @@ export interface AgentConfigShape {
 	requireImageDigest: boolean;
 	runtime: "docker" | "process";
 	serverId: string;
+	/** Absolute directory of the SFTP host key (v4 F9). */
+	sftpHostKeyDir: string;
 	/** Absolute directory for persisted agent state (last config, desired power state). */
 	stateDir: string;
 	statsIntervalMs: number;
@@ -94,11 +111,17 @@ export function parseAgentConfig(
 		throw new Error(`Invalid agent configuration: ${issues}`);
 	}
 	const e = parsed.data;
+	const dataDir = resolve(e.AGENT_DATA_DIR);
+	const stateDir = resolve(e.AGENT_STATE_DIR);
+	const sftpHostKeyDir = e.AGENT_SFTP_HOST_KEY_DIR
+		? resolve(e.AGENT_SFTP_HOST_KEY_DIR)
+		: stateDir;
 	return {
 		agentVersion: AGENT_VERSION,
+		allowInsecureBackupUrls: e.AGENT_ALLOW_INSECURE_BACKUP_URLS,
 		backupDir: resolve(e.AGENT_BACKUP_DIR),
 		controlPlaneUrl: e.AGENT_CONTROL_PLANE_URL.replace(TRAILING_SLASHES, ""),
-		dataDir: resolve(e.AGENT_DATA_DIR),
+		dataDir,
 		logLevel: e.AGENT_LOG_LEVEL,
 		metadataUrl:
 			e.AGENT_METADATA_URL === ""
@@ -108,7 +131,8 @@ export function parseAgentConfig(
 		requireImageDigest: e.AGENT_REQUIRE_IMAGE_DIGEST,
 		runtime: e.AGENT_RUNTIME,
 		serverId: e.AGENT_SERVER_ID,
-		stateDir: resolve(e.AGENT_STATE_DIR),
+		sftpHostKeyDir,
+		stateDir,
 		statsIntervalMs: e.AGENT_STATS_INTERVAL_MS,
 		token: e.AGENT_TOKEN,
 	};

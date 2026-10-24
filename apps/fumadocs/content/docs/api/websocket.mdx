@@ -8,8 +8,11 @@ icon: Radio
 GET /api/servers/:id/ws   (WebSocket upgrade)
 ```
 
-Authentication works the same way as REST: the Better Auth session cookie, or
-`Authorization: Bearer <token>`. Browsers must connect from an allowed origin
+Authentication works the same way as REST: the Better Auth session cookie,
+`Authorization: Bearer <token>`, or an API key (`Authorization: Bearer agc_…`).
+Browsers, which can't set headers on a WebSocket, can instead pass a single-use
+ticket from [`POST /api/ws-ticket`](/docs/api/api-keys#websocket-tickets):
+`/api/servers/:id/ws?ticket=wst_…`. Browsers must connect from an allowed origin
 (`CORS_ORIGIN` / `CORS_EXTRA_ORIGINS`). The API's own origin (`PUBLIC_API_URL` / `BETTER_AUTH_URL`)
 is also accepted: React Native's WebSocket sets `Origin` to the socket URL's origin,
 so the mobile app connects with it. Clients that send no `Origin` header, such as
@@ -32,7 +35,8 @@ type ServerSocketMessage =
   | { type: "players"; players: PlayersSnapshot }        // player list changed
   | { type: "schedule"; schedule: ScheduleDto }          // a schedule changed or its run progressed
   | { type: "access"; access: ServerAccess | null }      // your permissions changed; null = removed
-  | { type: "disk"; level: 85 | 95 | 98 | null; usedPct: number; at: string }; // disk threshold crossed
+  | { type: "disk"; level: 85 | 95 | 98 | null; usedPct: number; at: string } // disk threshold crossed
+  | { type: "backupRecord"; record: BackupRecordDto; deleted: boolean };     // v4: local/offsite backup changed
 ```
 
 ### Permissions
@@ -45,6 +49,7 @@ the caller's [permissions](/docs/api#permissions):
 | `console`, `init.consoleLines` | `console.read` (otherwise `consoleLines` is `[]` and `console` frames aren't sent) |
 | `players` | `players` |
 | `schedule` | `schedules` |
+| `backupRecord` | `backups` |
 | `job` log lines (`logAppend`) | `settings` or owner (others get the status change with `logAppend: ""`) |
 | `stats`, `power`, `server`, `install`, `job`, `backup`, `error`, `access`, `disk` | any access |
 
@@ -53,6 +58,16 @@ owner changes a member's permissions, the member's sockets get an `access` frame
 with the new access. When the membership is removed, the frame has
 `access: null` and the server closes the socket with code **4403**; don't
 reconnect.
+
+Ignore frame types you don't know. New versions of the API add frames (v4 added
+`backupRecord`), and the official clients drop unknown ones.
+
+### Backup records
+
+`backupRecord` carries the merged [backup](/docs/api/backups) entry whenever one
+changes: created, uploaded offsite, fetched back for a restore, expired or deleted
+(`deleted: true`). The older `backup` frame is still sent for the progress of the
+local archive.
 
 ### Disk frames
 

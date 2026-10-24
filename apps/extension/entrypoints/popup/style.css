@@ -177,6 +177,11 @@ button:disabled {
 	color: var(--muted);
 }
 
+.server-footer {
+	padding-top: 6px;
+	border-top: 1px solid var(--border);
+}
+
 .badge {
 	flex-shrink: 0;
 	padding: 1px 8px;

@@ -67,3 +67,72 @@ export function isTransitional(status: ServerStatus): boolean {
 		status === "deleting"
 	);
 }
+
+/**
+ * Remaining hours below which the trial chip turns yellow. Mirrors
+ * `TRIAL_LOW_HOURS_THRESHOLD` in `@alchemy/shared/plans` (kept local so the
+ * popup does not bundle zod; a test checks they match).
+ */
+export const TRIAL_LOW_HOURS = 2;
+
+/** "12 h", "1.5 h", "45 min", "0 h" (rounded down). */
+export function formatHoursShort(hours: number): string {
+	if (!Number.isFinite(hours) || hours <= 0) {
+		return "0 h";
+	}
+	if (hours < 1) {
+		return `${Math.max(1, Math.floor(hours * 60))} min`;
+	}
+	const whole = Math.floor(hours * 10) / 10;
+	return `${Number.isInteger(whole) ? whole : whole.toFixed(1)} h`;
+}
+
+/**
+ * Chip for free-trial servers (v4 F10): hours left, yellow when low, red when
+ * used up or the server is scheduled for deletion. Null for paid servers and
+ * DTOs from older APIs (no `trial`). Validated by hand: `trial` may be
+ * anything an older or newer API sends.
+ */
+export function trialBadge(
+	server: Pick<GameServerDto, "trial">
+): { label: string; title: string; tone: Tone } | null {
+	const trial: unknown = server.trial;
+	if (typeof trial !== "object" || trial === null) {
+		return null;
+	}
+	const { deletionScheduledAt, freeHoursRemaining } = trial as {
+		deletionScheduledAt?: unknown;
+		freeHoursRemaining?: unknown;
+	};
+	if (typeof freeHoursRemaining !== "number") {
+		return null;
+	}
+	if (typeof deletionScheduledAt === "string" && deletionScheduledAt) {
+		return {
+			label: "Free · deletion scheduled",
+			title: "Unused free server: start it or upgrade to keep it",
+			tone: "red",
+		};
+	}
+	if (freeHoursRemaining <= 0) {
+		return {
+			label: "Free · 0 h left",
+			title: "Free hours used up: upgrade in the panel to wake",
+			tone: "red",
+		};
+	}
+	const left = formatHoursShort(freeHoursRemaining);
+	return {
+		label: `Free · ${left} left`,
+		title: `Free trial: ${left} of running time left`,
+		tone: freeHoursRemaining < TRIAL_LOW_HOURS ? "yellow" : "gray",
+	};
+}
+
+/** Card footer while asleep: "Wakes on join" when a join wakes the server (v4 U10). */
+export function sleepFooter(
+	server: Pick<GameServerDto, "status">,
+	wakesOnJoin: boolean
+): string | null {
+	return server.status === "hibernated" && wakesOnJoin ? "Wakes on join" : null;
+}

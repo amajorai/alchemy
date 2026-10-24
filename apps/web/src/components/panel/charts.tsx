@@ -145,3 +145,108 @@ export function MeterBar({
 		</div>
 	);
 }
+
+/** Path for a series with gaps: each run of non-null values is its own segment. */
+export function buildGappedPath(
+	values: readonly (number | null)[],
+	max: number,
+	height: number
+): string {
+	if (values.length === 0) {
+		return "";
+	}
+	const safeMax = max > 0 ? max : 1;
+	const step = values.length > 1 ? VIEW_WIDTH / (values.length - 1) : 0;
+	const parts: string[] = [];
+	let drawing = false;
+	for (const [index, value] of values.entries()) {
+		if (value === null) {
+			drawing = false;
+			continue;
+		}
+		const ratio = Math.min(1, Math.max(0, value / safeMax));
+		const x = values.length > 1 ? index * step : VIEW_WIDTH / 2;
+		const y = height - 1 - ratio * (height - 2);
+		parts.push(`${drawing ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`);
+		drawing = true;
+	}
+	return parts.join(" ");
+}
+
+/**
+ * Metrics history chart (v4 F11), monochrome: the average as a solid
+ * foreground line, the bucket maximum as a thin grey line behind it.
+ */
+export function HistoryChart({
+	avg,
+	max,
+	top,
+	height = 64,
+	label,
+	className,
+}: {
+	avg: readonly (number | null)[];
+	max?: readonly (number | null)[];
+	/** Y-axis maximum. */
+	top: number;
+	height?: number;
+	label: string;
+	className?: string;
+}) {
+	const avgPath = buildGappedPath(avg, top, height);
+	const maxPath = max ? buildGappedPath(max, top, height) : "";
+	return (
+		<svg
+			aria-label={label}
+			className={cn("block w-full overflow-visible", className)}
+			preserveAspectRatio="none"
+			role="img"
+			style={{ height }}
+			viewBox={`0 0 ${VIEW_WIDTH} ${height}`}
+		>
+			{[0.25, 0.5, 0.75].map((fraction) => (
+				<line
+					key={fraction}
+					stroke="currentColor"
+					strokeOpacity="0.06"
+					vectorEffect="non-scaling-stroke"
+					x1="0"
+					x2={VIEW_WIDTH}
+					y1={height * fraction}
+					y2={height * fraction}
+				/>
+			))}
+			<line
+				stroke="currentColor"
+				strokeOpacity="0.14"
+				vectorEffect="non-scaling-stroke"
+				x1="0"
+				x2={VIEW_WIDTH}
+				y1={height - 0.5}
+				y2={height - 0.5}
+			/>
+			{maxPath ? (
+				<path
+					className="text-muted-foreground"
+					d={maxPath}
+					fill="none"
+					stroke="currentColor"
+					strokeOpacity="0.7"
+					strokeWidth="1"
+					vectorEffect="non-scaling-stroke"
+				/>
+			) : null}
+			{avgPath ? (
+				<path
+					className="text-foreground"
+					d={avgPath}
+					fill="none"
+					stroke="currentColor"
+					strokeLinejoin="round"
+					strokeWidth="1.5"
+					vectorEffect="non-scaling-stroke"
+				/>
+			) : null}
+		</svg>
+	);
+}

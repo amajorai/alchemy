@@ -1,24 +1,32 @@
 import { createAuth } from "@alchemy/auth";
 import { createPolarClient } from "@alchemy/auth/lib/payments";
 import { createDb, syncIndexes } from "@alchemy/db";
+import { agentBuildId } from "@alchemy/infra/bundle-hash";
 import { MAX_CONCURRENT_UPLOADS_PER_USER } from "@alchemy/shared/api";
 import { WAKE_REQUESTS_PER_MINUTE } from "@alchemy/shared/waker";
 import { BillingService } from "./billing/service";
 import { type AppConfig, loadConfig } from "./config";
 import { ENV } from "./env.server";
-
+import { createFeatureServices } from "./feature-services";
 import { createResendTransport, createVerificationSender } from "./lib/email";
+import { createLogger, errorMessage } from "./lib/logger";
 import { TokenBucketLimiter } from "./lib/rate-limit";
 import { UploadSlots } from "./lib/upload-slots";
 import { Notifier } from "./notifications/notifier";
 import { JobQueue } from "./provisioner/queue";
 import { ServerBus } from "./realtime/bus";
 import { Scheduler } from "./scheduler/scheduler";
+import { ApiKeyService } from "./services/api-keys";
 import { ModrinthClient } from "./services/modrinth";
 import { ServerStore } from "./services/server-store";
-import { createAgentHooks } from "./tunnel/agent-hooks";
+import {
+	type AgentHookObservers,
+	createAgentHooks,
+} from "./tunnel/agent-hooks";
 import { TunnelHub } from "./tunnel/hub";
 import type { AppDeps } from "./types";
+
+const log = createLogger("services");
 
 /** Wire every long-lived service. Connects to MongoDB. */
 export async function createServices(
@@ -28,7 +36,20 @@ export async function createServices(
 	await syncIndexes();
 
 	const bus = new ServerBus();
-	const store = new ServerStore(bus, { dnsZone: config.dnsZone });
+	// v4 F4: the build agents are compared against (outdated detection).
+	if (!config.agentBuildId) {
+		try {
+			config.agentBuildId = agentBuildId(config.repoRoot);
+		} catch (error) {
+			log.warn("agent build id unavailable; outdated detection is off", {
+				error: errorMessage(error),
+			});
+		}
+	}
+	const store = new ServerStore(bus, {
+		agentBuildId: config.agentBuildId,
+		dnsZone: config.dnsZone,
+	});
 	const queue = new JobQueue();
 	const polar = config.polarAccessToken
 		? createPolarClient({
@@ -68,16 +89,24 @@ export async function createServices(
 		}
 	);
 	let hub: TunnelHub | null = null;
+	const observers: AgentHookObservers = {};
 	hub = new TunnelHub(
 		createAgentHooks({
 			bus,
 			getHub: () => hub as TunnelHub,
+			observers,
 			queue,
 			secret: config.betterAuthSecret,
 			store,
 		})
 	);
+	const features = createFeatureServices(
+		{ billing, bus, config, email, hub, queue, store },
+		observers
+	);
 	return {
+		...features,
+		apiKeys: ApiKeyService.fromAuth(auth),
 		auth,
 		billing,
 		bus,
@@ -95,7 +124,14 @@ export async function createServices(
 			webUrl: config.publicWebUrl,
 		}),
 		queue,
-		scheduler: new Scheduler({ billing, bus, hub, queue, store }),
+		scheduler: new Scheduler({
+			billing,
+			bus,
+			hub,
+			offsite: features.offsite,
+			queue,
+			store,
+		}),
 		store,
 		uploads: new UploadSlots(MAX_CONCURRENT_UPLOADS_PER_USER),
 	};
@@ -103,6 +139,8 @@ export async function createServices(
 
 const HOUR_SECONDS = 3600;
 const AUTH_FAILURES_PER_MINUTE = 10;
+/** v4 F5: subdomain availability checks per user and minute. */
+const SUBDOMAIN_CHECKS_PER_MINUTE = 30;
 
 /** Per-key token buckets (in-memory; one API instance). */
 export function createLimits(): AppDeps["limits"] {
@@ -125,6 +163,10 @@ export function createLimits(): AppDeps["limits"] {
 		notificationTests: new TokenBucketLimiter({
 			capacity: 5,
 			refillPerSecond: 5 / 60,
+		}),
+		subdomains: new TokenBucketLimiter({
+			capacity: SUBDOMAIN_CHECKS_PER_MINUTE,
+			refillPerSecond: SUBDOMAIN_CHECKS_PER_MINUTE / 60,
 		}),
 		wake: new TokenBucketLimiter({
 			capacity: WAKE_REQUESTS_PER_MINUTE,
