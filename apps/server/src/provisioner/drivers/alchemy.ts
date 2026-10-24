@@ -116,6 +116,23 @@ const NUMERIC_ID = /^[1-9]\d{0,11}$/;
 const SERVER_TYPE = /^[a-z]{2,4}\d{1,3}$/;
 
 /**
+ * v5 B1 shrank plan Volumes: a Volume that exists without a recorded size
+ * is floored at its pre-v5 size (`volumeFloorGb`) so it never shrinks.
+ */
+export function volumeFloorFor(
+	ctx: Pick<DriverContext, "action" | "server">
+): number {
+	return volumeFloorGb({
+		planId: ctx.server.planId,
+		storedVolumeGb: ctx.server.hetzner?.volumeGb,
+		volumeExists:
+			ctx.action !== "deploy" ||
+			Boolean(ctx.server.hetzner?.volumeId) ||
+			typeof ctx.server.hetzner?.volumeGb === "number",
+	});
+}
+
+/**
  * v5 B2: whether the server's stack gets a Floating IP: the platform
  * allows them (`GS_STABLE_IP` not "false") and the server has the Static
  * IP add-on (pre-v5 servers have it; trials never do).
@@ -279,16 +296,7 @@ export class AlchemyDriver implements ProvisionDriver {
 			hcloudToken: this.options.hcloudToken,
 			repoRoot: this.options.repoRoot,
 			stage,
-			// v5 B1 shrank plan Volumes: a Volume that exists without a recorded
-			// size is floored at its pre-v5 size so it is never shrunk.
-			volumeGbFloor: volumeFloorGb({
-				planId: ctx.server.planId,
-				storedVolumeGb: ctx.server.hetzner?.volumeGb,
-				volumeExists:
-					ctx.action !== "deploy" ||
-					Boolean(ctx.server.hetzner?.volumeId) ||
-					typeof ctx.server.hetzner?.volumeGb === "number",
-			}),
+			volumeGbFloor: volumeFloorFor(ctx),
 		});
 		ctx.log(
 			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`

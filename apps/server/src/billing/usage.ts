@@ -255,8 +255,9 @@ export class UsageMeter {
 					id: `${server._id.toString()}:${advance.to.getTime()}`,
 					minutes: advance.minutes,
 					planId: server.planId ?? null,
-					// v5 B2: the Floating IP exists in every billed state.
-					staticIp: serverStaticIp(server),
+					// v5 B2: the add-on is billed in every state while on. Pre-v5
+					// servers (no stored flag) keep their Floating IP free.
+					staticIp: server.staticIp === true && serverStaticIp(server),
 					state,
 					userId: server.userId,
 				},

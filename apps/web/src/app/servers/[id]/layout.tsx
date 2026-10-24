@@ -6,8 +6,12 @@ import { AuthGuard } from "@/components/auth-guard";
 import Loader from "@/components/loader";
 import { ServerPanelShell } from "@/components/panel/server-panel-shell";
 import { authClient } from "@/lib/auth-client";
+import { NO_INDEX } from "@/lib/site";
 
-export const metadata: Metadata = { title: "Server panel" };
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Server panel",
+};
 
 const SESSION_TIMEOUT_MS = 4000;
 

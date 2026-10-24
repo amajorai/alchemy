@@ -2,9 +2,11 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
 import "../index.css";
+import { AccountNotices } from "@/components/account-notices";
 import Header from "@/components/header";
 import Providers from "@/components/providers";
-import { gameNamesSentence, READY_IN } from "@/lib/copy";
+import { gameNamesSentence } from "@/lib/copy";
+import { SITE_URL } from "@/lib/site";
 
 const geistSans = Geist({
 	subsets: ["latin"],
@@ -16,12 +18,24 @@ const geistMono = Geist_Mono({
 	variable: "--font-geist-mono",
 });
 
+const DESCRIPTION = `Deploy ${gameNamesSentence()} servers, each on its own virtual machine, with scale-to-zero hibernation and a full control panel.`;
+
 export const metadata: Metadata = {
-	description: `Deploy ${gameNamesSentence()} servers in ${READY_IN}. Isolated machines, scale-to-zero hibernation and a full control panel.`,
+	applicationName: "Alchemy Game Cloud",
+	description: DESCRIPTION,
+	// v5 H9: absolute canonical/OG URLs once NEXT_PUBLIC_SITE_URL is set.
+	...(SITE_URL ? { metadataBase: new URL(SITE_URL) } : {}),
+	openGraph: {
+		description: DESCRIPTION,
+		siteName: "Alchemy Game Cloud",
+		title: "Alchemy — Game servers that deploy like Vercel",
+		type: "website",
+	},
 	title: {
 		default: "Alchemy — Game servers that deploy like Vercel",
 		template: "%s · Alchemy",
 	},
+	twitter: { card: "summary_large_image" },
 };
 
 export const viewport: Viewport = {
@@ -55,6 +69,7 @@ export default function RootLayout({
 							id="main"
 							tabIndex={-1}
 						>
+							<AccountNotices />
 							{children}
 						</main>
 					</div>

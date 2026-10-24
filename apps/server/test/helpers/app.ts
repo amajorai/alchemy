@@ -4,6 +4,7 @@ import {
 	GameServer,
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
+import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import mongoose from "mongoose";
 
 import { createApp } from "../../src/app";
@@ -93,7 +94,8 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 /** Insert a Better Auth user row; returns the session user. */
 export async function createUser(
 	name: string,
-	fields: Partial<TestUser> = {}
+	fields: Partial<TestUser> = {},
+	{ consent = true }: { consent?: boolean } = {}
 ): Promise<TestUser> {
 	const _id = new mongoose.Types.ObjectId();
 	const user: TestUser = {
@@ -109,6 +111,10 @@ export async function createUser(
 		email: user.email,
 		emailVerified: user.emailVerified,
 		name: user.name,
+		// v5 B6: test users accepted the current terms unless told otherwise.
+		...(consent
+			? { termsAcceptedAt: new Date(), termsVersion: LEGAL_VERSION }
+			: {}),
 		updatedAt: new Date(),
 	});
 	return user;
@@ -287,6 +293,8 @@ export function createGameServer(
 	return GameServer.create({
 		autoWake: { enabled: true },
 		desiredState: "running",
+		// v5 B7: test servers accepted their game's EULA unless told otherwise.
+		eula: { acceptedAt: new Date(), acceptedBy: userId },
 		gameId: "minecraft-java",
 		location: "fsn1",
 		name: "Test server",

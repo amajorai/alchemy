@@ -87,7 +87,7 @@ function progressCopy(
 		return {
 			body:
 				server.statusMessage ??
-				"Something went wrong. Our provisioner will retry, or you can contact support.",
+				"Something went wrong. Open the server to retry the deployment, or use Get help there to reach support.",
 			title: "Provisioning failed",
 		};
 	}

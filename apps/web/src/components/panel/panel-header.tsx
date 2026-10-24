@@ -22,9 +22,11 @@ import {
 } from "@/lib/panel/format";
 import { ADDRESS_COPIED_EVENT } from "@/lib/panel/getting-started";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
+import { cpuLabel, shortPlanName } from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 
 import { MeterBar } from "./charts";
+import { GetHelp } from "./get-help";
 import { usePanel } from "./panel-context";
 import { PowerControls } from "./power-controls";
 
@@ -258,7 +260,7 @@ export function PanelHeader() {
 						</div>
 						{/* Below sm the meta collapses to one truncated line. */}
 						<p className="truncate font-mono text-muted-foreground text-xs sm:hidden">
-							{game.shortName} · {location.city} · {plan.name.split(" ")[0]}
+							{game.shortName} · {location.city} · {shortPlanName(plan)}
 						</p>
 						<div className="hidden flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground text-xs sm:flex">
 							<span>{game.name}</span>
@@ -268,7 +270,7 @@ export function PanelHeader() {
 							</span>
 							<span className="inline-flex items-center gap-1">
 								<Cpu className="size-3" />
-								{plan.name} · {plan.vcpu} vCPU · {formatMemory(plan.memoryMb)}
+								{plan.name} · {cpuLabel(plan)} · {formatMemory(plan.memoryMb)}
 							</span>
 						</div>
 						{server.connectAddress ? (
@@ -285,7 +287,10 @@ export function PanelHeader() {
 						) : null}
 					</div>
 				</div>
-				<PowerControls />
+				<div className="flex flex-wrap items-start gap-2 lg:justify-end">
+					<PowerControls />
+					<GetHelp />
+				</div>
 			</div>
 			{server.status === "active" && !onOverview ? (
 				<LiveMeters className="hidden sm:grid" />

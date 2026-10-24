@@ -78,12 +78,16 @@ describe("sleep footer", () => {
 		status: "hibernated",
 	} as unknown as GameServerDto;
 
-	test("wakes on join only with a waker in the location", () => {
+	// v5 H5: one waker serves every location of its network zone.
+	test("wakes on join only with a waker in the location's zone", () => {
 		expect(sleepFooter(hibernated, wakesOnConnect(hibernated, ["fsn1"]))).toBe(
 			"Wakes on join"
 		);
+		expect(sleepFooter(hibernated, wakesOnConnect(hibernated, ["hel1"]))).toBe(
+			"Wakes on join"
+		);
 		expect(
-			sleepFooter(hibernated, wakesOnConnect(hibernated, ["hel1"]))
+			sleepFooter(hibernated, wakesOnConnect(hibernated, ["ash"]))
 		).toBeNull();
 		expect(
 			sleepFooter(hibernated, wakesOnConnect(hibernated, undefined))

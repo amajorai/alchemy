@@ -18,6 +18,8 @@ import {
 } from "@/lib/api";
 import { deployUrl, type GameOffer, recommendedOffers } from "@/lib/catalog";
 import {
+	addressNote,
+	eulaPending,
 	gameLabel,
 	isTransitional,
 	serverBadge,
@@ -181,6 +183,8 @@ function ServerItem({
 	}, [server.id]);
 	const shared = isShared(server);
 	const trial = trialBadge(server);
+	const eula = eulaPending(server);
+	const note = addressNote(server);
 	const footer = sleepFooter(server, wakesOnConnect(server, wakerLocations));
 	const canPay =
 		server.status === "pending_payment" && canUse(server, "billing");
@@ -221,8 +225,19 @@ function ServerItem({
 					{jobLine(job)}
 				</div>
 			) : null}
+			{eula ? (
+				<div className="warning small">
+					Minecraft EULA not accepted.{" "}
+					<button className="link" onClick={openPanel} type="button">
+						Accept it in the panel
+					</button>
+				</div>
+			) : null}
 			{server.connectAddress ? (
-				<CopyButton text={server.connectAddress} />
+				<>
+					<CopyButton text={server.connectAddress} />
+					{note ? <div className="muted small">{note}</div> : null}
+				</>
 			) : (
 				<div className="muted small">
 					{server.statusMessage ?? "No address yet"}

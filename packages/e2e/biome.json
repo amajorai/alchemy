@@ -23,5 +23,14 @@
         }
       }
     }
-  ]
+  ],
+  "files": {
+    "includes": [
+      "**",
+      "!test-results",
+      "!playwright-report",
+      "!blob-report",
+      "!.stack"
+    ]
+  }
 }

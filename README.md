@@ -1,108 +1,96 @@
-# alchemy
+# Alchemy Game Cloud
 
-This project was created with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack), a modern TypeScript stack that combines Next.js, Hono, and more.
+"Vercel for game servers." Customers pick a game (Minecraft Java or Bedrock,
+Team Fortress 2, Counter-Strike 2), a plan and an EU region, pay through
+[Polar](https://polar.sh), and get their own Hetzner Cloud VM provisioned by
+[Alchemy](https://alchemy.run). They manage it from a full web panel, the mobile
+app or the browser extension. Servers **hibernate** when nobody plays (the VM is
+deleted, the data Volume is kept). With the optional Static IP add-on they keep
+their address and **wake when a player joins**.
 
-## Features
+- **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **User and operator docs:** [`apps/fumadocs`](apps/fumadocs) (run it locally
+  with `bun run dev` in that folder, then open http://localhost:4000)
+- **Launch backlog and runbook:** [docs/v5-backlog.md](docs/v5-backlog.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
 
-- **TypeScript** - For type safety and improved developer experience
-- **Next.js** - Full-stack React framework
-- **React Native** - Build mobile apps using React
-- **Expo** - Tools for React Native development
-- **TailwindCSS** - Utility-first CSS for rapid UI development
-- **Shared UI package** - shadcn/ui primitives live in `packages/ui`
-- **Hono** - Lightweight, performant server framework
-- **Bun** - Runtime environment
-- **Mongoose** - TypeScript-first ORM
-- **MongoDB** - Database engine
-- **Authentication** - Better-Auth
-- **Biome** - Linting and formatting
-- **Turborepo** - Optimized monorepo build system
+## Repository layout
 
-## Getting Started
+| Path | What it is |
+| --- | --- |
+| `apps/server` | Hono API on Bun: auth, REST and WebSocket, agent tunnel hub, provisioner, billing, scheduler, notifications, waker API |
+| `apps/web` | Next.js landing page, pricing, deploy wizard, dashboard and server panel |
+| `apps/native` | Expo (React Native) app |
+| `apps/extension` | WXT browser extension (status popup and toolbar badge) |
+| `apps/agent` | Daemon on every game VM: runs the game in Docker, files, console, backups, players |
+| `apps/waker` | Daemon on the waker VM: answers for hibernated servers and wakes them on join |
+| `apps/fumadocs` | Documentation site |
+| `packages/shared` | The contract: games, plans and prices, protocol, API DTOs. Import through subpaths such as `@alchemy/shared/plans` |
+| `packages/infra` | Alchemy stacks: per-server `game-server.ts`, `customer-base.ts` (shared Firewalls), `platform.ts` (control plane) |
+| `packages/db`, `packages/auth`, `packages/ui`, `packages/config` | Mongoose models, Better Auth setup, shared UI primitives, shared TS config |
+| `scripts` | Operator scripts: unit economics, Hetzner preflight, launch smoke test, image digests, backups, API reference |
 
-First, install the dependencies:
+## Requirements
+
+- [Bun](https://bun.sh) **1.4.2** (`packageManager` in `package.json`)
+- MongoDB 7 or newer (local, Docker or Atlas)
+- For production: a Hetzner Cloud account with two projects, a Polar
+  organization, a Resend account, and a DNS zone
+
+## Quick start (local, no cloud)
 
 ```bash
 bun install
+# API: fill DATABASE_URL and BETTER_AUTH_SECRET (see apps/server/.env.schema)
+cp apps/server/.env.example apps/server/.env
+PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
 ```
 
-## Database Setup
+- Web app: http://localhost:3001
+- API: http://localhost:3000
+- Docs: http://localhost:4000
 
-This project uses MongoDB with Mongoose.
+The `local` provisioner driver runs the agent as a child process, so the whole panel
+works without Hetzner, Docker or Polar. For the mobile app, copy
+`apps/native/.env.example` to `apps/native/.env.local` and run `bun run dev:native`.
+See [Local development](apps/fumadocs/content/docs/self-hosting/local-development.mdx)
+for details.
 
-1. Make sure you have MongoDB set up.
-2. Update your `apps/server/.env` file with your MongoDB connection URI.
+## Common commands
 
-Then, run the development server:
+| Command | What it does |
+| --- | --- |
+| `bun run dev` | Every app in development mode (Turborepo) |
+| `bun run build` | Build every app |
+| `bun run check-types` | Typecheck every package |
+| `bun run check` / `bun run fix` | Lint and format with Ultracite (Biome) |
+| `bun test` (in a package) | That package's tests |
+| `bun scripts/generate-api-reference.ts` | Regenerate the docs' API reference after changing a route |
+| `HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts` | Compare plan prices with Hetzner's live prices; fails below a 10% margin |
+| `HCLOUD_TOKEN=… bun scripts/hetzner-preflight.ts` | Report sold-out plans per launch location |
 
-```bash
-bun run dev
-```
+## Pricing at a glance
 
-Open [http://localhost:3001](http://localhost:3001) in your browser to see the web application.
-From `apps/native`, run the `ios` script for iOS or the `android` script for Android to build and launch the app. See [Expo development builds](https://docs.expo.dev/develop/development-builds/introduction/) for device setup.
-The API is running at [http://localhost:3000](http://localhost:3000).
+Prices live in `packages/shared/src/plans.ts` and are guarded by
+`scripts/check-unit-economics.ts`. At launch: Spark ($9.99), Ember ($17.99), Blaze
+($32.99) and Colossus ($64.99) a month, or per hour in usage mode, plus the Static
+IP + wake-on-connect add-on ($4.99 a month). New servers are created in the EU
+(fsn1, nbg1, hel1); the US and Singapore are coming soon with a waitlist. See the
+[billing docs](apps/fumadocs/content/docs/billing.mdx).
 
-## UI Customization
+## Deploying
 
-React web apps in this stack share shadcn/ui primitives through `packages/ui`.
+Production runs on Hetzner through the Platform stack (`alchemy.run.ts`) and the
+CustomerBase stack. Follow the docs in order:
+[Hetzner & Alchemy setup](apps/fumadocs/content/docs/self-hosting/hetzner-and-alchemy.mdx),
+[Platform stack](apps/fumadocs/content/docs/self-hosting/platform-stack.mdx),
+[Hetzner limits](apps/fumadocs/content/docs/self-hosting/hetzner-limits.mdx) and
+the [launch runbook](apps/fumadocs/content/docs/self-hosting/launch-runbook.mdx).
 
-- Change design tokens and global styles in `packages/ui/src/styles/globals.css`
-- Update shared primitives in `packages/ui/src/components/*`
-- Adjust shadcn aliases or style config in `packages/ui/components.json` and `apps/web/components.json`
+## License
 
-### Add more shared components
+Proprietary. All rights reserved. See [LICENSE](LICENSE).
 
-Run this from the project root to add more primitives to the shared UI package:
-
-```bash
-npx shadcn@latest add accordion dialog popover sheet table -c packages/ui
-```
-
-Import shared components like this:
-
-```tsx
-import { Button } from "@alchemy/ui/components/button";
-```
-
-### Add app-specific blocks
-
-If you want to add app-specific blocks instead of shared primitives, run the shadcn CLI from `apps/web`.
-
-## Environment Configuration
-
-Each app owns its environment schema in `.env.schema`. Varlock generates `src/env.ts` during installation; run `bun run env:generate` after changing a schema. Commit schemas, and keep secrets in ignored env files or your deployment platform.
-
-Import the generated `ENV` accessor in application code. Shared database and auth packages receive configuration or initialized clients from the application. See [Varlock's monorepo guide](https://varlock.dev/guides/monorepos/).
-
-Bun's automatic env loading is disabled in `bunfig.toml`; the framework integration or server bootstrap loads Varlock. Node deployments must include Varlock and its dependencies alongside the app schema.
-
-Run standalone Node/Bun tools that use Varlock from the owning app directory so they load that app's schema and env files. `env:generate` only generates TypeScript files; it does not initialize environment values in a subsequent command.
-
-## Git Hooks and Formatting
-
-- Run checks: `bun run check`
-
-## Project Structure
-
-```
-alchemy/
-├── apps/
-│   ├── web/         # Frontend application (Next.js)
-│   ├── native/      # Mobile application (React Native, Expo)
-│   └── server/      # Backend API (Hono)
-├── packages/
-│   ├── ui/          # Shared shadcn/ui components and styles
-│   ├── auth/        # Authentication configuration & logic
-│   └── db/          # Database schema & queries
-```
-
-## Available Scripts
-
-- `bun run dev`: Start all applications in development mode
-- `bun run build`: Build all applications
-- `bun run dev:web`: Start only the web application
-- `bun run dev:server`: Start only the server
-- `bun run check-types`: Check TypeScript types across all apps
-- `bun run dev:native`: Start the React Native/Expo development server
-- `bun run check`: Run Biome formatting and linting
+Minecraft is a trademark of Mojang Synergies AB. NOT AN OFFICIAL MINECRAFT PRODUCT.
+NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Team Fortress 2 and
+Counter-Strike 2 are trademarks of Valve Corporation.

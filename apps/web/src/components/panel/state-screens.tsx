@@ -1,6 +1,6 @@
 "use client";
 
-import type { GameServerDto } from "@alchemy/shared/api";
+import { type GameServerDto, hasStaticIp } from "@alchemy/shared/api";
 import {
 	PERMISSION_LABELS,
 	type Permission,
@@ -18,6 +18,7 @@ import {
 	CloudOff,
 	CreditCard,
 	HardDrive,
+	LifeBuoy,
 	Loader2,
 	Lock,
 	Moon,
@@ -42,6 +43,19 @@ import { useCompleteCheckout } from "@/lib/use-checkout";
 
 import { agentAvailable, usePanel } from "./panel-context";
 import { usePanelActions } from "./use-panel-actions";
+
+/** v5 H8: from a failure screen to the support page (channels + troubleshooting). */
+function HelpLink() {
+	return (
+		<Button
+			nativeButton={false}
+			render={<Link href={routes.support} />}
+			variant="ghost"
+		>
+			<LifeBuoy /> Get help
+		</Button>
+	);
+}
 
 function ScreenFrame({
 	icon,
@@ -131,14 +145,16 @@ export function HibernatedScreen() {
 		>
 			<p>
 				Idle servers scale to zero: the machine is shut down while your world
-				and configs stay on a persistent disk, and the server keeps its address.
+				and configs stay on a persistent disk.
 				{billingEnabled
 					? ` While hibernated you only pay for storage (${formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).`
 					: null}
 			</p>
 			<p className="mt-2">
-				Waking starts it again from that disk in {READY_IN}. Players connect to
-				the same address as before.
+				Waking starts it again from that disk in {READY_IN}.{" "}
+				{hasStaticIp(server)
+					? "Players connect to the same address as before."
+					: "Without a static IP the address may change: check the Connect card after it wakes."}
 			</p>
 			{exhausted ? (
 				<p className="mt-3 text-foreground text-xs">
@@ -364,6 +380,7 @@ export function ErrorScreen() {
 					>
 						Open settings
 					</Button>
+					<HelpLink />
 				</>
 			}
 			icon={<ServerCrash className="size-6" />}
@@ -426,6 +443,7 @@ export function UnreachableScreen() {
 						Retry
 					</Button>
 					{canRedeploy ? <RetryDeployButton /> : null}
+					<HelpLink />
 				</>
 			}
 			icon={<WifiOff className="size-6" />}

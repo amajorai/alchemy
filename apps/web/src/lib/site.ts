@@ -84,3 +84,6 @@ export function docsHref(path = ""): string | null {
 		? `${DOCS_URL}${path.startsWith("/") ? "" : "/"}${path}`
 		: DOCS_URL;
 }
+
+/** Metadata for private pages (dashboard, panel, login…): never indexed (v5 H9). */
+export const NO_INDEX = { follow: false, index: false } as const;

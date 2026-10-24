@@ -11,7 +11,12 @@ export interface CatalogBody {
 	plans?: (Pick<
 		Plan,
 		"id" | "name" | "priceHourlyCents" | "priceMonthlyCents" | "vcpu"
-	> & { memoryMb: number; supportedGames?: string[] })[];
+	> & {
+		memoryMb: number;
+		/** v5 B1: false for retired plans; absent from older APIs (= sold). */
+		sellable?: boolean;
+		supportedGames?: string[];
+	})[];
 	wakerLocations?: string[];
 }
 
@@ -58,19 +63,26 @@ export function planPrice(plan: CatalogPlan, mode: CatalogBillingMode): string {
 	}
 }
 
+/** v5 B1: retired plans (`sellable: false`) are never offered. */
+export function isOffered(plan: CatalogPlan): boolean {
+	return plan.sellable !== false;
+}
+
 /**
- * One plan per catalog game (v3 U1): the game's `recommendedPlan` when the
+ * One plan per catalog game (v3 U1; v5: plans on sale only): the game's `recommendedPlan` when the
  * catalog lists it as supporting the game, else the cheapest plan that
  * does (pre-v3 catalogs have no `recommendedPlan`). Games no plan runs are
  * left out.
  */
 export function recommendedOffers(catalog: CatalogBody | null): GameOffer[] {
 	const mode = catalog?.billingMode ?? "subscription";
-	const plans = [...(catalog?.plans ?? [])].sort(
-		(a, b) =>
-			a.priceMonthlyCents - b.priceMonthlyCents ||
-			a.priceHourlyCents - b.priceHourlyCents
-	);
+	const plans = (catalog?.plans ?? [])
+		.filter(isOffered)
+		.sort(
+			(a, b) =>
+				a.priceMonthlyCents - b.priceMonthlyCents ||
+				a.priceHourlyCents - b.priceHourlyCents
+		);
 	const offers: GameOffer[] = [];
 	for (const game of catalog?.games ?? []) {
 		const runs = plans.filter(

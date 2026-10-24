@@ -79,9 +79,12 @@ test("an outdated consent blocks creates until the user re-consents in the modal
 	expect(JSON.stringify(refused.json)).toContain("consent_required");
 
 	await page.goto("/dashboard");
-	const modal = page.getByRole("dialog").or(page.getByRole("alertdialog"));
+	const modal = page.getByRole("alertdialog", { name: /updated our terms/i });
 	await expect(modal).toBeVisible();
-	await modal.getByRole("button", { name: /accept|agree/i }).click();
+	const accept = modal.getByRole("button", { name: /Accept and continue/ });
+	await expect(accept).toBeDisabled();
+	await modal.getByRole("checkbox", { name: /I agree to the/ }).check();
+	await accept.click();
 	await expect(modal).toBeHidden();
 
 	const accepted = AccountDtoSchema.parse(await api.ok("GET", "/api/account"));

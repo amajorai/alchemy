@@ -136,3 +136,74 @@ export function sleepFooter(
 ): string | null {
 	return server.status === "hibernated" && wakesOnJoin ? "Wakes on join" : null;
 }
+
+// ---------------------------------------------------------------------------
+// v5 (all fields optional: DTOs from older APIs render as before)
+// ---------------------------------------------------------------------------
+
+/**
+ * Request header and value announcing the plan ids this build parses
+ * (`CLIENT_CAPABILITIES_HEADER` / `formatClientCapabilities()` in
+ * `@alchemy/shared/api`; kept local so the popup does not bundle zod, a
+ * test checks they match).
+ */
+export const CAPABILITIES_HEADER = "X-Alchemy-Client-Capabilities";
+export const CAPABILITIES_VALUE = "plans-v5";
+
+/**
+ * Hetzner network zone per location (`LOCATIONS[].networkZone` in
+ * `@alchemy/shared/plans`; kept local, a test checks they match). One
+ * waker serves every location of its zone (v5 H5).
+ */
+export const LOCATION_ZONES: Readonly<Record<string, string>> = {
+	ash: "us-east",
+	fsn1: "eu-central",
+	hel1: "eu-central",
+	hil: "us-west",
+	nbg1: "eu-central",
+	sin: "ap-southeast",
+};
+
+/** Whether a waker serves `location` (same location or same network zone). */
+export function wakerServes(
+	location: string,
+	wakerLocations: readonly string[] | undefined
+): boolean {
+	if (!wakerLocations) {
+		return false;
+	}
+	if (wakerLocations.includes(location)) {
+		return true;
+	}
+	const zone = LOCATION_ZONES[location];
+	return (
+		zone !== undefined &&
+		wakerLocations.some((candidate) => LOCATION_ZONES[candidate] === zone)
+	);
+}
+
+/** Absent `staticIp` = a pre-v5 server, which always had a Floating IP. */
+export function hasStaticIp(server: { staticIp?: unknown }): boolean {
+	return server.staticIp !== false;
+}
+
+/** Note under the address of a server without the Static IP add-on (v5 B2). */
+export function addressNote(server: { staticIp?: unknown }): string | null {
+	return hasStaticIp(server)
+		? null
+		: "Address may change when the server wakes";
+}
+
+/**
+ * Whether the server's Minecraft EULA still has to be accepted (v5 B7,
+ * `eula.required`). Validated by hand: `eula` may be anything an older or
+ * newer API sends.
+ */
+export function eulaPending(server: { eula?: unknown }): boolean {
+	const { eula } = server;
+	return (
+		typeof eula === "object" &&
+		eula !== null &&
+		(eula as { required?: unknown }).required === true
+	);
+}

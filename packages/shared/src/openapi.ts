@@ -1417,6 +1417,26 @@ export const V5_ROUTES: readonly ApiRoute[] = [
 		summary: "Hetzner account capacity gauge",
 		tag: "Operator",
 	}),
+	route({
+		auth: "operator",
+		body: z.object({ reason: z.string().trim().max(500).optional() }),
+		method: "POST",
+		path: "/api/admin/servers/{serverId}/quarantine",
+		response: GameServerDtoSchema,
+		since: "v5",
+		summary:
+			"Quarantine a server's wake address (M4: auto-wake off, Floating IP off the waker)",
+		tag: "Operator",
+	}),
+	route({
+		auth: "operator",
+		method: "DELETE",
+		path: "/api/admin/servers/{serverId}/quarantine",
+		response: GameServerDtoSchema,
+		since: "v5",
+		summary: "Lift a wake address quarantine",
+		tag: "Operator",
+	}),
 ];
 
 /** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES}). */

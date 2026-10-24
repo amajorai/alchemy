@@ -52,7 +52,17 @@ test("account deletion: typed email, grace period, server teardown, cancel", asy
 	});
 
 	await test.step("servers are torn down and new ones refused", async () => {
-		await waitForServer(api, server.id, isGone, "torn down by the deletion");
+		// Server routes answer 403 deletion_pending now; follow the teardown on
+		// the deletion status instead.
+		await expect
+			.poll(
+				async () =>
+					AccountDeletionStatusDtoSchema.parse(
+						await api.ok("GET", "/api/account/deletion")
+					).pendingServerTeardowns,
+				{ message: "owned servers torn down", timeout: 120_000 }
+			)
+			.toBe(0);
 		const refused = await api.post("/api/servers", {
 			acceptEula: true,
 			gameId: "minecraft-java",
@@ -73,6 +83,7 @@ test("account deletion: typed email, grace period, server teardown, cancel", asy
 			await api.ok("DELETE", "/api/account/deletion")
 		);
 		expect(cancelled.state).toBe("none");
+		await waitForServer(api, server.id, isGone, "deleted with the account");
 	});
 });
 

@@ -5,7 +5,10 @@ import { AccountNav } from "@/components/account/account-nav";
 import { AuthGuard } from "@/components/auth-guard";
 import Loader from "@/components/loader";
 
-export const metadata: Metadata = { title: "Account" };
+export const metadata: Metadata = {
+	robots: { follow: false, index: false },
+	title: "Account",
+};
 
 export default function AccountLayout({ children }: { children: ReactNode }) {
 	return (
@@ -17,7 +20,7 @@ export default function AccountLayout({ children }: { children: ReactNode }) {
 							Account
 						</h1>
 						<p className="mt-1.5 text-muted-foreground text-sm">
-							Credentials that work across all your servers.
+							Credentials that work across all your servers, and your data.
 						</p>
 					</div>
 					<AccountNav />

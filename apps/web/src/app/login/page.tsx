@@ -4,8 +4,12 @@ import { Suspense } from "react";
 import Loader from "@/components/loader";
 
 import { LoginView } from "./login-view";
+import { NO_INDEX } from "@/lib/site";
 
-export const metadata: Metadata = { title: "Sign in" };
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Sign in",
+};
 
 export default function LoginPage() {
 	return (

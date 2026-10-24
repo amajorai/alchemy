@@ -483,6 +483,7 @@ describe("v4 trial", () => {
 			const { deps, request } = createTestApp();
 			const owner = await createUser("trial");
 			const create = await request(owner, "POST", "/api/servers", {
+				acceptEula: true,
 				gameId: "minecraft-java",
 				location: "fsn1",
 				name: "Free one",
@@ -498,6 +499,7 @@ describe("v4 trial", () => {
 				freeHoursRemaining: TRIAL.freeHours,
 			});
 			const second = await request(owner, "POST", "/api/servers", {
+				acceptEula: true,
 				gameId: "minecraft-java",
 				location: "fsn1",
 				name: "Free two",
@@ -515,6 +517,7 @@ describe("v4 trial", () => {
 			expect(
 				(
 					await request(unverified, "POST", "/api/servers", {
+						acceptEula: true,
 						gameId: "minecraft-java",
 						location: "fsn1",
 						name: "x1",

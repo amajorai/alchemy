@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@alchemy/ui/lib/utils";
-import { HardDriveUpload, KeyRound } from "lucide-react";
+import { Database, HardDriveUpload, KeyRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -10,6 +10,7 @@ import { routes } from "@/lib/routes";
 const LINKS = [
 	{ href: routes.accountApiKeys, icon: KeyRound, label: "API keys" },
 	{ href: routes.accountSftp, icon: HardDriveUpload, label: "SFTP" },
+	{ href: routes.accountData, icon: Database, label: "Data & deletion" },
 ] as const;
 
 export function AccountNav() {

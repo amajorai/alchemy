@@ -104,6 +104,7 @@ const errorOf = async (response: Response) =>
 	).error;
 
 const TRIAL_INPUT = {
+	acceptEula: true,
 	gameId: "minecraft-java",
 	location: "fsn1",
 	name: "Free one",
@@ -293,6 +294,7 @@ describe("API key scope on account actions", () => {
 			});
 			const auth = { authorization: `Bearer ${narrow.key}` };
 			const body = {
+				acceptEula: true,
 				gameId: "minecraft-java",
 				location: "fsn1",
 				name: "Via key",

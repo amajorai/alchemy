@@ -113,7 +113,7 @@ test("US regions are coming soon: the wizard offers a waitlist, creates are refu
 	// The innermost element holding both the city and its "Notify me" button.
 	await page
 		.locator("div")
-		.filter({ has: page.getByText("Ashburn", { exact: true }) })
+		.filter({ has: page.getByText(/^Ashburn/) })
 		.filter({ has: page.getByRole("button", { name: /Notify me/ }) })
 		.last()
 		.getByRole("button", { name: /Notify me/ })

@@ -190,9 +190,10 @@ async function startWeb(): Promise<void> {
 async function main(): Promise<void> {
 	process.on("SIGINT", () => shutdown(130));
 	process.on("SIGTERM", () => shutdown(143));
+	// Before touching the logs: a second launcher must not wipe a running stack's.
+	await assertPortsFree();
 	rmSync(logDir, { force: true, recursive: true });
 	mkdirSync(logDir, { recursive: true });
-	await assertPortsFree();
 
 	dataRoot = await mkdtemp(join(tmpdir(), "alchemy-e2e-"));
 	// mkdtemp is 0700; agents running as root drop to the game's file owner

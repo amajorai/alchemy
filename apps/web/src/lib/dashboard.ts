@@ -1,7 +1,11 @@
 import type { GameServerDto } from "@alchemy/shared/api";
 import { getGame } from "@alchemy/shared/games";
 import { serverAccess } from "@alchemy/shared/permissions";
-import { getPlan } from "@alchemy/shared/plans";
+import {
+	getPlan,
+	STATIC_IP_ADDON,
+	subscriptionMonthlyCents,
+} from "@alchemy/shared/plans";
 
 import { HOURS_PER_MONTH } from "@/lib/format";
 import { TRANSITIONAL_STATUSES } from "@/lib/server-status";
@@ -138,7 +142,10 @@ export interface DashboardSummary {
 
 /** Monthly estimate of one owned server in its current state. */
 export function estimatedMonthlyCents(
-	server: Pick<GameServerDto, "billing" | "planId" | "status" | "trial">
+	server: Pick<
+		GameServerDto,
+		"billing" | "planId" | "status" | "trial" | "staticIp"
+	>
 ): number {
 	const plan = getPlan(server.planId);
 	if (!plan || server.trial || server.billing.mode === "free") {
@@ -147,14 +154,16 @@ export function estimatedMonthlyCents(
 	if (server.status === "deleting" || server.status === "deleted") {
 		return 0;
 	}
+	// v5 B2: only an explicit `staticIp: true` (v5 API) bills the add-on.
+	const addon = server.staticIp === true;
 	if (server.billing.mode === "subscription") {
-		return plan.priceMonthlyCents;
+		return subscriptionMonthlyCents(plan, { staticIp: addon });
 	}
 	const sleeping =
 		server.status === "hibernated" || server.status === "suspended";
-	const hourly = sleeping
-		? plan.priceHibernatedHourlyCents
-		: plan.priceHourlyCents;
+	const hourly =
+		(sleeping ? plan.priceHibernatedHourlyCents : plan.priceHourlyCents) +
+		(addon ? STATIC_IP_ADDON.priceHourlyCents : 0);
 	return Math.round(hourly * HOURS_PER_MONTH);
 }
 

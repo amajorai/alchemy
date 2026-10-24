@@ -26,6 +26,7 @@ import { Eye, EyeOff, Loader2, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { PublicPlayAlert } from "@/components/public-play-alert";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { generalVariables } from "@/lib/panel/mods";
@@ -343,6 +344,11 @@ export function VariablesCard({
 				</CardHeader>
 				<CardContent className="grid gap-4 py-4 md:grid-cols-2">
 					{children ? <div className="md:col-span-2">{children}</div> : null}
+					<PublicPlayAlert
+						className="grid gap-2 empty:hidden md:col-span-2"
+						game={game}
+						values={{ ...server.variables, ...values }}
+					/>
 					{variables.map((variable) => (
 						<VariableField
 							error={errors[variable.key] ?? null}

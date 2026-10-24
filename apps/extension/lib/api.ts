@@ -7,6 +7,12 @@ import type {
 import type { Permission } from "@alchemy/shared/permissions";
 
 import type { CatalogBody } from "./catalog";
+import {
+	CAPABILITIES_HEADER,
+	CAPABILITIES_VALUE,
+	hasStaticIp,
+	wakerServes,
+} from "./format";
 import { type JobRow, latestJob } from "./jobs";
 import { getSettings } from "./settings";
 
@@ -46,7 +52,10 @@ export async function apiFetch<T>(
 	init: { body?: unknown; method?: string } = {}
 ): Promise<T> {
 	const { apiUrl } = await getSettings();
-	const headers: Record<string, string> = { Accept: "application/json" };
+	const headers: Record<string, string> = {
+		Accept: "application/json",
+		[CAPABILITIES_HEADER]: CAPABILITIES_VALUE,
+	};
 	let body: string | undefined;
 	if (init.body !== undefined) {
 		headers["Content-Type"] = "application/json";
@@ -177,10 +186,11 @@ export function isShared(server: GameServerDto): boolean {
 
 /**
  * Hibernated server that wakes when a player tries to join (F1). Auto-wake
- * only works where the platform runs a waker VM for the server's location, so
- * `wakerLocations` (from `GET /api/catalog`) must list it; an unknown list
- * (catalog not loaded or unreachable) counts as no waker. A free trial with
- * no hours left never wakes (v4 F10: the waker refuses it).
+ * only works where the platform runs a waker VM for the server's location or
+ * network zone (v5 H5), so `wakerLocations` (from `GET /api/catalog`) must
+ * cover it; an unknown list (catalog not loaded or unreachable) counts as no
+ * waker. It also needs the Static IP add-on (v5 B2). A free trial with no
+ * hours left never wakes (v4 F10: the waker refuses it).
  */
 export function wakesOnConnect(
 	server: GameServerDto,
@@ -191,6 +201,7 @@ export function wakesOnConnect(
 		server.status === "hibernated" &&
 		!trialExhausted &&
 		server.autoWake?.enabled === true &&
-		(wakerLocations?.includes(server.location) ?? false)
+		hasStaticIp(server) &&
+		wakerServes(server.location, wakerLocations)
 	);
 }

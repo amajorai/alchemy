@@ -26,6 +26,7 @@ import type { AccountDto, GameServerDto } from "@alchemy/shared/api";
 import type { ApiKeyDto, CreateApiKeyResponse } from "@alchemy/shared/api-keys";
 import { API_ROUTES, toHonoPath } from "@alchemy/shared/openapi";
 import { TRIAL } from "@alchemy/shared/plans";
+import { LEGAL_VERSION } from "@alchemy/shared/legal";
 import mongoose from "mongoose";
 
 import {
@@ -133,12 +134,19 @@ describe("v4 contract", () => {
 		expect(catalog.features).toEqual({
 			curseforge: false,
 			dnsZone: "play.test",
+			// v5 (optional) features.
+			legalVersion: LEGAL_VERSION,
 			offsiteBackups: false,
 			publicStatus: true,
 			sftp: true,
+			staticIpAddon: true,
+			statusPageUrl: null,
+			supportDiscordUrl: null,
+			supportEmail: null,
 			trial: true,
 			turnstileSiteKey: null,
 			vanityDomains: true,
+			waitlist: true,
 		});
 	});
 });

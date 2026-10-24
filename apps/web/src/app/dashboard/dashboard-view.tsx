@@ -510,11 +510,10 @@ function ServerCard({ server }: { server: GameServerDto }) {
 								{server.name}
 							</Link>
 						</h2>
-						<p className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
-							<span className="truncate">{game?.name ?? server.gameId}</span>
-							<SharedBadge server={server} />
-							<TrialBadge server={server} />
+						<p className="truncate text-muted-foreground text-xs">
+							{game?.name ?? server.gameId}
 						</p>
+						<CardBadges server={server} />
 					</div>
 				</div>
 				<ServerStatusBadge
@@ -547,13 +546,33 @@ function ServerCard({ server }: { server: GameServerDto }) {
 	);
 }
 
+/**
+ * Badges under the game name, on their own wrapping row so they never
+ * truncate the game name (v5 fix for the trial card).
+ */
+function CardBadges({ server }: { server: GameServerDto }) {
+	const shared = serverAccess(server).role === "member";
+	if (!(shared || server.trial)) {
+		return null;
+	}
+	return (
+		<div className="mt-1 flex flex-wrap gap-1">
+			<SharedBadge server={server} />
+			<TrialBadge server={server} />
+		</div>
+	);
+}
+
 /** Free trial hours left (v4 F10). */
 function TrialBadge({ server }: { server: GameServerDto }) {
 	if (!server.trial) {
 		return null;
 	}
 	return (
-		<Badge className="shrink-0" variant="outline">
+		<Badge
+			title={`Free trial: ${formatFreeHours(server.trial.freeHoursRemaining)} of running time left`}
+			variant="outline"
+		>
 			Free · {formatFreeHours(server.trial.freeHoursRemaining)} left
 		</Badge>
 	);

@@ -1,8 +1,12 @@
 import type { Metadata } from "next";
 
 import { InviteView } from "./invite-view";
+import { NO_INDEX } from "@/lib/site";
 
-export const metadata: Metadata = { title: "Server invitation" };
+export const metadata: Metadata = {
+	robots: NO_INDEX,
+	title: "Server invitation",
+};
 
 export default async function InvitePage({
 	params,
