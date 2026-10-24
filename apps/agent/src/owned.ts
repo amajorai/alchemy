@@ -51,7 +51,24 @@ export type FsOp =
 			hide: string[];
 			max: number;
 			text: TextSniff;
-	  };
+	  }
+	/**
+	 * v4 F8: describe the world candidates in `dir` (real subdirectories,
+	 * never symlinks) and read `properties` (server.properties) if present.
+	 */
+	| {
+			op: "worldScan";
+			dir: string;
+			properties: string;
+			maxLevelBytes: number;
+			max: number;
+	  }
+	/**
+	 * v4 F8: directories below `dir` (relative, "" = `dir`) holding a regular
+	 * `level.dat`, breadth first, shallowest depth only, without following
+	 * symlinks.
+	 */
+	| { op: "findLevelRoots"; dir: string; maxDepth: number };
 
 /** How {@link FileEntry.editable} is decided: size cap and NUL sniff length. */
 export interface TextSniff {
@@ -76,14 +93,33 @@ export interface OwnedChunk {
 	size: number;
 }
 
+/** One directory seen by `worldScan`. */
+export interface WorldDirScan {
+	/** `DIM1` (the End) inside the directory. */
+	hasDimEnd: boolean;
+	/** `DIM-1` (the Nether) inside the directory. */
+	hasDimNether: boolean;
+	/** `level.dat`: mtime and (when small enough) its bytes, base64. */
+	levelDat: { data: string | null; mtimeMs: number } | null;
+	name: string;
+}
+
+export interface WorldScan {
+	dirs: WorldDirScan[];
+	/** server.properties text; null when missing or not a regular file. */
+	properties: string | null;
+}
+
 export type FsOpResult =
 	| null
 	| number
+	| string[]
 	| FileIdentity
 	| OwnedText
 	| OwnedChunk
 	| FileEntry
-	| FileEntry[];
+	| FileEntry[]
+	| WorldScan;
 
 /** Something that runs file operations as the data owner (the FileManager). */
 export interface OwnerScope {
@@ -289,6 +325,110 @@ function fsWorker(
 			}
 		}
 	};
+	const lstatOrNull = (file: string) => {
+		try {
+			return fs.lstatSync(file);
+		} catch {
+			return null;
+		}
+	};
+	const readSmall = (file: string, maxBytes: number): Buffer | null => {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(file, readFlags + fs.constants.O_NOFOLLOW);
+			const st = fs.fstatSync(fd);
+			return st.isFile() && st.size <= maxBytes
+				? readFully(fd, st.size, 0)
+				: null;
+		} catch {
+			return null;
+		} finally {
+			if (fd !== null) {
+				fs.closeSync(fd);
+			}
+		}
+	};
+	const readdirOrEmpty = (dir: string): string[] => {
+		try {
+			return fs.readdirSync(dir);
+		} catch {
+			return [];
+		}
+	};
+	const isDir = (file: string): boolean =>
+		lstatOrNull(file)?.isDirectory() ?? false;
+	const scanWorldDir = (
+		abs: string,
+		name: string,
+		maxLevelBytes: number
+	): WorldDirScan => {
+		const levelPath = path.join(abs, "level.dat");
+		const level = lstatOrNull(levelPath);
+		let levelDat: WorldDirScan["levelDat"] = null;
+		if (level?.isFile()) {
+			const data = readSmall(levelPath, maxLevelBytes);
+			levelDat = {
+				data: data ? data.toString("base64") : null,
+				mtimeMs: Math.round(level.mtimeMs),
+			};
+		}
+		return {
+			hasDimEnd: isDir(path.join(abs, "DIM1")),
+			hasDimNether: isDir(path.join(abs, "DIM-1")),
+			levelDat,
+			name,
+		};
+	};
+	const worldScan = (op: Extract<FsOp, { op: "worldScan" }>): WorldScan => {
+		const props = readSmall(op.properties, 1024 * 1024);
+		const dirs: WorldDirScan[] = [];
+		for (const name of readdirOrEmpty(op.dir).sort().slice(0, op.max)) {
+			const abs = path.join(op.dir, name);
+			if (isDir(abs)) {
+				dirs.push(scanWorldDir(abs, name, op.maxLevelBytes));
+			}
+		}
+		return { dirs, properties: props ? props.toString("utf8") : null };
+	};
+	const maxScannedEntries = 20_000;
+	const hasLevelDat = (dir: string): boolean =>
+		lstatOrNull(path.join(dir, "level.dat"))?.isFile() ?? false;
+	/** Subdirectories (relative to `root`) of every dir in `rels`. */
+	const childDirs = (
+		root: string,
+		rels: string[],
+		budget: { left: number }
+	): string[] => {
+		const next: string[] = [];
+		for (const rel of rels) {
+			const names = readdirOrEmpty(path.join(root, rel));
+			budget.left -= names.length;
+			if (budget.left < 0) {
+				agentFail("invalid_params", "The archive has too many entries");
+			}
+			const dirs = names
+				.map((name) => (rel === "" ? name : `${rel}/${name}`))
+				.filter((child) => isDir(path.join(root, child)));
+			next.push(...dirs);
+		}
+		return next;
+	};
+	const findLevelRoots = (
+		op: Extract<FsOp, { op: "findLevelRoots" }>
+	): string[] => {
+		let frontier: string[] = [""];
+		const budget = { left: maxScannedEntries };
+		for (let depth = 0; depth <= op.maxDepth; depth += 1) {
+			const found = frontier.filter((rel) =>
+				hasLevelDat(path.join(op.dir, rel))
+			);
+			if (found.length > 0) {
+				return found.sort();
+			}
+			frontier = childDirs(op.dir, frontier, budget);
+		}
+		return [];
+	};
 	const results: FsOpResult[] = [];
 	for (const op of ops) {
 		let result: FsOpResult = null;
@@ -361,6 +501,12 @@ function fsWorker(
 				break;
 			case "list":
 				result = list(op);
+				break;
+			case "worldScan":
+				result = worldScan(op);
+				break;
+			case "findLevelRoots":
+				result = findLevelRoots(op);
 				break;
 			default:
 				throw new Error("unknown fs op");
@@ -528,7 +674,18 @@ export async function createOwnedFile(
 /** Run one read op in the helper (as `owner` when the agent is root). */
 export async function runFsRead<T extends FsOpResult>(
 	owner: Owner | null,
-	op: Extract<FsOp, { op: "readText" | "readChunk" | "stat" | "list" }>
+	op: Extract<
+		FsOp,
+		{
+			op:
+				| "readText"
+				| "readChunk"
+				| "stat"
+				| "list"
+				| "worldScan"
+				| "findLevelRoots";
+		}
+	>
 ): Promise<T> {
 	const [result] = await runFsOps(owner, [op]);
 	return result as T;

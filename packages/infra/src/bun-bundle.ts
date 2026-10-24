@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-import { build } from "bun";
+import { type BunPlugin, build } from "bun";
 
 /** Cached bundles of one label kept regardless of age. */
 const CACHE_KEEP_NEWEST = 10;
@@ -36,6 +36,43 @@ export interface BunBundleOptions {
 	tempPrefix: string;
 }
 
+const NATIVE_ADDON = /\.node$/;
+const ANY_PATH = /.*/;
+const NATIVE_STUB_NAMESPACE = "alchemy-native-addon-stub";
+
+/**
+ * Message of the error a stubbed native addon throws when it is required.
+ * Exported for tests.
+ */
+export const NATIVE_ADDON_STUB_MESSAGE =
+	"native addons are not shipped in Alchemy bundles";
+
+/**
+ * Bun.build plugin: every `*.node` import resolves to a module that throws
+ * when it is evaluated, instead of being emitted as a hashed asset next to
+ * the bundle. Native addons are never loadable on the target anyway (Bun
+ * cannot load ssh2's `sshcrypto.node`/`cpu-features`; v4 F9), and the
+ * packages that use them require them inside `try`/`catch` and fall back
+ * to pure JS. The bundle stays one deterministic file (only the addon's
+ * base name is embedded, never a checkout path).
+ */
+export const nativeAddonStubPlugin: BunPlugin = {
+	name: "alchemy-native-addon-stub",
+	setup(builder) {
+		builder.onResolve({ filter: NATIVE_ADDON }, (args) => ({
+			namespace: NATIVE_STUB_NAMESPACE,
+			path: args.path,
+		}));
+		builder.onLoad(
+			{ filter: ANY_PATH, namespace: NATIVE_STUB_NAMESPACE },
+			(args) => ({
+				contents: `throw new Error(${JSON.stringify(`${NATIVE_ADDON_STUB_MESSAGE}: ${basename(args.path)}`)});\n`,
+				loader: "js",
+			})
+		);
+	},
+};
+
 const runBuild = async (
 	options: BunBundleOptions,
 	outdir: string
@@ -47,12 +84,21 @@ const runBuild = async (
 		minify: false,
 		naming: options.fileName,
 		outdir,
+		plugins: [nativeAddonStubPlugin],
 		sourcemap: "none",
 		target: "bun",
 	});
 	if (!result.success) {
 		const logs = result.logs.map((entry) => String(entry)).join("\n");
 		throw new Error(`Failed to bundle the ${options.label}:\n${logs}`);
+	}
+	const extra = result.outputs
+		.map((output) => output.path)
+		.filter((path) => !path.endsWith(`/${options.fileName}`));
+	if (extra.length > 0) {
+		throw new Error(
+			`The ${options.label} bundle must be a single file, but Bun also emitted: ${extra.join(", ")}`
+		);
 	}
 };
 

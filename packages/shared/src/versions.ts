@@ -84,6 +84,8 @@ export const LOADER_VERSION_VARIABLES = [
 	"PURPUR_BUILD",
 ] as const;
 
+/** Pre-2026 weekly snapshots ("24w14a") have no numeric order relative to releases. */
+const WEEK_SNAPSHOT = /^\d{2}w\d{2}[a-z~]*$/i;
 const VERSION_PART = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-_ ]?(.*))?$/;
 
 interface ParsedVersion {
@@ -93,6 +95,9 @@ interface ParsedVersion {
 }
 
 function parseVersion(version: string): ParsedVersion | null {
+	if (WEEK_SNAPSHOT.test(version.trim())) {
+		return null;
+	}
 	const match = VERSION_PART.exec(version.trim());
 	if (!match) {
 		return null;
@@ -116,7 +121,7 @@ export function compareMinecraftVersions(a: string, b: string): number {
 		return 0;
 	}
 	for (const [index, value] of left.numbers.entries()) {
-		const diff = value - right.numbers[index];
+		const diff = value - (right.numbers[index] ?? 0);
 		if (diff !== 0) {
 			return Math.sign(diff);
 		}

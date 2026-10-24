@@ -6,7 +6,9 @@
  *
  * Always declared (survive hibernation):
  *   Firewall · Volume (game data) · Floating IPv4 (stable address)
- *   · DNS A record `<slug>.<GS_DNS_ZONE>` (when a zone is configured)
+ *   · DNS A record `<slug>.<GS_DNS_ZONE>` (when a zone is configured),
+ *     `_minecraft._tcp` SRV records for Minecraft Java, and the vanity
+ *     `<GS_HOSTNAME_LABEL>.<GS_DNS_ZONE>` records (v4 F5, ./game-network.ts)
  * Only while GS_RUNNING=true:
  *   Server (VM) · Agent Service (systemd unit)
  * FloatingIpAssignment "IpAssignment":
@@ -27,6 +29,7 @@ import type { GameDefinition } from "@alchemy/shared/games";
 import { GAMES } from "@alchemy/shared/games";
 import type { Plan } from "@alchemy/shared/plans";
 import { PLANS, planAvailableIn } from "@alchemy/shared/plans";
+import { SFTP_PORT } from "@alchemy/shared/sftp";
 import { RemovalPolicy, Stack } from "alchemy";
 import {
 	Firewall,
@@ -45,7 +48,15 @@ import { Effect } from "effect";
 import { buildAgentBundle } from "./agent-bundle";
 import { gameServerUserData } from "./cloud-init";
 import type { ResolvedZone } from "./dns";
-import { lookupZone, normalizeDomain, recordName } from "./dns";
+import { lookupZone, normalizeDomain } from "./dns";
+import type { DnsRecordValue, GameNetworkOptions } from "./game-network";
+import {
+	gameDnsRecords,
+	ipv6HostAddress,
+	NO_NETWORK_EXTRAS,
+	platformHostname,
+	readGameNetwork,
+} from "./game-network";
 import { stateLayer } from "./state";
 
 export const GAME_SERVER_STACK_NAME = "GameServer";
@@ -82,6 +93,8 @@ export interface GameServerStackOptions {
 export interface GameServerInputs {
 	readonly env: GameServerStackEnv;
 	readonly game: GameDefinition;
+	/** Extra Firewall ports and SFTP (v4 F9/F13): never part of the VM's props. */
+	readonly network: GameNetworkOptions;
 	readonly options: GameServerStackOptions;
 	readonly plan: Plan;
 	/** Hetzner id of the location's waker VM (`GS_WAKER_SERVER_ID`), if any. */
@@ -193,9 +206,20 @@ export const readGameServerInputs = (
 		);
 	}
 
+	let network: GameNetworkOptions;
+	try {
+		network = readGameNetwork(env);
+	} catch (error) {
+		throw new Error(
+			`Invalid game server stack environment:\n  - ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error }
+		);
+	}
+
 	return {
 		env,
 		game,
+		network,
 		options: {
 			dnsZoneId: source.GS_DNS_ZONE_ID?.trim() || undefined,
 			retainVolume: source.GS_RETAIN_VOLUME === "true",
@@ -209,10 +233,14 @@ export const readGameServerInputs = (
 	};
 };
 
-/** Inbound rules: the game's public ports, ICMP, and SSH for deploys/operators. */
+/**
+ * Inbound rules: the game's public ports, the extra ports (v4 F13), SFTP
+ * when enabled (v4 F9), ICMP, and SSH for deploys/operators.
+ */
 export const gameFirewallRules = (
 	game: GameDefinition,
-	sshAllowedCidrs: string[]
+	sshAllowedCidrs: string[],
+	network: GameNetworkOptions = NO_NETWORK_EXTRAS
 ): FirewallRule[] => {
 	const anywhere = [ANY_IPV4, ANY_IPV6];
 	const seen = new Set<string>();
@@ -228,6 +256,30 @@ export const gameFirewallRules = (
 			direction: "in",
 			port: String(port.port),
 			protocol: port.protocol,
+			sourceIps: anywhere,
+		});
+	}
+	for (const extra of network.extraPorts) {
+		const key = `${extra.protocol}/${extra.port}`;
+		if (seen.has(key)) {
+			continue;
+		}
+		seen.add(key);
+		rules.push({
+			description: `extra port ${key}`,
+			direction: "in",
+			port: String(extra.port),
+			protocol: extra.protocol,
+			sourceIps: anywhere,
+		});
+	}
+	if (network.sftpEnabled && !seen.has(`tcp/${SFTP_PORT}`)) {
+		seen.add(`tcp/${SFTP_PORT}`);
+		rules.push({
+			description: "SFTP (agent, password auth via the control plane)",
+			direction: "in",
+			port: String(SFTP_PORT),
+			protocol: "tcp",
 			sourceIps: anywhere,
 		});
 	}
@@ -251,55 +303,180 @@ export const gameFirewallRules = (
 	return rules;
 };
 
-const gameServerProgram = Effect.gen(function* () {
-	const { env, game, options, plan, wakerServerId } = yield* Effect.sync(() =>
-		readGameServerInputs()
-	);
-	const running = env.GS_RUNNING === "true";
-	const location = env.GS_LOCATION;
-	const slug = env.GS_SLUG;
-	const labels = {
-		[`${LABEL_PREFIX}/game`]: toLabelValue(game.id),
-		[`${LABEL_PREFIX}/plan`]: toLabelValue(plan.id),
-		[`${LABEL_PREFIX}/server-id`]: toLabelValue(env.GS_SERVER_ID),
-		[`${LABEL_PREFIX}/slug`]: toLabelValue(slug),
+/** Hetzner labels of every resource of a game server stage. */
+export const gameServerLabels = (
+	inputs: Pick<GameServerInputs, "env" | "game" | "plan">
+): Record<string, string> => ({
+	[`${LABEL_PREFIX}/game`]: toLabelValue(inputs.game.id),
+	[`${LABEL_PREFIX}/plan`]: toLabelValue(inputs.plan.id),
+	[`${LABEL_PREFIX}/server-id`]: toLabelValue(inputs.env.GS_SERVER_ID),
+	[`${LABEL_PREFIX}/slug`]: toLabelValue(inputs.env.GS_SLUG),
+});
+
+/**
+ * Everything the VM's props are derived from (besides the Floating IP and
+ * Firewall references, whose ids are stable). A change here replaces or
+ * updates the Server; network-only knobs (`GS_EXTRA_PORTS`,
+ * `GS_SFTP_ENABLED`, `GS_HOSTNAME_LABEL`) must never reach it.
+ */
+export const gameServerVmProps = (inputs: GameServerInputs) => ({
+	host: {
+		allowSmtp: inputs.env.GS_ALLOW_SMTP === "1",
+		authorizedKeys: splitList(inputs.env.GS_SSH_KEYS),
+		image: inputs.game.image,
+		usernsRemap: inputs.env.GS_USERNS_REMAP === "1",
+	},
+	image: GAME_SERVER_IMAGE,
+	labels: gameServerLabels(inputs),
+	location: inputs.env.GS_LOCATION,
+	serverType: inputs.plan.hetznerServerType,
+});
+
+/**
+ * Env of the agent unit (`/opt/<unit>/env`). A change restarts the agent,
+ * so network-only knobs must never reach it.
+ */
+export const agentUnitEnv = (env: GameServerStackEnv): Record<string, string> => ({
+	AGENT_BACKUP_DIR: `${AGENT_VOLUME_MOUNT_PATH}/backups`,
+	AGENT_CONTROL_PLANE_URL: env.GS_CONTROL_PLANE_URL,
+	AGENT_DATA_DIR: `${AGENT_VOLUME_MOUNT_PATH}/data`,
+	AGENT_LOG_LEVEL: "info",
+	// v3 H5: refuse digest-less images and never fall back to a
+	// cached mutable tag. Every catalog image is digest-pinned.
+	AGENT_REQUIRE_IMAGE_DIGEST: "true",
+	AGENT_RUNTIME: "docker",
+	AGENT_SERVER_ID: env.GS_SERVER_ID,
+	// Per-VM state on the root disk; the launcher mirrors the files that
+	// must survive VM replacement (the SFTP host key) to the Volume.
+	AGENT_STATE_DIR: "/var/lib/alchemy-agent",
+	AGENT_TOKEN: env.GS_AGENT_TOKEN,
+});
+
+/**
+ * Props of every resource the stage declares, except the DNS records
+ * (./game-network.ts `gameDnsRecords`, they need the resolved zone) and
+ * values only known after deploy (IPs, ids). The program declares exactly
+ * these, so comparing two plans shows what a deploy would change.
+ */
+export const gameServerPlan = (inputs: GameServerInputs) => {
+	const running = inputs.env.GS_RUNNING === "true";
+	const labels = gameServerLabels(inputs);
+	const { options } = inputs;
+	return {
+		agentEnv: running ? agentUnitEnv(inputs.env) : null,
+		firewall: {
+			labels,
+			rules: gameFirewallRules(
+				inputs.game,
+				options.sshAllowedCidrs,
+				inputs.network
+			),
+		},
+		floatingIp: options.stableIp
+			? {
+					description: `${inputs.game.shortName} server ${inputs.env.GS_SLUG}`,
+					homeLocation: inputs.env.GS_LOCATION,
+					labels,
+					type: "ipv4" as const,
+				}
+			: null,
+		ipAssignment: ipAssignmentTarget({
+			running,
+			stableIp: options.stableIp,
+			wakerServerId: inputs.wakerServerId,
+		}),
+		vm: running ? gameServerVmProps(inputs) : null,
+		volume: {
+			labels,
+			retain: options.retainVolume,
+			size: volumeSizeGb(inputs.plan, options.volumeGbFloor),
+		},
 	};
+};
+
+/**
+ * The stage's RecordSets (./game-network.ts `gameDnsRecords`): A/SRV for
+ * the slug and, with a vanity label, A/AAAA/SRV for the label.
+ */
+const declareDns = Effect.fn(function* (input: {
+	readonly domain: string;
+	readonly game: GameDefinition;
+	readonly label: string | undefined;
+	readonly labels: Record<string, string>;
+	readonly publicIpv4: Output<string>;
+	readonly server: Server | undefined;
+	readonly slug: string;
+	readonly zoneIdOverride: string | undefined;
+}) {
+	const zone: ResolvedZone = yield* lookupZone(input.domain, {
+		zoneIdOverride: input.zoneIdOverride,
+	});
+	const ipv6 = input.server?.ipv6 as unknown as Output<string | undefined>;
+	const recordValue = (value: DnsRecordValue): string => {
+		if (value.kind === "literal") {
+			return value.value;
+		}
+		if (value.kind === "ipv4") {
+			return input.publicIpv4 as unknown as string;
+		}
+		// Hetzner gives every VM an IPv6 /64 (IPv6 is never disabled here).
+		return mapOutput(ipv6, (prefix) => {
+			if (!prefix) {
+				throw new Error(`Server of ${input.slug} has no IPv6 network`);
+			}
+			return ipv6HostAddress(prefix);
+		}) as unknown as string;
+	};
+	const records = gameDnsRecords({
+		domain: input.domain,
+		game: input.game,
+		label: input.label,
+		running: input.server !== undefined,
+		slug: input.slug,
+		zone,
+	});
+	for (const record of records) {
+		yield* RecordSet(record.id, {
+			labels: input.labels,
+			name: record.name,
+			records: [{ value: recordValue(record.value) }],
+			ttl: record.ttl,
+			type: record.type,
+			zone: { zoneId: zone.zoneId },
+		});
+	}
+});
+
+const gameServerProgram = Effect.gen(function* () {
+	const inputs = yield* Effect.sync(() => readGameServerInputs());
+	const { env, game, options, wakerServerId } = inputs;
+	const stagePlan = gameServerPlan(inputs);
+	const running = env.GS_RUNNING === "true";
+	const slug = env.GS_SLUG;
+	const { labels } = stagePlan.firewall;
 
 	// ---- always-present resources (survive hibernation) -------------------
 
-	const firewall = yield* Firewall("Firewall", {
-		labels,
-		rules: gameFirewallRules(game, options.sshAllowedCidrs),
-	});
+	const firewall = yield* Firewall("Firewall", stagePlan.firewall);
 
 	// Operator keys (GS_SSH_KEYS) are written to root's authorized_keys by
 	// cloud-init, NOT declared as Hetzner SshKey resources: Hetzner keys are
 	// unique per fingerprint per project, so every stage after the first
 	// would find another stage's key and fail with OwnedBySomeoneElse.
-	const authorizedKeys = splitList(env.GS_SSH_KEYS);
-	const volumeSize = volumeSizeGb(plan, options.volumeGbFloor);
+	const volumeSize = stagePlan.volume.size;
 
-	const floatingIp = options.stableIp
-		? yield* FloatingIp("Ip", {
-				description: `${game.shortName} server ${slug}`,
-				homeLocation: location,
-				labels,
-				type: "ipv4",
-			})
+	const floatingIp = stagePlan.floatingIp
+		? yield* FloatingIp("Ip", stagePlan.floatingIp)
 		: undefined;
 
 	// ---- VM + agent (only while running) -----------------------------------
 
 	let server: Server | undefined;
 	let agent: Service | undefined;
-	if (running) {
+	const { vm } = stagePlan;
+	if (vm) {
 		// Host hardening knobs (v3 H2/H4) from the stack env contract.
-		const hostOptions = {
-			allowSmtp: env.GS_ALLOW_SMTP === "1",
-			authorizedKeys,
-			image: game.image,
-			usernsRemap: env.GS_USERNS_REMAP === "1",
-		};
+		const hostOptions = vm.host;
 		const userData = floatingIp
 			? mapOutput(floatingIp.ip as unknown as Output<string>, (ip) =>
 					gameServerUserData({ ...hostOptions, floatingIpv4: ip })
@@ -312,10 +489,10 @@ const gameServerProgram = Effect.gen(function* () {
 		// MountVolume binding own the attachment instead.
 		server = yield* Server("Vm", {
 			firewalls: [firewall],
-			image: GAME_SERVER_IMAGE,
+			image: vm.image,
 			labels,
-			location,
-			serverType: plan.hetznerServerType,
+			location: vm.location,
+			serverType: vm.serverType,
 			userData: userData as unknown as string,
 		});
 	}
@@ -386,30 +563,31 @@ const gameServerProgram = Effect.gen(function* () {
 	const dnsDomain = env.GS_DNS_ZONE
 		? normalizeDomain(env.GS_DNS_ZONE)
 		: undefined;
-	const hostname = dnsDomain ? `${slug}.${dnsDomain}` : null;
+	const label = env.GS_HOSTNAME_LABEL;
+	const hostname = dnsDomain ? platformHostname(dnsDomain, slug, label) : null;
 	const publicIpv4: Output<string> | undefined = floatingIp
 		? (floatingIp.ip as unknown as Output<string>)
 		: (server?.ipv4 as unknown as Output<string> | undefined);
 
 	if (dnsDomain && publicIpv4) {
-		const zone: ResolvedZone = yield* lookupZone(dnsDomain, {
-			zoneIdOverride: options.dnsZoneId,
-		});
-		yield* RecordSet("Dns", {
+		yield* declareDns({
+			domain: dnsDomain,
+			game,
+			label,
 			labels,
-			name: recordName(slug, zone),
-			records: [{ value: publicIpv4 as unknown as string }],
-			ttl: 60,
-			type: "A",
-			zone: { zoneId: zone.zoneId },
+			publicIpv4,
+			server,
+			slug,
+			zoneIdOverride: options.dnsZoneId,
 		});
 	}
 
 	return {
-		/** Host players connect to: the DNS name when configured, else the IPv4. */
+		/** Host players connect to: the DNS name (vanity label first) when configured, else the IPv4. */
 		address: hostname ?? publicIpv4 ?? null,
 		firewallId: firewall.id,
 		floatingIpId: floatingIp?.id ?? null,
+		/** `<GS_HOSTNAME_LABEL|slug>.<GS_DNS_ZONE>`, or null without a zone. */
 		hostname,
 		/** Stable floating IPv4 (or the VM's IPv4 without a floating IP); null when hibernated without one. */
 		ipv4: publicIpv4 ?? null,

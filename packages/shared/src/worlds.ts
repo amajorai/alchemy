@@ -25,7 +25,7 @@ import type { GameId } from "./games";
  * - Java: the active world is `level-name` in `server.properties` (default
  *   "world"); itzg's `LEVEL` env var overrides it on start, so the agent
  *   writes both (`server.properties` and the `LEVEL` override the control
- *   plane sets via `config.apply`, see WORLD_LEVEL_VARIABLE). Paper/Purpur/
+ *   plane sets via `config.apply`, see {@link WORLD_LEVEL_VARIABLE}). Paper/Purpur/
  *   Spigot split dimensions into `<name>`, `<name>_nether`, `<name>_the_end`;
  *   vanilla/Fabric/Forge keep `DIM-1` / `DIM1` inside `<name>`. Both are
  *   detected (`WorldInfo.layout`).
@@ -44,6 +44,12 @@ import type { GameId } from "./games";
  * Bedrock world root (Bedrock servers only).
  */
 
+/** Games with world management. */
+export const WORLD_GAMES = [
+	"minecraft-java",
+	"minecraft-bedrock",
+] as const satisfies readonly GameId[];
+
 /** World directory names: no path separators, no leading dot. */
 export const WORLD_NAME_PATTERN = /^[A-Za-z0-9][\w .-]{0,63}$/;
 export const WORLD_NAME_MAX_CHARS = 64;
@@ -53,8 +59,20 @@ export const MAX_WORLDS = 100;
 export const WORLD_SEED_MAX_CHARS = 64;
 /** Where `/worlds/download` writes the export archive (relative to the data root). */
 export const WORLD_EXPORT_DIR = "exports";
-/** Startup variable the control plane sets to the active Java world (itzg `LEVEL`). */
-export const WORLD_LEVEL_VARIABLE = "LEVEL";
+/** Startup variable the control plane sets to the active world (itzg `LEVEL` / bedrock `LEVEL_NAME`). */
+export const WORLD_LEVEL_VARIABLE: Record<
+	(typeof WORLD_GAMES)[number],
+	string
+> = {
+	"minecraft-bedrock": "LEVEL_NAME",
+	"minecraft-java": "LEVEL",
+};
+/** World the game uses when the level variable is empty. */
+export const DEFAULT_WORLD_NAME: Record<(typeof WORLD_GAMES)[number], string> =
+	{
+		"minecraft-bedrock": "Bedrock level",
+		"minecraft-java": "world",
+	};
 /** Archive extensions `world.import` accepts. */
 export const WORLD_IMPORT_EXTENSIONS = [
 	".zip",
@@ -63,12 +81,6 @@ export const WORLD_IMPORT_EXTENSIONS = [
 	".tar",
 	".mcworld",
 ] as const;
-
-/** Games with world management. */
-export const WORLD_GAMES = [
-	"minecraft-java",
-	"minecraft-bedrock",
-] as const satisfies readonly GameId[];
 
 export function supportsWorlds(gameId: GameId): boolean {
 	return (WORLD_GAMES as readonly GameId[]).includes(gameId);

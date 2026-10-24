@@ -43,6 +43,10 @@ export const EU_LOCATIONS = [
 export const ALL_LOCATIONS = LocationIdSchema.options;
 
 export const PlanSchema = z.object({
+	/** Days a remote (offsite) backup is kept before the nightly sweep deletes it (v4 F2). */
+	backupRetentionDays: z.number().int().min(0),
+	/** Max remote (offsite) backups per server (v4 F2); 0 = offsite unavailable. */
+	backupSlots: z.number().int().min(0),
 	dedicatedCpu: z.boolean(),
 	/** Local NVMe disk of the server type (OS + docker images). */
 	diskGb: z.number().int(),
@@ -52,6 +56,8 @@ export const PlanSchema = z.object({
 	/** Locations where `hetznerServerType` can be created. */
 	locations: z.array(LocationIdSchema),
 	memoryMb: z.number().int(),
+	/** Days of per-minute metrics history kept (v4 F11). */
+	metricsRetentionDays: z.number().int().min(1),
 	name: z.string(),
 	polarSlug: z.string(),
 	/** Price per hibernated hour (only the Volume is kept), in USD cents. */
@@ -72,6 +78,8 @@ export const SYSTEM_RESERVED_MEMORY_MB = 768;
 
 export const PLANS: Record<PlanId, Plan> = {
 	blaze: {
+		backupRetentionDays: 30,
+		backupSlots: 10,
 		dedicatedCpu: false,
 		diskGb: 160,
 		hetznerServerType: "cx43",
@@ -79,6 +87,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		id: "blaze",
 		locations: [...EU_LOCATIONS],
 		memoryMb: 16_384,
+		metricsRetentionDays: 30,
 		name: "Blaze",
 		polarSlug: "blaze",
 		priceHibernatedHourlyCents: 0.8,
@@ -89,6 +98,8 @@ export const PLANS: Record<PlanId, Plan> = {
 		volumeGb: 100,
 	},
 	ember: {
+		backupRetentionDays: 14,
+		backupSlots: 5,
 		dedicatedCpu: false,
 		diskGb: 80,
 		hetznerServerType: "cx33",
@@ -96,6 +107,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		id: "ember",
 		locations: [...EU_LOCATIONS],
 		memoryMb: 8192,
+		metricsRetentionDays: 30,
 		name: "Ember",
 		polarSlug: "ember",
 		priceHibernatedHourlyCents: 0.35,
@@ -106,6 +118,8 @@ export const PLANS: Record<PlanId, Plan> = {
 		volumeGb: 40,
 	},
 	inferno: {
+		backupRetentionDays: 30,
+		backupSlots: 10,
 		dedicatedCpu: true,
 		diskGb: 160,
 		hetznerServerType: "ccx23",
@@ -113,6 +127,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		id: "inferno",
 		locations: [...ALL_LOCATIONS],
 		memoryMb: 16_384,
+		metricsRetentionDays: 30,
 		name: "Inferno (dedicated vCPU)",
 		polarSlug: "inferno",
 		priceHibernatedHourlyCents: 0.8,
@@ -123,6 +138,8 @@ export const PLANS: Record<PlanId, Plan> = {
 		volumeGb: 100,
 	},
 	spark: {
+		backupRetentionDays: 7,
+		backupSlots: 3,
 		dedicatedCpu: false,
 		diskGb: 40,
 		hetznerServerType: "cx23",
@@ -130,6 +147,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		id: "spark",
 		locations: [...EU_LOCATIONS],
 		memoryMb: 4096,
+		metricsRetentionDays: 14,
 		name: "Spark",
 		polarSlug: "spark",
 		priceHibernatedHourlyCents: 0.2,
@@ -140,6 +158,8 @@ export const PLANS: Record<PlanId, Plan> = {
 		volumeGb: 20,
 	},
 	titan: {
+		backupRetentionDays: 30,
+		backupSlots: 20,
 		dedicatedCpu: true,
 		diskGb: 240,
 		hetznerServerType: "ccx33",
@@ -147,6 +167,7 @@ export const PLANS: Record<PlanId, Plan> = {
 		id: "titan",
 		locations: [...ALL_LOCATIONS],
 		memoryMb: 32_768,
+		metricsRetentionDays: 30,
 		name: "Titan (dedicated vCPU)",
 		polarSlug: "titan",
 		priceHibernatedHourlyCents: 1.5,
@@ -277,3 +298,113 @@ export function validatePlanChange(input: {
 		volumeGrows: target.volumeGb > currentVolumeGb,
 	};
 }
+
+// ---------------------------------------------------------------------------
+// Free sleeping tier (v4 F10)
+// ---------------------------------------------------------------------------
+
+/**
+ * The free trial is not a separate plan id (older clients parse `planId`
+ * strictly): a trial server runs on {@link TRIAL.planId} (the cheapest
+ * shared-vCPU type) with `GameServerDto.trial` set and billing mode
+ * "free". Each user gets {@link TRIAL.freeHours} running hours in total
+ * (`User.freeHoursRemaining`, decremented by the usage metering loop per
+ * running minute; hibernated time is free). At 0 the server is hibernated,
+ * wakes are refused (`WakeResponse.reason: "trial_exhausted"`, the waker
+ * shows {@link TRIAL.exhaustedMessage}) until the owner upgrades it with
+ * `POST /api/servers/:id/plan` (which ends the trial and starts billing).
+ *
+ * Creating a trial server needs a verified email, at most
+ * {@link TRIAL.maxServersPerUser} live trial servers, and a Turnstile token
+ * when Turnstile is configured. Trial servers auto-hibernate after
+ * {@link TRIAL.idleMinutes} idle minutes (not user-adjustable), have no
+ * offsite backups, SFTP or extra ports, and are deleted after
+ * {@link TRIAL.inactiveDeleteDays} days without a running minute (owner
+ * warned {@link TRIAL.deletionWarningDays} days before by email and the
+ * `server.deletion_scheduled` notification).
+ */
+export const TRIAL = {
+	backupSlots: 0,
+	deletionWarningDays: 7,
+	exhaustedMessage: "Free hours used up - upgrade in the panel to wake",
+	freeHours: 20,
+	games: ["minecraft-java", "minecraft-bedrock"],
+	idleMinutes: 10,
+	inactiveDeleteDays: 30,
+	maxServersPerUser: 1,
+	metricsRetentionDays: 1,
+	planId: "spark",
+} as const satisfies {
+	backupSlots: number;
+	deletionWarningDays: number;
+	exhaustedMessage: string;
+	freeHours: number;
+	games: readonly string[];
+	idleMinutes: number;
+	inactiveDeleteDays: number;
+	maxServersPerUser: number;
+	metricsRetentionDays: number;
+	planId: PlanId;
+};
+
+/** Notify trial owners when their remaining free hours drop below this. */
+export const TRIAL_LOW_HOURS_THRESHOLD = 2;
+
+/** Whether a game can be deployed as a trial. */
+export function trialSupportsGame(gameId: string): boolean {
+	return (TRIAL.games as readonly string[]).includes(gameId);
+}
+
+/** Per-server limits derived from the plan, with trial overrides. */
+export interface ServerLimits {
+	backupRetentionDays: number;
+	backupSlots: number;
+	/** Auto-hibernate is forced on with this idle time (trial); null = user setting. */
+	forcedIdleMinutes: number | null;
+	maxExtraPorts: number;
+	metricsRetentionDays: number;
+	sftp: boolean;
+}
+
+/** Extra ports allowed on paid plans (see `@alchemy/shared/ports`). */
+const PAID_MAX_EXTRA_PORTS = 5;
+
+export function serverLimits(plan: Plan, trial: boolean): ServerLimits {
+	if (trial) {
+		return {
+			backupRetentionDays: 0,
+			backupSlots: TRIAL.backupSlots,
+			forcedIdleMinutes: TRIAL.idleMinutes,
+			maxExtraPorts: 0,
+			metricsRetentionDays: TRIAL.metricsRetentionDays,
+			sftp: false,
+		};
+	}
+	return {
+		backupRetentionDays: plan.backupRetentionDays,
+		backupSlots: plan.backupSlots,
+		forcedIdleMinutes: null,
+		maxExtraPorts: PAID_MAX_EXTRA_PORTS,
+		metricsRetentionDays: plan.metricsRetentionDays,
+		sftp: true,
+	};
+}
+
+export const TrialStatusDtoSchema = z.object({
+	/** The user may create a trial server now. */
+	eligible: z.boolean(),
+	freeHoursRemaining: z.number().min(0),
+	freeHoursTotal: z.number().int(),
+	/** Why not eligible. */
+	reason: z
+		.enum([
+			"email_unverified",
+			"already_has_trial",
+			"hours_exhausted",
+			"disabled",
+		])
+		.nullable(),
+	/** The user's live trial server, if any. */
+	serverId: z.string().nullable(),
+});
+export type TrialStatusDto = z.infer<typeof TrialStatusDtoSchema>;

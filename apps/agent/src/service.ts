@@ -23,12 +23,14 @@ import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
+	renameSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { MountVolume, MountVolumeLive } from "alchemy/Hetzner/MountVolume";
@@ -77,6 +79,28 @@ const STOP_TIMEOUT_DROP_IN = "50-alchemy-stop-timeout.conf";
 export const EGRESS_UNIT = "alchemy-egress.service";
 const EGRESS_UNIT_FILE = `/etc/systemd/system/${EGRESS_UNIT}`;
 const UNIT_FROM_CGROUP = /\/([A-Za-z0-9:_.@-]+\.service)$/m;
+
+/** The agent's default state dir (`AGENT_STATE_DIR`, on the VM's root disk). */
+const DEFAULT_STATE_DIR = "/var/lib/alchemy-agent";
+/**
+ * Root-only directory on the Volume holding the agent state files that must
+ * survive hibernation and VM replacement (v4 F9). The rest of the state dir
+ * (`state.json`, `game.pid`) stays per VM on purpose: a fresh VM must take
+ * its runtime config from the control plane's `welcome`, never from a
+ * stale copy.
+ */
+export const PERSISTENT_STATE_DIR = `${AGENT_VOLUME_MOUNT_PATH}/.alchemy-agent`;
+/**
+ * State files mirrored to {@link PERSISTENT_STATE_DIR}: the SFTP host key
+ * (`SFTP_HOST_KEY_FILE` in `@alchemy/shared/sftp`; not imported so the
+ * launcher bundle stays free of the shared contract and zod).
+ */
+export const PERSISTENT_STATE_FILES = ["sftp_host_ed25519"] as const;
+/** How often the launcher mirrors new persistent state files to the Volume. */
+const PERSIST_SYNC_INTERVAL_MS = 15_000;
+/** How long the launcher waits for the Volume before starting the agent anyway. */
+const PERSIST_MOUNT_WAIT_MS = 120_000;
+const PERSIST_MOUNT_POLL_MS = 2000;
 
 /**
  * Plan-time inputs for the agent unit. Provided by the game-server stack via
@@ -242,8 +266,143 @@ export const hardenUnitDir = (unitDir: string): void => {
 	}
 };
 
+export interface PersistentStateOptions {
+	/** Default: the mount point is on another device than its parent. */
+	readonly isMounted?: (path: string) => boolean;
+	/** Where the Volume is mounted (default {@link AGENT_VOLUME_MOUNT_PATH}). */
+	readonly mountPath?: string;
+	/** Default {@link PERSISTENT_STATE_DIR}. */
+	readonly persistDir?: string;
+	/** The agent's `AGENT_STATE_DIR`. */
+	readonly stateDir: string;
+}
+
+export interface PersistentStateResult {
+	/** Files copied from the Volume into the state dir. */
+	readonly installed: string[];
+	/** Files copied from the state dir to the Volume. */
+	readonly saved: string[];
+	/** Why nothing was done, if so. */
+	readonly skipped?: "not_mounted" | "state_on_volume";
+}
+
+/** A mount point is a directory on another device than its parent. */
+export const isMountPoint = (path: string): boolean => {
+	const self = statSync(path, { throwIfNoEntry: false });
+	const parent = statSync(dirname(path), { throwIfNoEntry: false });
+	return Boolean(self?.isDirectory() && parent && self.dev !== parent.dev);
+};
+
+/** Contents of a regular file (never through a symlink), or undefined. */
+const readRegularFile = (path: string): Buffer | undefined => {
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	return stat?.isFile() ? readFileSync(path) : undefined;
+};
+
+/** Write a 0600 file atomically (temp file + rename in the same directory). */
+const writePrivateFile = (path: string, content: Buffer): void => {
+	const temp = `${path}.tmp-${process.pid}`;
+	writeFileSync(temp, content, { mode: 0o600 });
+	chmodSync(temp, 0o600);
+	renameSync(temp, path);
+};
+
+const isInside = (child: string, parent: string): boolean => {
+	const rel = relative(parent, child);
+	return rel === "" || !(rel.startsWith("..") || rel.startsWith("/"));
+};
+
+/**
+ * Mirror {@link PERSISTENT_STATE_FILES} between the agent state dir and the
+ * Volume. The Volume copy is the identity: when it exists it is installed
+ * into the state dir (replacing a differing local file); a local file is
+ * saved to the Volume only while the Volume has none. Symlinks are never
+ * followed. Does nothing until the Volume is mounted (writing below the
+ * mount point would land on the root disk and be hidden later).
+ */
+export const syncPersistentState = (
+	options: PersistentStateOptions
+): PersistentStateResult => {
+	const mountPath = options.mountPath ?? AGENT_VOLUME_MOUNT_PATH;
+	const persistDir = options.persistDir ?? PERSISTENT_STATE_DIR;
+	if (isInside(options.stateDir, mountPath)) {
+		return { installed: [], saved: [], skipped: "state_on_volume" };
+	}
+	if (!(options.isMounted ?? isMountPoint)(mountPath)) {
+		return { installed: [], saved: [], skipped: "not_mounted" };
+	}
+	mkdirSync(persistDir, { mode: 0o700, recursive: true });
+	chmodSync(persistDir, 0o700);
+	mkdirSync(options.stateDir, { mode: 0o700, recursive: true });
+	const installed: string[] = [];
+	const saved: string[] = [];
+	for (const file of PERSISTENT_STATE_FILES) {
+		const persistedPath = join(persistDir, file);
+		const localPath = join(options.stateDir, file);
+		const persisted = readRegularFile(persistedPath);
+		const local = readRegularFile(localPath);
+		if (persisted) {
+			if (!local?.equals(persisted)) {
+				writePrivateFile(localPath, persisted);
+				installed.push(file);
+			}
+		} else if (local && !lstatSync(persistedPath, { throwIfNoEntry: false })) {
+			writePrivateFile(persistedPath, local);
+			saved.push(file);
+		}
+	}
+	return { installed, saved };
+};
+
+const sleep = (ms: number): Promise<void> =>
+	new Promise((resolve) => {
+		setTimeout(resolve, ms);
+	});
+
+/** Best-effort {@link syncPersistentState} that logs instead of throwing. */
+const syncPersistentStateLogged = (stateDir: string): boolean => {
+	try {
+		const result = syncPersistentState({ stateDir });
+		for (const file of result.installed) {
+			log(`restored ${file} from ${PERSISTENT_STATE_DIR}`);
+		}
+		for (const file of result.saved) {
+			log(`saved ${file} to ${PERSISTENT_STATE_DIR}`);
+		}
+		return result.skipped !== "not_mounted";
+	} catch (error) {
+		log(`could not sync the persistent agent state: ${String(error)}`);
+		return true;
+	}
+};
+
+/**
+ * Before the agent starts: wait (bounded) for the Volume and restore the
+ * persistent state files, so the agent never generates a new SFTP host key
+ * while the persisted one is still being mounted. Then keep mirroring new
+ * files (a host key generated when SFTP is first enabled) every
+ * {@link PERSIST_SYNC_INTERVAL_MS}.
+ */
+const preparePersistentState = async (): Promise<void> => {
+	const stateDir = process.env.AGENT_STATE_DIR?.trim() || DEFAULT_STATE_DIR;
+	const deadline = Date.now() + PERSIST_MOUNT_WAIT_MS;
+	while (!syncPersistentStateLogged(stateDir) && Date.now() < deadline) {
+		await sleep(PERSIST_MOUNT_POLL_MS);
+	}
+	setInterval(() => {
+		syncPersistentStateLogged(stateDir);
+	}, PERSIST_SYNC_INTERVAL_MS).unref();
+};
+
 /** Run the agent bundle under Bun until it exits, then exit with its code. */
-export const launchAgent = (): Promise<never> =>
+export const launchAgent = async (): Promise<never> => {
+	if (process.env.INVOCATION_ID) {
+		await preparePersistentState();
+	}
+	return await runAgentProcess();
+};
+
+const runAgentProcess = (): Promise<never> =>
 	new Promise<never>((_resolve, reject) => {
 		const unitDir = dirname(fileURLToPath(import.meta.url));
 		const entry = join(unitDir, AGENT_BUNDLE_DIR, AGENT_BUNDLE_FILE);

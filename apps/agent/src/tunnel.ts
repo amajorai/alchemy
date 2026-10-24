@@ -1,13 +1,23 @@
 import type {
 	AgentEvent,
+	AgentRequestMethod,
+	AgentRequestParams,
+	AgentRequestResult,
 	AgentToControlMessage,
 	ControlToAgentMessage,
 } from "@alchemy/shared/protocol";
 import {
+	AGENT_MAX_PENDING_REQUESTS,
+	AGENT_REQUEST_TIMEOUT_MS,
+	AgentRequestMethods,
 	ControlToAgentMessageSchema,
 	HEARTBEAT_INTERVAL_MS,
+	hasControlFeature,
 } from "@alchemy/shared/protocol";
+import type { z } from "zod";
+import { AgentError } from "./errors";
 import { createLogger } from "./log";
+import { randomId } from "./util";
 
 const log = createLogger("tunnel");
 
@@ -21,6 +31,14 @@ const STABLE_AFTER_MS = 10_000;
 
 type HelloMessage = Extract<AgentToControlMessage, { type: "hello" }>;
 type EventFrame = Extract<AgentToControlMessage, { type: "event" }>;
+type ResponseFrame = Extract<ControlToAgentMessage, { type: "response" }>;
+
+interface PendingRequest {
+	method: AgentRequestMethod;
+	reject: (error: AgentError) => void;
+	resolve: (result: unknown) => void;
+	timer: ReturnType<typeof setTimeout>;
+}
 
 /** Jittered exponential backoff in [base/2, base], base = min(max, min * 2^attempt). */
 export function backoffDelay(attempt: number, random = Math.random): number {
@@ -72,7 +90,13 @@ export interface TunnelOptions {
 	buildHello: () => Promise<HelloMessage>;
 	/** Called for a malformed rpc frame that still has an id, so it can be answered. */
 	onInvalidRpc?: (id: string, message: string) => void;
+	/**
+	 * Every frame except `response` (answers to {@link Tunnel.request} are
+	 * settled by the tunnel itself).
+	 */
 	onMessage: (message: ControlToAgentMessage) => void;
+	/** Agent request timeout (default AGENT_REQUEST_TIMEOUT_MS; tests). */
+	requestTimeoutMs?: number;
 	serverId: string;
 	token: string;
 	url: string;
@@ -96,6 +120,9 @@ export class Tunnel {
 	private lastReceived = 0;
 	private openedAt = 0;
 	private connectedOnce = false;
+	/** `welcome.controlFeatures` of the current connection (v4). */
+	private controlFeatures: readonly string[] = [];
+	private readonly pending = new Map<string, PendingRequest>();
 
 	constructor(options: TunnelOptions) {
 		this.options = options;
@@ -128,6 +155,7 @@ export class Tunnel {
 		}
 		this.ready = false;
 		this.welcomed = false;
+		this.resetRequests("The agent is shutting down");
 		try {
 			this.ws?.close(1000, "agent shutting down");
 		} catch {
@@ -147,6 +175,114 @@ export class Tunnel {
 			if (!this.send(frame)) {
 				this.buffer.push(frame);
 			}
+		}
+	}
+
+	/**
+	 * Whether {@link request} can be used: the control plane of the current
+	 * connection welcomed us and listed "agent-requests" (v4). An old control
+	 * plane closes the tunnel on an unknown frame type, so nothing is sent
+	 * to it.
+	 */
+	get supportsRequests(): boolean {
+		return (
+			this.welcomed && hasControlFeature(this.controlFeatures, "agent-requests")
+		);
+	}
+
+	/** Requests waiting for a `response`. */
+	get pendingRequests(): number {
+		return this.pending.size;
+	}
+
+	/**
+	 * Agent -> control-plane request (v4, {@link AgentRequestMethods}). Rejects
+	 * with `unsupported` when the control plane does not take requests,
+	 * `agent_offline` when the tunnel is down or drops before the answer,
+	 * `busy` at AGENT_MAX_PENDING_REQUESTS in flight, `timeout` after
+	 * AGENT_REQUEST_TIMEOUT_MS, and the control plane's error otherwise.
+	 */
+	request<M extends AgentRequestMethod>(
+		method: M,
+		params: AgentRequestParams<M>
+	): Promise<AgentRequestResult<M>> {
+		if (!this.welcomed) {
+			return Promise.reject(
+				new AgentError("agent_offline", "Not connected to the control plane")
+			);
+		}
+		if (!this.supportsRequests) {
+			return Promise.reject(
+				new AgentError(
+					"unsupported",
+					"The control plane does not accept agent requests"
+				)
+			);
+		}
+		if (this.pending.size >= AGENT_MAX_PENDING_REQUESTS) {
+			return Promise.reject(
+				new AgentError("busy", "Too many requests to the control plane")
+			);
+		}
+		const id = `req_${randomId(12)}`;
+		return new Promise<AgentRequestResult<M>>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(id);
+				reject(
+					new AgentError("timeout", `Control plane did not answer ${method}`)
+				);
+			}, this.options.requestTimeoutMs ?? AGENT_REQUEST_TIMEOUT_MS);
+			this.pending.set(id, {
+				method,
+				reject,
+				resolve: resolve as (result: unknown) => void,
+				timer,
+			});
+			if (!this.send({ id, method, params, type: "request" })) {
+				clearTimeout(timer);
+				this.pending.delete(id);
+				reject(
+					new AgentError("agent_offline", "Not connected to the control plane")
+				);
+			}
+		});
+	}
+
+	private settle(frame: ResponseFrame): void {
+		const entry = this.pending.get(frame.id);
+		if (!entry) {
+			log.debug("response for an unknown request", { id: frame.id });
+			return;
+		}
+		this.pending.delete(frame.id);
+		clearTimeout(entry.timer);
+		if (!frame.ok) {
+			entry.reject(
+				new AgentError(
+					frame.error?.code ?? "internal",
+					frame.error?.message ?? `${entry.method} failed`
+				)
+			);
+			return;
+		}
+		const schema = AgentRequestMethods[entry.method].result as z.ZodType;
+		const parsed = schema.safeParse(frame.result);
+		if (parsed.success) {
+			entry.resolve(parsed.data);
+		} else {
+			entry.reject(
+				new AgentError("internal", `Malformed ${entry.method} response`)
+			);
+		}
+	}
+
+	/** Fail every pending request and forget the control features (disconnect). */
+	private resetRequests(message: string): void {
+		this.controlFeatures = [];
+		for (const [id, entry] of this.pending) {
+			clearTimeout(entry.timer);
+			this.pending.delete(id);
+			entry.reject(new AgentError("agent_offline", message));
 		}
 	}
 
@@ -236,6 +372,7 @@ export class Tunnel {
 		const lived = this.openedAt ? Date.now() - this.openedAt : 0;
 		this.ready = false;
 		this.welcomed = false;
+		this.resetRequests("The tunnel to the control plane closed");
 		this.ws = null;
 		this.openedAt = 0;
 		if (lived >= STABLE_AFTER_MS) {
@@ -282,6 +419,13 @@ export class Tunnel {
 				log.warn("ignoring invalid frame");
 			}
 			return;
+		}
+		if (parsed.data.type === "response") {
+			this.settle(parsed.data);
+			return;
+		}
+		if (parsed.data.type === "welcome") {
+			this.controlFeatures = parsed.data.controlFeatures ?? [];
 		}
 		try {
 			this.options.onMessage(parsed.data);

@@ -99,6 +99,14 @@ export const ScheduleStepSchema = z.discriminatedUnion("type", [
 			.min(1)
 			.max(100)
 			.default("Scheduled {date} {time}"),
+		/**
+		 * v4 F2: also copy the backup offsite (needs the platform bucket, an
+		 * agent with "offsite-backups" and a plan with backup slots; the step
+		 * fails otherwise). With `keepLast`, the schedule's remote copies are
+		 * rotated too; remote copies also expire after the plan's
+		 * `backupRetentionDays`. Default false.
+		 */
+		offsite: z.boolean().optional(),
 		type: z.literal("backup"),
 	}),
 	z.object({ type: z.literal("hibernate") }),

@@ -2,7 +2,10 @@
  * The assignments this waker currently answers for, keyed by Floating IP,
  * plus the per-IP wake debounce.
  */
-import type { WakerAssignment } from "@alchemy/shared/waker";
+import type {
+	WakeDisabledReason,
+	WakerAssignment,
+} from "@alchemy/shared/waker";
 import { WAKER_WAKE_DEBOUNCE_MS } from "@alchemy/shared/waker";
 
 export interface AssignmentChange {
@@ -105,6 +108,22 @@ export class AssignmentRegistry {
 		const assignment = this.byAddress.get(ip);
 		if (assignment && assignment.state === "hibernated") {
 			this.byAddress.set(ip, { ...assignment, state: "waking" });
+		}
+	}
+
+	/**
+	 * Locally mark an IP as `disabled` (the control plane rejected a wake
+	 * with a reason, e.g. trial hours used up) until the next poll says
+	 * otherwise, so the next players see why instead of "waking up".
+	 */
+	markDisabled(ip: string, reason: WakeDisabledReason): void {
+		const assignment = this.byAddress.get(ip);
+		if (assignment && assignment.state !== "disabled") {
+			this.byAddress.set(ip, {
+				...assignment,
+				disabledReason: reason,
+				state: "disabled",
+			});
 		}
 	}
 

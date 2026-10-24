@@ -1,4 +1,5 @@
 import type {
+	FeatureGatedRpcMethod,
 	RpcErrorCode,
 	RpcMethod,
 	RpcResult,
@@ -14,8 +15,19 @@ export type ParsedParams<M extends RpcMethod> = z.output<
 	(typeof RpcMethods)[M]["params"]
 >;
 
+type RpcHandler<M extends RpcMethod> = (
+	params: ParsedParams<M>
+) => Promise<RpcResult<M>>;
+
+/**
+ * Every ungated method needs a handler; feature-gated methods
+ * (`RPC_METHOD_FEATURES`) are optional until the agent implements (and
+ * advertises) the feature. A missing handler answers `unsupported`.
+ */
 export type RpcHandlers = {
-	[M in RpcMethod]: (params: ParsedParams<M>) => Promise<RpcResult<M>>;
+	[M in Exclude<RpcMethod, FeatureGatedRpcMethod>]: RpcHandler<M>;
+} & {
+	[M in FeatureGatedRpcMethod]?: RpcHandler<M>;
 };
 
 export type RpcOutcome =
@@ -49,7 +61,18 @@ export async function dispatchRpc(
 			ok: false,
 		};
 	}
-	const handler = handlers[method] as (p: unknown) => Promise<unknown>;
+	const handler = handlers[method] as
+		| ((p: unknown) => Promise<unknown>)
+		| undefined;
+	if (!handler) {
+		return {
+			error: {
+				code: "unsupported",
+				message: `Not supported by this agent: ${method}`,
+			},
+			ok: false,
+		};
+	}
 	try {
 		const result = await handler(parsed.data);
 		return { ok: true, result };

@@ -6,6 +6,7 @@
  */
 import { GAMES, type GameId } from "@alchemy/shared/games";
 import type {
+	WakeDisabledReason,
 	WakeReason,
 	WakeRequest,
 	WakerAssignment,
@@ -120,6 +121,15 @@ const servesPort = (
 	protocol: "tcp" | "udp"
 ): boolean =>
 	assignment.ports.some((p) => p.port === port && p.protocol === protocol);
+
+/**
+ * The reason a player is shown for a `disabled` assignment; undefined while
+ * the server wakes on join (or when an older control plane sent none).
+ */
+export const disabledReasonOf = (
+	assignment: WakerAssignment
+): WakeDisabledReason | undefined =>
+	assignment.state === "disabled" ? assignment.disabledReason : undefined;
 
 /** Public game port of an assignment for a protocol (advertised in replies). */
 const gamePort = (
@@ -370,6 +380,7 @@ export class Waker {
 			return null;
 		}
 		const session = new MinecraftJavaSession({
+			disabledReason: disabledReasonOf(assignment),
 			maxPlayers: assignment.maxPlayers,
 			state: assignment.state,
 		});
@@ -442,6 +453,7 @@ export class Waker {
 			const result = handleSourceDatagram(data, {
 				challenges: this.challenges,
 				info: {
+					disabledReason: disabledReasonOf(assignment),
 					gameId: assignment.gameId,
 					gamePort: gamePort(assignment, "udp", port),
 					maxPlayers: assignment.maxPlayers,
@@ -456,6 +468,7 @@ export class Waker {
 		}
 		if (assignment.gameId === "minecraft-bedrock") {
 			const result = handleRaknetDatagram(data, {
+				disabledReason: disabledReasonOf(assignment),
 				gamePort: gamePort(assignment, "udp", port),
 				maxPlayers: assignment.maxPlayers,
 				name: assignment.name,
@@ -517,7 +530,14 @@ export class Waker {
 						this.schedule(0);
 						break;
 					default:
-						log.info(`wake of ${ip} rejected`, response.message);
+						if (response.reason) {
+							// Show the reason to the next players until the next poll.
+							this.registry.markDisabled(ip, response.reason);
+						}
+						log.info(`wake of ${ip} rejected`, {
+							message: response.message,
+							reason: response.reason,
+						});
 				}
 			})
 			.catch((error: unknown) => {

@@ -33,6 +33,15 @@ export const NOTIFICATION_EVENTS = [
 	/** Disk usage crossed a `DISK_LEVELS` threshold (agent `disk` event). */
 	"disk.low",
 	"billing.payment_failed",
+	/**
+	 * v4 F10: the server will be deleted for inactivity (trial servers after
+	 * `TRIAL.inactiveDeleteDays`); sent `TRIAL.deletionWarningDays` before.
+	 */
+	"server.deletion_scheduled",
+	/** v4 F10: the owner's free trial hours dropped below `TRIAL_LOW_HOURS_THRESHOLD` or ran out. */
+	"trial.hours_low",
+	/** v4 F11: memory stayed above `MEMORY_PRESSURE_PERCENT` (at most once a day). */
+	"metrics.memory_high",
 ] as const;
 export const NotificationEventSchema = z.enum(NOTIFICATION_EVENTS);
 export type NotificationEvent = z.infer<typeof NotificationEventSchema>;
@@ -64,6 +73,12 @@ export const NOTIFICATION_EVENT_INFO: Record<
 		label: "Disk almost full",
 		severity: "warning",
 	},
+	"metrics.memory_high": {
+		description:
+			"Memory use stayed above 90% for hours; a bigger plan may help.",
+		label: "Memory pressure",
+		severity: "warning",
+	},
 	"schedule.failed": {
 		description: "A scheduled task failed or was disabled.",
 		label: "Schedule failed",
@@ -79,6 +94,12 @@ export const NOTIFICATION_EVENT_INFO: Record<
 		label: "Server crashed",
 		severity: "critical",
 	},
+	"server.deletion_scheduled": {
+		description:
+			"The server will be deleted soon because it has not been used.",
+		label: "Deletion scheduled",
+		severity: "critical",
+	},
 	"server.hibernated": {
 		description: "The server went to sleep.",
 		label: "Hibernated",
@@ -88,6 +109,11 @@ export const NOTIFICATION_EVENT_INFO: Record<
 		description: "The server woke up.",
 		label: "Woke up",
 		severity: "info",
+	},
+	"trial.hours_low": {
+		description: "Your free trial hours are running out or used up.",
+		label: "Free hours low",
+		severity: "warning",
 	},
 };
 

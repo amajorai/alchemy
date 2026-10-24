@@ -59,7 +59,24 @@ export const WAKER_TEXT = {
 	sourceNamePrefix: "[Sleeping] ",
 	/** Source `S2C_CONNREJECT` reason. */
 	sourceReject: "Server is waking up, retry in ~60s",
+	/**
+	 * v4 F10: Minecraft Java Disconnect reason / MOTD and Source reject
+	 * reason when the assignment is `disabled` with `disabledReason:
+	 * "trial_exhausted"` (mirrors `TRIAL.exhaustedMessage` in plans.ts).
+	 */
+	trialExhausted: "Free hours used up - upgrade in the panel to wake",
+	/** v4: disconnect reason for other `disabled` assignments (auto-wake off, billing). */
+	wakeDisabled: "Server is asleep - start it from the panel",
 } as const;
+
+/** Why an assignment is `disabled` (v4; absent from older control planes). */
+export const WakeDisabledReasonSchema = z.enum([
+	"auto_wake_off",
+	"billing",
+	"suspended",
+	"trial_exhausted",
+]);
+export type WakeDisabledReason = z.infer<typeof WakeDisabledReasonSchema>;
 
 export const WakerPortSchema = z.object({
 	port: z.number().int().min(1).max(65_535),
@@ -68,6 +85,8 @@ export const WakerPortSchema = z.object({
 export type WakerPort = z.infer<typeof WakerPortSchema>;
 
 export const WakerAssignmentSchema = z.object({
+	/** v4: set when `state` is "disabled"; wakers pick the player-facing text from it. */
+	disabledReason: WakeDisabledReasonSchema.optional(),
 	gameId: GameIdSchema,
 	/** Floating IPv4 currently routed to this waker. */
 	ip: z.ipv4(),
@@ -117,6 +136,8 @@ export type WakeRequest = z.infer<typeof WakeRequestSchema>;
 
 export const WakeResponseSchema = z.object({
 	message: z.string().optional(),
+	/** v4: why a wake was `rejected` (absent from older control planes). */
+	reason: WakeDisabledReasonSchema.optional(),
 	retryAfterSeconds: z.number().int().min(0).optional(),
 	/**
 	 * "queued": a wake job was created. "already_waking": one is pending.

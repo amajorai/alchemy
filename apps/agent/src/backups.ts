@@ -12,6 +12,15 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type {
+	BackupFetchParamsSchema,
+	BackupUploadParamsSchema,
+	BackupUploadResult,
+} from "@alchemy/shared/backups-offsite";
+import {
+	planMultipartParts,
+	UPLOAD_PART_CONCURRENCY,
+} from "@alchemy/shared/backups-offsite";
 import type { AgentEvent, Backup } from "@alchemy/shared/protocol";
 import {
 	BACKUP_FREE_SPACE_FACTOR,
@@ -27,6 +36,18 @@ import type { GameManager } from "./game";
 import { createLogger } from "./log";
 import { dropsTo, runFsOps, spawnIdentity } from "./owned";
 import type { Owner } from "./owner";
+import {
+	assertTransferUrl,
+	FETCH_IDLE_TIMEOUT_MS,
+	type FetchJob,
+	type FetchOutcome,
+	runTransfer,
+	UPLOAD_PART_ATTEMPTS,
+	UPLOAD_PART_TIMEOUT_MS,
+	UPLOAD_RETRY_BASE_MS,
+	type UploadJob,
+	type UploadOutcome,
+} from "./transfer";
 import { lastLine, randomId } from "./util";
 
 const log = createLogger("backups");
@@ -49,6 +70,8 @@ const SAVE_DONE = /Saved the game|Saved the world|save complete/i;
 const RESTORE_MOVING = ".alchemy-restore-move-";
 const RESTORE_EXTRACTING = ".alchemy-restore-";
 const RESTORE_DONE = ".alchemy-restored-";
+/** Suffix of an archive being downloaded by `backup.fetch` (removed on startup). */
+const FETCH_SUFFIX = ".fetching";
 const TAR_ERROR_LINE = /^tar: /;
 const TAR_EXIT_SUMMARY = /Exiting with failure status/;
 /** Special files an unprivileged restore cannot (and must not) create. */
@@ -74,6 +97,9 @@ export const BACKUP_FIND_ARGS = [
 	"-o",
 	"-path",
 	"./.alchemy-extract-*",
+	"-o",
+	"-path",
+	"./.alchemy-import-*",
 	")",
 	"-prune",
 	"-o",
@@ -133,7 +159,26 @@ const MetadataSchema = BackupSchema.extend({
 });
 type Metadata = z.infer<typeof MetadataSchema>;
 
+export type BackupUploadInput = z.output<typeof BackupUploadParamsSchema>;
+export type BackupFetchInput = z.output<typeof BackupFetchParamsSchema>;
+
+/** Runs offsite transfers (the low-priority child by default; tests inject one). */
+export interface TransferRunner {
+	fetch: (job: FetchJob) => Promise<FetchOutcome>;
+	upload: (job: UploadJob) => Promise<UploadOutcome>;
+}
+
+const defaultTransfers: TransferRunner = {
+	fetch: (job) => runTransfer(job),
+	upload: (job) => runTransfer(job),
+};
+
 export interface BackupManagerOptions {
+	/**
+	 * v4 F2: accept plain-http presigned URLs to loopback/private hosts
+	 * (`AGENT_ALLOW_INSECURE_BACKUP_URLS=1`, dev and MinIO only).
+	 */
+	allowInsecureTransfers?: boolean;
 	backupDir: string;
 	dataDir: string;
 	/** Refuses new backups on a full Volume (`disk_full`, v3 H9). */
@@ -154,6 +199,9 @@ export interface BackupManagerOptions {
 	 * Volume, not on a shared host disk (process runtime, development).
 	 */
 	reserveVolumeShare?: boolean;
+	/** Offsite transfer runner and retry timing (tests). */
+	transfers?: TransferRunner;
+	uploadRetryBaseMs?: number;
 }
 
 function toBackup(meta: Metadata): Backup {
@@ -166,6 +214,8 @@ export class BackupManager {
 	private readonly options: BackupManagerOptions;
 	/** Backup id currently being created or restored (one operation at a time). */
 	private activeId: string | null = null;
+	/** Backups being uploaded offsite or fetched (v4 F2). */
+	private readonly transfersInFlight = new Set<string>();
 
 	constructor(options: BackupManagerOptions) {
 		this.options = options;
@@ -210,6 +260,11 @@ export class BackupManager {
 	/** Mark operations interrupted by an agent crash as failed / ready again. */
 	async init(): Promise<void> {
 		await mkdir(this.options.backupDir, { recursive: true });
+		for (const name of await readdir(this.options.backupDir)) {
+			if (name.endsWith(FETCH_SUFFIX)) {
+				await rm(join(this.options.backupDir, name), { force: true });
+			}
+		}
 		const rolledBack = await this.recoverRestore();
 		for (const meta of await this.all()) {
 			if (meta.status === "creating") {
@@ -389,10 +444,10 @@ export class BackupManager {
 				await game.sendCommand("save-all flush").catch(() => undefined);
 				await saved;
 			}
-			await this.writeArchive(partial);
+			const sha256 = await this.writeArchive(partial);
 			await rename(partial, this.archivePath(meta.id));
 			const { size } = await stat(this.archivePath(meta.id));
-			await this.update({ ...meta, sizeBytes: size, status: "ready" });
+			await this.update({ ...meta, sha256, sizeBytes: size, status: "ready" });
 		} catch (error) {
 			await rm(partial, { force: true });
 			const message = error instanceof Error ? error.message : String(error);
@@ -406,10 +461,11 @@ export class BackupManager {
 
 	/**
 	 * `find | tar -cz` of the data dir into `partial`, both as the data owner.
-	 * The archive itself is written by the agent (root) through an inherited
-	 * descriptor, so the owner never needs access to the backup directory.
+	 * The archive itself is written by the agent (root), so the owner never
+	 * needs access to the backup directory; the stream is hashed on the way
+	 * (v4 F2, `Backup.sha256`). Returns the hex sha256 of the archive.
 	 */
-	private async writeArchive(partial: string): Promise<void> {
+	private async writeArchive(partial: string): Promise<string> {
 		const identity = spawnIdentity(this.owner());
 		const cwd = this.options.dataDir;
 		const output = await open(partial, "w", 0o600);
@@ -438,19 +494,34 @@ export class BackupManager {
 				cwd,
 				stderr: "pipe",
 				stdin: find.stdout,
-				stdout: output.fd,
+				stdout: "pipe",
 			}
 		);
-		const timer = setTimeout(() => {
+		const killAll = () => {
 			find.kill("SIGKILL");
 			tar.kill("SIGKILL");
-		}, BACKUP_TIMEOUT_MS);
+		};
+		const timer = setTimeout(killAll, BACKUP_TIMEOUT_MS);
+		const hasher = new Bun.CryptoHasher("sha256");
+		const pump = (async () => {
+			try {
+				for await (const chunk of tar.stdout) {
+					hasher.update(chunk);
+					await writeAll(output, chunk);
+				}
+			} catch (error) {
+				// ENOSPC and friends: stop the pipeline instead of blocking it.
+				killAll();
+				throw error;
+			}
+		})();
 		try {
 			const [findErr, tarErr, findCode, tarCode] = await Promise.all([
 				new Response(find.stderr).text(),
 				new Response(tar.stderr).text(),
 				find.exited,
 				tar.exited,
+				pump,
 			]);
 			// find exits 1 when entries vanish or a subdirectory is unreadable
 			// for the owner; only a failure on the data root itself is fatal.
@@ -467,6 +538,8 @@ export class BackupManager {
 					tar: lastLine(tarErr),
 				});
 			}
+			await output.sync();
+			return hasher.digest("hex");
 		} finally {
 			clearTimeout(timer);
 			await output.close();
@@ -537,6 +610,9 @@ export class BackupManager {
 		if (this.activeId === id) {
 			throw new AgentError("busy", "Backup is being created or restored");
 		}
+		if (this.transfersInFlight.has(id)) {
+			throw new AgentError("busy", "Backup is being copied offsite");
+		}
 		const meta = await this.readMeta(id);
 		if (!meta) {
 			throw new AgentError("not_found", "Backup not found");
@@ -545,6 +621,167 @@ export class BackupManager {
 		await rm(`${this.archivePath(id)}.partial`, { force: true });
 		await rm(this.metaPath(id), { force: true });
 		return { ok: true };
+	}
+
+	/**
+	 * v4 F2 `backup.upload`: PUT parts of a ready local backup to presigned
+	 * UploadPart URLs (UPLOAD_PART_CONCURRENCY at a time, retried with
+	 * backoff) and return their ETags exactly as S3 sent them.
+	 */
+	async upload(params: BackupUploadInput): Promise<BackupUploadResult> {
+		this.assertId(params.id);
+		const meta = await this.readMeta(params.id);
+		if (!meta) {
+			throw new AgentError("not_found", "Backup not found");
+		}
+		if (meta.status !== "ready" && meta.status !== "restoring") {
+			throw new AgentError("busy", `Backup is ${meta.status}`);
+		}
+		const path = this.archivePath(params.id);
+		const sizeBytes = await stat(path).then(
+			(st) => st.size,
+			() => {
+				throw new AgentError("not_found", "Backup archive is missing");
+			}
+		);
+		const plan = planMultipartParts(sizeBytes);
+		if (params.partSizeBytes !== plan.partSizeBytes) {
+			throw new AgentError(
+				"invalid_params",
+				`partSizeBytes must be ${plan.partSizeBytes} for an archive of ${sizeBytes} bytes`
+			);
+		}
+		const seen = new Set<number>();
+		const parts: UploadJob["parts"] = [];
+		for (const part of params.parts) {
+			if (part.partNumber > plan.partCount || seen.has(part.partNumber)) {
+				throw new AgentError(
+					"invalid_params",
+					`Invalid part number ${part.partNumber} (the archive has ${plan.partCount} parts)`
+				);
+			}
+			seen.add(part.partNumber);
+			await assertTransferUrl(
+				part.url,
+				this.options.allowInsecureTransfers ?? false
+			);
+			const start = (part.partNumber - 1) * plan.partSizeBytes;
+			parts.push({
+				end: Math.min(sizeBytes, start + plan.partSizeBytes),
+				partNumber: part.partNumber,
+				start,
+				url: part.url,
+			});
+		}
+		this.transfersInFlight.add(params.id);
+		try {
+			const outcome = await (this.options.transfers ?? defaultTransfers).upload(
+				{
+					attempts: UPLOAD_PART_ATTEMPTS,
+					backoffMs: this.options.uploadRetryBaseMs ?? UPLOAD_RETRY_BASE_MS,
+					concurrency: UPLOAD_PART_CONCURRENCY,
+					kind: "upload",
+					parts,
+					partTimeoutMs: UPLOAD_PART_TIMEOUT_MS,
+					path,
+				}
+			);
+			return { parts: outcome.parts, sizeBytes };
+		} finally {
+			this.transfersInFlight.delete(params.id);
+		}
+	}
+
+	/**
+	 * v4 F2 `backup.fetch`: download a remote backup (presigned GET) into the
+	 * backups dir, verify its size and sha256, then register it like a
+	 * finished `backup.create` (metadata + `backup` event).
+	 */
+	async fetch(params: BackupFetchInput): Promise<Backup> {
+		if (!ID_PATTERN.test(params.id)) {
+			throw new AgentError("invalid_params", "Invalid backup id");
+		}
+		const archive = this.archivePath(params.id);
+		if (
+			this.transfersInFlight.has(params.id) ||
+			this.activeId === params.id ||
+			(await this.readMeta(params.id)) ||
+			(await stat(archive).then(
+				() => true,
+				() => false
+			))
+		) {
+			throw new AgentError("already_exists", "The backup already exists");
+		}
+		await mkdir(this.options.backupDir, { recursive: true });
+		const existing = await this.pruneFailed(await this.all());
+		if (existing.length >= MAX_BACKUPS) {
+			throw new AgentError(
+				"busy",
+				`Backup limit reached (${MAX_BACKUPS}); delete an old backup first`
+			);
+		}
+		await this.assertSpaceForFetch(params.sizeBytes);
+		await assertTransferUrl(
+			params.url,
+			this.options.allowInsecureTransfers ?? false
+		);
+		const temp = `${archive}${FETCH_SUFFIX}`;
+		this.transfersInFlight.add(params.id);
+		try {
+			await rm(temp, { force: true });
+			const outcome = await (this.options.transfers ?? defaultTransfers).fetch({
+				idleTimeoutMs: FETCH_IDLE_TIMEOUT_MS,
+				kind: "fetch",
+				maxBytes: params.sizeBytes,
+				path: temp,
+				url: params.url,
+			});
+			if (outcome.sizeBytes !== params.sizeBytes) {
+				throw new AgentError(
+					"invalid_params",
+					`Downloaded ${outcome.sizeBytes} bytes, expected ${params.sizeBytes}`
+				);
+			}
+			if (params.sha256 && outcome.sha256 !== params.sha256) {
+				throw new AgentError(
+					"invalid_params",
+					"Checksum mismatch: the downloaded backup is corrupt"
+				);
+			}
+			await rename(temp, archive);
+			const meta: Metadata = {
+				createdAt: params.createdAt,
+				gameId: this.options.game.config?.gameId ?? null,
+				id: params.id,
+				name: params.name,
+				...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+				sha256: outcome.sha256,
+				sizeBytes: outcome.sizeBytes,
+				status: "ready",
+			};
+			await this.update(meta);
+			return toBackup(meta);
+		} finally {
+			await rm(temp, { force: true });
+			this.transfersInFlight.delete(params.id);
+		}
+	}
+
+	/** `disk_full` unless the downloaded archive fits with headroom. */
+	private async assertSpaceForFetch(sizeBytes: number): Promise<void> {
+		await this.options.disk?.assertNotFull("download a backup");
+		const sample =
+			this.options.diskUsage ??
+			(async (dir: string) => diskUsageFrom(await statfs(dir)));
+		const usage = await sample(this.options.backupDir).catch(() => null);
+		const needed = Math.ceil(sizeBytes * BACKUP_FREE_SPACE_FACTOR);
+		if (usage && usage.freeBytes < needed) {
+			throw new AgentError(
+				"disk_full",
+				`Not enough free disk space to download the backup (${formatBytes(usage.freeBytes)} free, ${formatBytes(needed)} needed)`
+			);
+		}
 	}
 
 	async restore(id: string): Promise<{ ok: true }> {
@@ -637,5 +874,20 @@ export class BackupManager {
 		const done = join(parent, `${RESTORE_DONE}${suffix}`);
 		await rename(aside, done);
 		await rm(done, { force: true, recursive: true });
+	}
+}
+
+async function writeAll(
+	handle: Awaited<ReturnType<typeof open>>,
+	chunk: Uint8Array
+): Promise<void> {
+	let written = 0;
+	while (written < chunk.byteLength) {
+		const { bytesWritten } = await handle.write(
+			chunk,
+			written,
+			chunk.byteLength - written
+		);
+		written += bytesWritten;
 	}
 }

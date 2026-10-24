@@ -136,6 +136,8 @@ async function listMembers(
 
 export interface ExtractOptions {
 	archive: string;
+	/** Archive format when the extension does not tell (`.mcworld` is a zip). */
+	kind?: ArchiveKind;
 	destination: string;
 	/** Override the size/entry limits (tests); defaults to {@link extractLimits}. */
 	limits?: ArchiveLimits;
@@ -152,7 +154,7 @@ export async function extractArchive(
 	options: ExtractOptions
 ): Promise<void> {
 	const identity = spawnIdentity(scope.owner());
-	const kind = archiveKind(options.archive);
+	const kind = options.kind ?? archiveKind(options.archive);
 	if (!kind) {
 		throw new AgentError(
 			"unsupported",

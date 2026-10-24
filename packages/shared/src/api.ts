@@ -1,13 +1,21 @@
 import { z } from "zod";
 
+import { ActorTypeSchema } from "./api-keys";
+import { BackupRecordDtoSchema } from "./backups-offsite";
+import { SubdomainSchema } from "./domains";
 import { GameIdSchema } from "./games";
 import {
 	NotificationEventSchema,
 	NotificationKindSchema,
 } from "./notifications";
 import { ServerAccessSchema } from "./permissions";
-import { LocationIdSchema, PlanIdSchema } from "./plans";
+import { LocationIdSchema, PlanIdSchema, TrialStatusDtoSchema } from "./plans";
 import { PlayersSnapshotSchema } from "./players";
+import {
+	EXTRA_PORTS_ENV_PATTERN,
+	ExtraPortInputSchema,
+	ExtraPortSchema,
+} from "./ports";
 import {
 	BackupSchema,
 	DiskLevelSchema,
@@ -15,7 +23,9 @@ import {
 	PowerStateSchema,
 	StatsSchema,
 } from "./protocol";
+import { PublicStatusSettingsSchema } from "./public-status";
 import { ScheduleDtoSchema } from "./schedules";
+import { TurnstileTokenSchema } from "./turnstile";
 
 /**
  * Public REST + WebSocket contract between the browser / native / extension
@@ -115,6 +125,48 @@ import { ScheduleDtoSchema } from "./schedules";
  *   GET    /health/ready                         -> HealthReadyDto (200, or 503 when not ready) (H12; no auth)
  * v3 error codes: `disk_full` (507, agent RPC refused: the Volume is full).
  *
+ * ---- v4 ------------------------------------------------------------------
+ * Auth: every `/api/*` route also accepts `Authorization: Bearer agc_…`
+ * (personal API key, `@alchemy/shared/api-keys`), with the key's scope
+ * intersected with the user's live access. Routes marked (session) refuse
+ * API keys with 403 `session_required`. The browser WS also accepts
+ * `?ticket=wst_…` from `POST /api/ws-ticket`.
+ *
+ *   GET    /api/account                          -> AccountDto                              (session or key)
+ *   GET    /api/account/api-keys …               -> see `@alchemy/shared/api-keys`          (session)
+ *   POST   /api/ws-ticket  WsTicketInput         -> WsTicketResponse                        (any access to the server)
+ *   GET    /api/openapi.json                     -> OpenAPI 3.1 (generated from `@alchemy/shared/openapi` API_ROUTES) (public)
+ *   GET    /api/account/sftp …                   -> see `@alchemy/shared/sftp`              (session)
+ *   GET    /api/servers/:id/sftp                 -> SftpServerInfoDto                       [files.read]   (F9)
+ *   GET    /api/servers/:id/backups              -> BackupsResponse (merged local + remote; works while hibernated) [backups] (F2)
+ *   POST   /api/servers/:id/backups  CreateBackupInput -> BackupRecordDto                  [backups]
+ *   POST   /api/servers/:id/backups/:backupId/offsite -> BackupRecordDto (copy a local backup offsite) [backups]
+ *   GET    /api/servers/:id/backups/:backupId/download -> 302 presigned GET (remote copies) [backups]
+ *   POST   /api/servers/:id/backups/:backupId/restore  -> { ok } (remote-only: fetch, then restore; 409 `agent_offline` while hibernated) [backups]
+ *   DELETE /api/servers/:id/backups/:backupId?scope=local|remote|all -> { ok }            [backups]
+ *   GET    /api/subdomains/:label/available      -> SubdomainAvailability                   (signed in) (F5)
+ *   GET/POST/DELETE /api/servers/:id/domains …   -> see `@alchemy/shared/domains`           [settings]
+ *   GET    /api/servers/:id/modpacks/search …    -> see `@alchemy/shared/modpacks`          [mods]     (F6)
+ *   GET    /api/servers/:id/mods/search?source=hangar|spiget|modrinth                       [mods]     (F6)
+ *   GET    /api/catalog/minecraft/versions?type= -> MinecraftVersionsResponse               (public)   (F7)
+ *   GET/POST /api/servers/:id/version            -> see `@alchemy/shared/versions`          [settings (+ power for POST)]
+ *   GET/POST/DELETE /api/servers/:id/worlds …    -> see `@alchemy/shared/worlds`            [files.read / files.write + power] (F8)
+ *   GET    /api/account/trial                    -> TrialStatusDto                          (signed in) (F10)
+ *   GET    /api/servers/:id/metrics?range=&series= -> MetricsResponse                       [console.read] (F11)
+ *   GET    /api/public/servers/:label …          -> see `@alchemy/shared/public-status`     (public)   (F12)
+ *   GET    /api/admin/fleet …                    -> see `@alchemy/shared/fleet`             (operator: ADMIN_EMAILS) (F4)
+ *   PATCH  /api/servers/:id  { subdomain, publicStatus, extraPorts, sftpEnabled } -> GameServerDto [settings]
+ *          (F5/F12/F13/F9; DNS, firewall and port changes queue a network redeploy:
+ *           a `redeploy` job with `scope: "network"` that keeps the VM's running state)
+ * v4 error codes: `session_required` (403), `offsite_disabled` (409),
+ * `backup_slots_full` (409), `agent_offline` (409), `subdomain_taken` (409),
+ * `domain_limit` (409), `turnstile_failed` (400), `trial_unavailable` (403,
+ * details: { reason }), `trial_exhausted` (402), `email_unverified` (403),
+ * `version_unsupported` (400), `downgrade_requires_confirmation` (409),
+ * `preflight_failed` (409, details: ModpackPreflight), `ports_invalid`
+ * (400, details: ExtraPortsError), `sftp_unavailable` (409),
+ * `game_must_be_stopped` (409).
+ *
  * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
  * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
  * `plan_change_invalid` (400, details: { code: PlanChangeErrorCode }),
@@ -163,6 +215,9 @@ export const GameServerDtoSchema = z.object({
 	 */
 	access: ServerAccessSchema.optional(),
 	agentConnected: z.boolean(),
+	// ---- v4 (all optional: absent from older APIs) ----------------------
+	/** The agent's build differs from the current bundle (F4); a redeploy updates it. */
+	agentOutdated: z.boolean().optional(),
 	autoHibernate: z.object({
 		enabled: z.boolean(),
 		idleMinutes: z.number().int().min(5).max(1440),
@@ -177,6 +232,8 @@ export const GameServerDtoSchema = z.object({
 	/** Public address players connect to, e.g. "mc-abc123.play.example.com:25565" or "1.2.3.4:25565". */
 	connectAddress: z.string().nullable(),
 	createdAt: z.string(),
+	/** Extra port allocations (F13). */
+	extraPorts: z.array(ExtraPortSchema).optional(),
 	gameId: GameIdSchema,
 	hostname: z.string().nullable(),
 	id: z.string(),
@@ -191,11 +248,29 @@ export const GameServerDtoSchema = z.object({
 	 */
 	pendingPlanId: PlanIdSchema.nullable().optional(),
 	planId: PlanIdSchema,
+	/** `<label|slug>.<GS_DNS_ZONE>` when the platform has a DNS zone (F5). */
+	platformHostname: z.string().nullable().optional(),
 	powerState: PowerStateSchema.nullable(),
+	/** Public status page settings (F12); the page lives at `/s/<subdomain>`. */
+	publicStatus: PublicStatusSettingsSchema.optional(),
+	/** SFTP enabled for this server (F9). */
+	sftpEnabled: z.boolean().optional(),
 	/** DNS-safe short id, also the Alchemy stage suffix (`gs-<slug>`). */
 	slug: z.string(),
 	status: ServerStatusSchema,
 	statusMessage: z.string().nullable(),
+	/** Vanity label (F5); null when unset. */
+	subdomain: z.string().nullable().optional(),
+	/** Set for free-trial servers (F10). */
+	trial: z
+		.object({
+			/** When the server will be deleted for inactivity; null while in use. */
+			deletionScheduledAt: z.string().nullable(),
+			/** The owner's remaining free running hours (shared by their trial servers). */
+			freeHoursRemaining: z.number().min(0),
+		})
+		.nullable()
+		.optional(),
 	updatedAt: z.string(),
 	/** User overrides for game variables. Secret values are masked as "••••••". */
 	variables: z.record(z.string(), z.string()),
@@ -207,6 +282,13 @@ export const CreateServerInputSchema = z.object({
 	location: LocationIdSchema,
 	name: z.string().trim().min(2).max(48),
 	planId: PlanIdSchema,
+	/**
+	 * v4 F10: create a free-trial server (`planId` must be `TRIAL.planId`,
+	 * the game in `TRIAL.games`); 403 `trial_unavailable` otherwise.
+	 */
+	trial: z.boolean().default(false),
+	/** v4: Cloudflare Turnstile token; required for trial servers when Turnstile is configured. */
+	turnstileToken: TurnstileTokenSchema.optional(),
 	variables: z.record(z.string(), z.string()).default({}),
 });
 export type CreateServerInput = z.infer<typeof CreateServerInputSchema>;
@@ -226,7 +308,15 @@ export const UpdateServerInputSchema = z.object({
 		})
 		.optional(),
 	autoWake: AutoWakeSchema.optional(),
+	/** v4 F13: the full list (replaces the current one). */
+	extraPorts: z.array(ExtraPortInputSchema).max(10).optional(),
 	name: z.string().trim().min(2).max(48).optional(),
+	/** v4 F12: requires a subdomain when enabling. */
+	publicStatus: PublicStatusSettingsSchema.optional(),
+	/** v4 F9. */
+	sftpEnabled: z.boolean().optional(),
+	/** v4 F5: claim a vanity label, or null to release it. */
+	subdomain: SubdomainSchema.nullable().optional(),
 	variables: z.record(z.string(), z.string()).optional(),
 });
 export type UpdateServerInput = z.infer<typeof UpdateServerInputSchema>;
@@ -268,8 +358,12 @@ export const ActivityEntryDtoSchema = z.object({
 		})
 		.nullable()
 		.optional(),
+	/** v4 F3: who acted (absent from older entries = "user" when `userId`, else "system"). */
+	actorType: ActorTypeSchema.optional(),
 	createdAt: z.string(),
 	id: z.string(),
+	/** v4 F3: the API key used (`actorType: "api_key"`). */
+	keyId: z.string().nullable().optional(),
 	message: z.string(),
 	metadata: z.record(z.string(), z.unknown()),
 	type: z.string(),
@@ -356,6 +450,12 @@ export const JobSummaryDtoSchema = z.object({
 	 * callers with `settings` (or the owner); absent otherwise.
 	 */
 	logTail: z.string().optional(),
+	/**
+	 * v4: "network" = a `redeploy` that only reconciles DNS/firewall/ports
+	 * and keeps the VM's running state (GS_RUNNING mirrors the current
+	 * status); absent = a full job.
+	 */
+	scope: z.enum(["network"]).optional(),
 	serverId: z.string(),
 	startedAt: z.string().nullable(),
 	status: ProvisionJobStatusSchema,
@@ -455,6 +555,16 @@ export const ServerSocketMessageSchema = z.discriminatedUnion("type", [
 		level: DiskLevelSchema.nullable(),
 		type: z.literal("disk"),
 		usedPct: z.number(),
+	}),
+	/**
+	 * v4 F2: a backup record changed (created, uploading/uploaded offsite,
+	 * fetched, deleted with `deleted: true`); `backups` permission only.
+	 * The v2 `backup` frame is still sent for local backup progress.
+	 */
+	z.object({
+		deleted: z.boolean().default(false),
+		record: BackupRecordDtoSchema,
+		type: z.literal("backupRecord"),
 	}),
 ]);
 export type ServerSocketMessage = z.infer<typeof ServerSocketMessageSchema>;
@@ -581,6 +691,49 @@ export type NotificationTestResponse = z.infer<
 	typeof NotificationTestResponseSchema
 >;
 
+// ---------------------------------------------------------------------------
+// Platform features and account (v4)
+// ---------------------------------------------------------------------------
+
+/**
+ * `CatalogResponse.features` (v4): which optional platform services are
+ * configured, so clients hide what is unavailable. Absent from older APIs
+ * (= every v4 feature off).
+ */
+export const CatalogFeaturesSchema = z.object({
+	/** CF_API_KEY is set: CurseForge modpack search. */
+	curseforge: z.boolean(),
+	/** `<label>.<zone>` suffix shown in the subdomain field; null without a zone. */
+	dnsZone: z.string().nullable(),
+	/** BACKUP_S3_* complete. */
+	offsiteBackups: z.boolean(),
+	/** Public status pages (needs a DNS zone for labels). */
+	publicStatus: z.boolean(),
+	/** SFTP available on paid plans. */
+	sftp: z.boolean(),
+	/** Free trials are offered (`TRIAL_ENABLED` not "0"). */
+	trial: z.boolean(),
+	/** NEXT_PUBLIC_TURNSTILE_SITE_KEY-equivalent served by the API (null = no widget). */
+	turnstileSiteKey: z.string().nullable(),
+	/** GS_DNS_ZONE configured: vanity subdomains + custom domains. */
+	vanityDomains: z.boolean(),
+});
+export type CatalogFeatures = z.infer<typeof CatalogFeaturesSchema>;
+
+/** `GET /api/account`. */
+export const AccountDtoSchema = z.object({
+	/** Listed in ADMIN_EMAILS (shows /admin). */
+	isAdmin: z.boolean(),
+	trial: TrialStatusDtoSchema,
+	user: z.object({
+		email: z.string(),
+		emailVerified: z.boolean(),
+		id: z.string(),
+		name: z.string(),
+	}),
+});
+export type AccountDto = z.infer<typeof AccountDtoSchema>;
+
 export const FileListResponseSchema = z.object({
 	entries: z.array(FileEntrySchema),
 });
@@ -607,12 +760,29 @@ export const GameServerStackEnvSchema = z.object({
 	GS_CONTROL_PLANE_URL: z.string().url(),
 	/** Optional Hetzner DNS zone name for `<slug>.<zone>` records (e.g. "play.example.com"). */
 	GS_DNS_ZONE: z.string().optional(),
+	/**
+	 * v4 F13: extra public ports, `"19132/udp,8100/tcp"` (`formatExtraPortsEnv`
+	 * in `@alchemy/shared/ports`); opened on the Firewall. Empty/absent = none.
+	 */
+	GS_EXTRA_PORTS: z
+		.string()
+		.regex(EXTRA_PORTS_ENV_PATTERN)
+		.or(z.literal(""))
+		.optional(),
 	GS_GAME_ID: GameIdSchema,
+	/**
+	 * v4 F5: vanity label; with GS_DNS_ZONE the stack adds `<label>.<zone>`
+	 * A/AAAA records next to the slug's (and `_minecraft._tcp.<label>` SRV
+	 * for Minecraft Java, also for the slug name). Absent = slug only.
+	 */
+	GS_HOSTNAME_LABEL: SubdomainSchema.optional(),
 	GS_LOCATION: LocationIdSchema,
 	GS_PLAN_ID: PlanIdSchema,
 	/** "true" to run the VM, "false" to hibernate (only Volume/IP/Firewall are kept). */
 	GS_RUNNING: z.enum(["true", "false"]),
 	GS_SERVER_ID: z.string().min(1),
+	/** v4 F9: "1" opens SFTP_PORT (2022/tcp) on the Firewall. */
+	GS_SFTP_ENABLED: z.enum(["0", "1"]).optional(),
 	GS_SLUG: z.string().regex(/^[a-z0-9-]{3,40}$/),
 	/** Optional comma separated SSH public keys for operator break-glass access. */
 	GS_SSH_KEYS: z.string().optional(),

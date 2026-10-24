@@ -14,6 +14,7 @@
  *
  * All inputs come from process.env at deploy time — see README.md.
  */
+import { parseBackupS3Config } from "@alchemy/shared/backups-offsite";
 import type { LocationId } from "@alchemy/shared/plans";
 import { EU_LOCATIONS, LocationIdSchema } from "@alchemy/shared/plans";
 import { wakerListenPorts } from "@alchemy/shared/waker";
@@ -71,7 +72,22 @@ const API_PASSTHROUGH = [
 	"WAKER_TOKEN",
 	// v3 H13: Mongo has its own point-in-time backups (no mongodump timer).
 	"MONGO_HAS_PITR",
+	// v4: optional third-party services and operator knobs. Each one is off
+	// (its feature hidden) when unset; see packages/infra/README.md.
+	"CF_API_KEY",
+	"TURNSTILE_SECRET_KEY",
+	"NEXT_PUBLIC_TURNSTILE_SITE_KEY",
+	"ADMIN_EMAILS",
+	"ADMIN_TOKEN",
+	"TRIAL_ENABLED",
+	"AGENT_BUILD_ID",
 ];
+/**
+ * Variables the web app is built with when set (Next.js inlines
+ * `NEXT_PUBLIC_*` at build time). Unset ones are left out, so the web env
+ * (and the build) of an existing deploy does not change.
+ */
+export const WEB_PASSTHROUGH = ["NEXT_PUBLIC_TURNSTILE_SITE_KEY"] as const;
 /** Prefixes copied from the deploy environment into the API env. */
 const API_PASSTHROUGH_PREFIXES = [
 	"POLAR_",
@@ -81,6 +97,8 @@ const API_PASSTHROUGH_PREFIXES = [
 	"GS_",
 	"AI_",
 	"EVLOG_",
+	// v4 F2: offsite game backups (the operator creates the bucket).
+	"BACKUP_S3_",
 ];
 /** `PLATFORM_API_ENV_<NAME>=value` -> `<NAME>=value` in the API env. */
 const API_ENV_PREFIX = "PLATFORM_API_ENV_";
@@ -143,6 +161,8 @@ export interface PlatformInputs {
 	readonly wakers: WakerInputs;
 	/** Operator warnings printed at plan time. */
 	readonly warnings: string[];
+	/** Env of the web unit (see {@link collectWebEnv}). */
+	readonly webEnv: Record<string, string>;
 }
 
 const optional = (env: NodeJS.ProcessEnv, name: string): string | undefined =>
@@ -198,7 +218,35 @@ export const collectApiEnv = (
 	};
 	requireEnv(apiEnv, "DATABASE_URL");
 	requireEnv(apiEnv, "BETTER_AUTH_SECRET");
+	// v4 F2: a partial or malformed BACKUP_S3_* set would crash the API at
+	// boot; fail the deploy at plan time instead.
+	try {
+		parseBackupS3Config(apiEnv);
+	} catch (error) {
+		throw new Error(
+			`Platform stack: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error }
+		);
+	}
 	return apiEnv;
+};
+
+/** Environment of the Next.js web unit. */
+export const collectWebEnv = (
+	env: NodeJS.ProcessEnv,
+	hosts: { apiHost: string }
+): Record<string, string> => {
+	const webEnv: Record<string, string> = {
+		NEXT_PUBLIC_SERVER_URL: `https://${hosts.apiHost}`,
+		NODE_ENV: "production",
+	};
+	for (const key of WEB_PASSTHROUGH) {
+		const value = optional(env, key);
+		if (value) {
+			webEnv[key] = value;
+		}
+	}
+	return webEnv;
 };
 
 const defaultWakerServerType = (location: LocationId): string =>
@@ -352,6 +400,7 @@ export const readPlatformInputs = (
 		stopTimeoutSec: supervisorStopTimeoutSec(provisionerDrainMs(apiEnv)),
 		wakers: readWakerInputs(env),
 		warnings: platformWarnings(env, backup),
+		webEnv: collectWebEnv(env, { apiHost }),
 	};
 };
 
@@ -506,10 +555,7 @@ const platformProgram = Effect.gen(function* () {
 	const controlIpv4 = control.ipv4 as unknown as Output<string>;
 
 	const web = yield* Website.Nextjs("Web", {
-		env: {
-			NEXT_PUBLIC_SERVER_URL: `https://${inputs.apiHost}`,
-			NODE_ENV: "production",
-		},
+		env: inputs.webEnv,
 		rootDir: "apps/web",
 		server: control,
 	});

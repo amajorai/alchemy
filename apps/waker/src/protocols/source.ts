@@ -27,9 +27,11 @@
  * source proved it owns its address by echoing a challenge, so they cannot
  * be used for reflection.
  */
+import type { WakeDisabledReason } from "@alchemy/shared/waker";
 import { WAKER_TEXT } from "@alchemy/shared/waker";
 
 import { ByteReader, ByteWriter, randomInt32, truncateUtf8 } from "../bytes";
+import { disabledText } from "../texts";
 
 export const CONNECTIONLESS_HEADER = -1;
 export const A2S_INFO = 0x54;
@@ -68,6 +70,8 @@ const MAX_CHALLENGE_ENTRIES = 50_000;
 export type SourceGameId = "tf2" | "cs2";
 
 export interface SourceServerInfo {
+	/** v4: set for a `disabled` server; the connect reject then says why. */
+	disabledReason?: WakeDisabledReason;
 	gameId: SourceGameId;
 	/** Public game port (advertised in the EDF). */
 	gamePort: number;
@@ -202,11 +206,16 @@ export function emptyRulesReply(): Uint8Array {
 	return header().u8(S2A_RULES).u16le(0).finish();
 }
 
-export function connectRejectReply(clientChallenge: number): Uint8Array {
+export function connectRejectReply(
+	clientChallenge: number,
+	disabledReason?: WakeDisabledReason
+): Uint8Array {
 	return header()
 		.u8(S2C_CONNREJECT)
 		.i32le(clientChallenge)
-		.cString(WAKER_TEXT.sourceReject)
+		.cString(
+			disabledReason ? disabledText(disabledReason) : WAKER_TEXT.sourceReject
+		)
 		.finish();
 }
 
@@ -270,7 +279,7 @@ function handleConnect(
 	}
 	return {
 		kind: "connect",
-		reply: connectRejectReply(clientChallenge),
+		reply: connectRejectReply(clientChallenge, context.info.disabledReason),
 		wake: true,
 	};
 }

@@ -1,11 +1,32 @@
 import { z } from "zod";
-
+import {
+	BackupFetchParamsSchema,
+	BackupUploadParamsSchema,
+	BackupUploadResultSchema,
+} from "./backups-offsite";
+import { EgressStatusSchema } from "./fleet";
 import {
 	CapabilitySchema,
 	DEFAULT_CONTAINER_CAP_ADD,
 	DEFAULT_CONTAINER_PIDS_LIMIT,
 } from "./games";
 import { PlayersSnapshotSchema } from "./players";
+import {
+	SftpAuthParamsSchema,
+	SftpAuthResultSchema,
+	SftpRevokeParamsSchema,
+	SftpRevokeResultSchema,
+	SftpRuntimeSchema,
+	SftpStatusSchema,
+} from "./sftp";
+import {
+	WorldActivateParamsSchema,
+	WorldDeleteParamsSchema,
+	WorldImportParamsSchema,
+	WorldListParamsSchema,
+	WorldResetParamsSchema,
+	WorldsResponseSchema,
+} from "./worlds";
 
 /**
  * Agent <-> control-plane tunnel protocol.
@@ -290,12 +311,25 @@ export const BackupSchema = z.object({
 	 * rotation (`keepLast`) only deletes backups with the same id.
 	 */
 	scheduleId: z.string().max(ID_MAX_CHARS).optional(),
+	/**
+	 * v4 F2 (feature "offsite-backups"): hex sha256 of the archive, computed
+	 * while it is written. Older agents omit it.
+	 */
+	sha256: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	sizeBytes: z.number(),
 	status: z.enum(["creating", "ready", "failed", "restoring"]),
 });
 export type Backup = z.infer<typeof BackupSchema>;
 
 export const RuntimePortSchema = z.object({
+	/**
+	 * v4 F13: logical name ("game", "rcon", or an extra port's label such as
+	 * "Geyser (Bedrock)"). Informational; agents publish every port.
+	 */
+	name: z.string().max(NAME_MAX_CHARS).optional(),
 	port: z.number(),
 	protocol: z.enum(["tcp", "udp"]),
 	/**
@@ -358,6 +392,11 @@ export const GameRuntimeConfigSchema = z.object({
 	ports: z.array(RuntimePortSchema),
 	query: z.enum(["minecraft", "a2s", "none"]),
 	queryPort: z.number().optional(),
+	/**
+	 * v4 F9 (feature "sftp"): SFTP server settings; absent = disabled.
+	 * Older agents ignore it.
+	 */
+	sftp: SftpRuntimeSchema.optional(),
 	startedPattern: z.string(),
 	stopCommand: z.string(),
 });
@@ -384,12 +423,25 @@ export const RpcMethods = {
 		result: BackupSchema,
 	},
 	"backup.delete": { params: z.object({ id: z.string() }), result: Ok },
+	/**
+	 * v4 F2 (feature "offsite-backups"): download a remote backup (presigned
+	 * GET) into the local backups dir; see `@alchemy/shared/backups-offsite`.
+	 */
+	"backup.fetch": { params: BackupFetchParamsSchema, result: BackupSchema },
 
 	"backup.list": {
 		params: Empty,
 		result: z.object({ backups: z.array(BackupSchema).max(1000) }),
 	},
 	"backup.restore": { params: z.object({ id: z.string() }), result: Ok },
+	/**
+	 * v4 F2 (feature "offsite-backups"): PUT parts of a local backup to
+	 * presigned UploadPart URLs and return their ETags.
+	 */
+	"backup.upload": {
+		params: BackupUploadParamsSchema,
+		result: BackupUploadResultSchema,
+	},
 	/** Replace the runtime config (env vars etc.); agent recreates the container on next start. */
 	"config.apply": {
 		params: z.object({
@@ -521,6 +573,13 @@ export const RpcMethods = {
 	"power.restart": { params: Empty, result: Ok },
 	"power.start": { params: Empty, result: Ok },
 	"power.stop": { params: Empty, result: Ok },
+	/** v4 F9 (feature "sftp"): close SFTP sessions (membership or credential change). */
+	"sftp.revoke": {
+		params: SftpRevokeParamsSchema,
+		result: SftpRevokeResultSchema,
+	},
+	/** v4 F9 (feature "sftp"): listener state and host key fingerprint. */
+	"sftp.status": { params: Empty, result: SftpStatusSchema },
 	"status.get": {
 		params: Empty,
 		result: z.object({
@@ -529,9 +588,78 @@ export const RpcMethods = {
 			stats: StatsSchema.nullable(),
 		}),
 	},
+	/** v4 F8 (feature "worlds"): see `@alchemy/shared/worlds`. Game must be stopped. */
+	"world.activate": {
+		params: WorldActivateParamsSchema,
+		result: WorldsResponseSchema,
+	},
+	/** v4 F8 (feature "worlds"): remove a non-active world. */
+	"world.delete": {
+		params: WorldDeleteParamsSchema,
+		result: WorldsResponseSchema,
+	},
+	/** v4 F8 (feature "worlds"): import an archive/dir as a new world. Game must be stopped when `activate`. */
+	"world.import": {
+		params: WorldImportParamsSchema,
+		result: WorldsResponseSchema,
+	},
+	/** v4 F8 (feature "worlds"). */
+	"world.list": { params: WorldListParamsSchema, result: WorldsResponseSchema },
+	/** v4 F8 (feature "worlds"): delete a world so it regenerates. Game must be stopped. */
+	"world.reset": {
+		params: WorldResetParamsSchema,
+		result: WorldsResponseSchema,
+	},
 } as const;
 
 export type RpcMethod = keyof typeof RpcMethods;
+
+/**
+ * Methods an agent with feature `feature` answers; the control plane must
+ * check `hasAgentFeature` before calling them (`409 agent_outdated`).
+ */
+export const RPC_METHOD_FEATURES = {
+	"backup.fetch": "offsite-backups",
+	"backup.upload": "offsite-backups",
+	"players.list": "players",
+	"sftp.revoke": "sftp",
+	"sftp.status": "sftp",
+	"world.activate": "worlds",
+	"world.delete": "worlds",
+	"world.import": "worlds",
+	"world.list": "worlds",
+	"world.reset": "worlds",
+} as const satisfies Partial<Record<RpcMethod, AgentFeature>>;
+/** RPC methods that only agents advertising a feature implement. */
+export type FeatureGatedRpcMethod = keyof typeof RPC_METHOD_FEATURES;
+
+// ---------------------------------------------------------------------------
+// Agent requests (agent -> control plane, v4; feature "agent-requests")
+// ---------------------------------------------------------------------------
+
+/**
+ * Requests the agent makes to the control plane over the tunnel: frame
+ * `{type: "request", id, method, params}` answered by
+ * `{type: "response", id, ok, result?, error?}`. Only sent when the
+ * control plane advertised "agent-requests" in `welcome.controlFeatures`.
+ * The control plane rate-limits them per connection and answers unknown
+ * methods with `unsupported`.
+ */
+export const AgentRequestMethods = {
+	/** v4 F9: verify an SFTP login (see `@alchemy/shared/sftp`). */
+	"sftp.auth": { params: SftpAuthParamsSchema, result: SftpAuthResultSchema },
+} as const;
+export type AgentRequestMethod = keyof typeof AgentRequestMethods;
+export type AgentRequestParams<M extends AgentRequestMethod> = z.input<
+	(typeof AgentRequestMethods)[M]["params"]
+>;
+export type AgentRequestResult<M extends AgentRequestMethod> = z.infer<
+	(typeof AgentRequestMethods)[M]["result"]
+>;
+/** The agent gives up waiting for a `response` after this. */
+export const AGENT_REQUEST_TIMEOUT_MS = 10_000;
+/** Max agent requests in flight per tunnel (more are rejected locally). */
+export const AGENT_MAX_PENDING_REQUESTS = 16;
 export type RpcParams<M extends RpcMethod> = z.input<
 	(typeof RpcMethods)[M]["params"]
 >;
@@ -570,12 +698,40 @@ export const ControlToAgentMessageSchema = z.discriminatedUnion("type", [
 	/** Sent right after the tunnel opens; contains the authoritative runtime config. */
 	z.object({
 		config: GameRuntimeConfigSchema,
+		/** v4: CONTROL_FEATURES of this control plane; absent before v4. */
+		controlFeatures: z.array(z.string().max(NAME_MAX_CHARS)).max(64).optional(),
 		protocolVersion: z.number(),
 		type: z.literal("welcome"),
 	}),
 	z.object({ ts: z.number(), type: z.literal("ping") }),
+	/** v4: answer to an agent `request` frame. */
+	z.object({
+		error: z
+			.object({
+				code: RpcErrorCodeSchema,
+				message: truncatedString(ERROR_MESSAGE_MAX_CHARS),
+			})
+			.optional(),
+		id: z.string().max(ID_MAX_CHARS),
+		ok: z.boolean(),
+		result: z.unknown().optional(),
+		type: z.literal("response"),
+	}),
 ]);
 export type ControlToAgentMessage = z.infer<typeof ControlToAgentMessageSchema>;
+
+/** Minimum spacing of `health` events (changes inside the window are coalesced). */
+export const HEALTH_EVENT_MIN_INTERVAL_MS = 60_000;
+/** How often the agent re-checks the egress rules (the alchemy-egress timer runs every 5 min). */
+export const EGRESS_CHECK_INTERVAL_MS = 5 * 60_000;
+
+export const AgentHealthEventSchema = z.object({
+	egress: EgressStatusSchema,
+	event: z.literal("health"),
+	/** Null when the agent has no SFTP support enabled. */
+	sftp: SftpStatusSchema.nullable(),
+});
+export type AgentHealthEvent = z.infer<typeof AgentHealthEventSchema>;
 
 export const AgentEventSchema = z.discriminatedUnion("event", [
 	z.object({
@@ -602,12 +758,24 @@ export const AgentEventSchema = z.discriminatedUnion("event", [
 	z.object({ event: z.literal("players"), players: PlayersSnapshotSchema }),
 	/** Disk threshold crossed (v3 H9). Requires feature "disk-events". */
 	DiskEventSchema,
+	/**
+	 * v4 F4/F9 (feature "agent-health"): host health, sent after `hello`
+	 * when it changes and at most every {@link HEALTH_EVENT_MIN_INTERVAL_MS}.
+	 */
+	AgentHealthEventSchema,
 ]);
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
 
 export const AgentToControlMessageSchema = z.discriminatedUnion("type", [
 	z.object({
 		agentVersion: z.string().max(NAME_MAX_CHARS),
+		/**
+		 * v4 F4: content hash of the agent bundle (`process.env.AGENT_BUILD_ID`
+		 * baked in by packages/infra); absent on older or unbundled (dev) agents.
+		 */
+		buildId: z.string().max(NAME_MAX_CHARS).optional(),
+		/** v4 F4 (feature "agent-health"): egress rules state at connect time. */
+		egress: EgressStatusSchema.optional(),
 		/**
 		 * Capabilities (AGENT_FEATURES); absent on pre-v2 agents. Unknown
 		 * names are kept (newer agents), see {@link hasAgentFeature}.
@@ -639,5 +807,12 @@ export const AgentToControlMessageSchema = z.discriminatedUnion("type", [
 		type: z.literal("event"),
 	}),
 	z.object({ ts: z.number(), type: z.literal("pong") }),
+	/** v4: agent -> control request ({@link AgentRequestMethods}); feature "agent-requests". */
+	z.object({
+		id: z.string().max(ID_MAX_CHARS),
+		method: z.string().max(NAME_MAX_CHARS),
+		params: z.unknown(),
+		type: z.literal("request"),
+	}),
 ]);
 export type AgentToControlMessage = z.infer<typeof AgentToControlMessageSchema>;

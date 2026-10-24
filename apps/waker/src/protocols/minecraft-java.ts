@@ -9,13 +9,18 @@
  * TCP client sent and it returns the bytes to answer with, whether to close
  * and whether the client tried to join (→ wake).
  */
+import type { WakeDisabledReason } from "@alchemy/shared/waker";
 import { WAKER_TEXT } from "@alchemy/shared/waker";
 
 import { ByteWriter, concatBytes, fromUtf8, utf8 } from "../bytes";
+import { ASLEEP_MOTD, disabledText } from "../texts";
 
 /** Read at most this many bytes from one connection before giving up. */
 export const JAVA_MAX_INPUT_BYTES = 2048;
-/** Text sent to a joining player when the owner turned auto-wake off. */
+/**
+ * Text sent to a joining player of a `disabled` server when the control
+ * plane gave no reason (pre-v4 control planes).
+ */
 export const JAVA_DISABLED_TEXT =
 	"This server is asleep. Ask the owner to start it.";
 
@@ -94,14 +99,28 @@ function readString(
 }
 
 export interface JavaServerInfo {
+	/** v4: why a `disabled` server will not wake (picks the texts). */
+	disabledReason?: WakeDisabledReason;
 	maxPlayers: number;
 	state: "hibernated" | "waking" | "disabled";
+}
+
+/**
+ * Server List Ping description. A server that wakes on join says so; a
+ * `disabled` one with a reason shows the reason as its second line
+ * instead of the misleading "join to wake".
+ */
+export function javaMotdText(info: JavaServerInfo): string {
+	if (info.state === "disabled" && info.disabledReason) {
+		return `${ASLEEP_MOTD}\n${disabledText(info.disabledReason)}`;
+	}
+	return WAKER_TEXT.javaMotd;
 }
 
 /** Server List Ping status JSON for a sleeping server. */
 export function javaStatusJson(info: JavaServerInfo): string {
 	return JSON.stringify({
-		description: { text: WAKER_TEXT.javaMotd },
+		description: { text: javaMotdText(info) },
 		enforcesSecureChat: false,
 		players: { max: info.maxPlayers, online: 0, sample: [] },
 		version: { name: WAKER_TEXT.javaVersionName, protocol: -1 },
@@ -109,8 +128,14 @@ export function javaStatusJson(info: JavaServerInfo): string {
 }
 
 /** Login-state Disconnect reason for a joining player. */
-export function javaDisconnectText(state: JavaServerInfo["state"]): string {
-	return state === "disabled" ? JAVA_DISABLED_TEXT : WAKER_TEXT.javaDisconnect;
+export function javaDisconnectText(
+	state: JavaServerInfo["state"],
+	disabledReason?: WakeDisabledReason
+): string {
+	if (state !== "disabled") {
+		return WAKER_TEXT.javaDisconnect;
+	}
+	return disabledReason ? disabledText(disabledReason) : JAVA_DISABLED_TEXT;
 }
 
 /**
@@ -122,7 +147,8 @@ export function legacyPingReply(info: JavaServerInfo): Uint8Array {
 		"§1",
 		String(LEGACY_PROTOCOL),
 		WAKER_TEXT.javaVersionName,
-		WAKER_TEXT.javaMotd,
+		// The legacy MOTD is one line.
+		javaMotdText(info).replaceAll("\n", " - "),
 		"0",
 		String(info.maxPlayers),
 	].join("\0");
@@ -282,7 +308,7 @@ export class MinecraftJavaSession {
 			username = undefined;
 		}
 		const reason = JSON.stringify({
-			text: javaDisconnectText(this.info.state),
+			text: javaDisconnectText(this.info.state, this.info.disabledReason),
 		});
 		step.replies.push(javaPacket(0x00, mcString(reason)));
 		step.close = true;

@@ -9,6 +9,7 @@ export const INTERNAL_MARKERS = [
 	".alchemy-upload-",
 	".alchemy-tmp-",
 	".alchemy-extract-",
+	".alchemy-import-",
 ] as const;
 
 export interface SafePath {

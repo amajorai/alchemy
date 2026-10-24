@@ -365,6 +365,16 @@ export const GAMES: Record<GameId, GameDefinition> = {
 				type: "number",
 				userEditable: true,
 			},
+			{
+				default: "",
+				description:
+					'Active world in worlds/ (itzg LEVEL_NAME); empty = "Bedrock level". Managed from the Worlds tab.',
+				key: "LEVEL_NAME",
+				label: "World",
+				requiresRestart: true,
+				type: "string",
+				userEditable: false,
+			},
 		],
 	},
 	"minecraft-java": {
