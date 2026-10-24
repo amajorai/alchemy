@@ -118,7 +118,7 @@ test("US regions are coming soon: the wizard offers a waitlist, creates are refu
 		.last()
 		.getByRole("button", { name: /Notify me/ })
 		.click();
-	const email = page.getByLabel(/Email for the Ashburn waitlist/);
+	const email = page.getByLabel(/Email for the Ashburn/);
 	await email.fill(uniqueEmail("waitlist-ui"));
 	const form = page.locator("form").filter({ has: email });
 	const posted = page.waitForResponse(

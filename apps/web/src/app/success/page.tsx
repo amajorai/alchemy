@@ -3,9 +3,8 @@ import { Suspense } from "react";
 
 import { AuthGuard } from "@/components/auth-guard";
 import Loader from "@/components/loader";
-
-import { SuccessView } from "./success-view";
 import { NO_INDEX } from "@/lib/site";
+import { SuccessView } from "./success-view";
 
 export const metadata: Metadata = {
 	robots: NO_INDEX,

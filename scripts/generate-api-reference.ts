@@ -295,7 +295,7 @@ function renderIndexPage(
 		"---",
 		"title: Reference",
 		`description: Every public route (${total}) with its auth, permission and schemas, generated from the OpenAPI document.`,
-		"icon: FileJson",
+		"icon: FileCode",
 		"---",
 		"",
 		HEADER_NOTE,

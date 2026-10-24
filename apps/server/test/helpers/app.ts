@@ -124,6 +124,8 @@ export interface TestAppOptions {
 	billingMode?: BillingMode;
 	config?: Partial<AppConfig>;
 	fetch?: typeof fetch;
+	/** v5: Hetzner API requests (needs `config.hcloudToken`). */
+	hetznerFetch?: typeof fetch;
 	/** Replace the tunnel hub (e.g. a scripted fake agent). */
 	hub?: TunnelHub;
 	/** Event notifications (v3 F1); null disables the routes. */
@@ -222,6 +224,7 @@ export function createTestApp(options: TestAppOptions = {}) {
 		observers,
 		{
 			fetch: options.fetch,
+			hetznerFetch: options.hetznerFetch,
 			resolver: options.resolver,
 			s3Fetch: options.s3Fetch,
 		}

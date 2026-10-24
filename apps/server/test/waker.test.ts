@@ -240,7 +240,8 @@ describe("waker routes (mongo)", () => {
 			expect(node?.version).toBe("test");
 			expect(
 				await wakerLocations({ wakerServerIds: {}, wakerToken: TOKEN })
-			).toEqual(["fsn1"]);
+				// v5 H5: one waker serves its whole network zone (eu-central).
+			).toEqual(["fsn1", "hel1", "nbg1"]);
 		}
 	);
 

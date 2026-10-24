@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import {
 	ACCOUNT_DELETION_GRACE_DAYS,
 	AccountDeletionStatusDtoSchema,
@@ -87,17 +89,41 @@ test("account deletion: typed email, grace period, server teardown, cancel", asy
 	});
 });
 
-test("danger zone in the account page downloads the export", async ({
-	account: _account,
+test("account data page: download the export, schedule deletion, cancel it", async ({
+	account,
+	api,
 	page,
 }) => {
-	await page.goto("/account");
-	await expect(page.getByText(/Danger zone/i).first()).toBeVisible();
+	await page.goto("/account/data");
 	const download = page.waitForEvent("download");
-	await page
-		.getByRole("button", { name: /export/i })
-		.first()
-		.click();
+	await page.getByRole("button", { name: "Download JSON" }).click();
 	const file = await download;
 	expect(file.suggestedFilename()).toMatch(/\.json$/);
+	AccountExportDtoSchema.parse(
+		JSON.parse(await readFile(await file.path(), "utf8"))
+	);
+
+	await expect(page.getByText("Danger zone")).toBeVisible();
+	await page.getByRole("button", { name: "Delete account" }).click();
+	const dialog = page.getByRole("alertdialog", {
+		name: "Delete your account?",
+	});
+	const submit = dialog.getByRole("button", { name: "Delete account" });
+	await expect(submit).toBeDisabled();
+	await dialog.getByLabel(/Type your email/).fill(account.email);
+	await submit.click();
+	await expect(page.getByText(/Deletion scheduled/).first()).toBeVisible();
+	expect(
+		AccountDeletionStatusDtoSchema.parse(
+			await api.ok("GET", "/api/account/deletion")
+		).state
+	).toBe("scheduled");
+
+	await page.getByRole("button", { name: "Cancel deletion" }).click();
+	await expect(page.getByText("Danger zone")).toBeVisible();
+	expect(
+		AccountDeletionStatusDtoSchema.parse(
+			await api.ok("GET", "/api/account/deletion")
+		).state
+	).toBe("none");
 });

@@ -6,7 +6,12 @@ import "../index.css";
  * Root-layout error boundary (v5 H9). Renders its own document, so it
  * carries the pure-black theme inline instead of relying on the layout.
  */
-export default function GlobalError({ retry }: { error: unknown; retry: () => void }) {
+export default function GlobalError({
+	retry,
+}: {
+	error: unknown;
+	retry: () => void;
+}) {
 	return (
 		<html className="dark" lang="en">
 			<body

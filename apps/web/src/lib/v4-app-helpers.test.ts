@@ -282,7 +282,12 @@ describe("trial (F10)", () => {
 		expect(trial.planId).toBe(TRIAL.planId);
 		// The trial plan is not sold in every region: incompatible picks are cleared.
 		expect(trial.location).toBeNull();
-		const built = buildCreateInput({ ...trial, location: "fsn1" });
+		// v5 B7: Minecraft also needs the EULA accepted.
+		const built = buildCreateInput({
+			...trial,
+			acceptEula: true,
+			location: "fsn1",
+		});
 		expect(built.ok && built.input.trial).toBe(true);
 		expect(
 			buildCreateInput({ ...trial, gameId: "cs2", location: "fsn1" }).ok
@@ -311,7 +316,8 @@ describe("copy (U9)", () => {
 		expect(
 			gameNamesSentence([{ name: "A" }, { name: "B" }, { name: "C" }])
 		).toBe("A, B and C");
-		expect(READY_IN).toBe("about a minute");
+		// v5 H10: no "about a minute" promise for wakes.
+		expect(READY_IN).toBe("a few minutes");
 	});
 });
 

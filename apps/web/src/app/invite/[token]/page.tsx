@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-
-import { InviteView } from "./invite-view";
 import { NO_INDEX } from "@/lib/site";
+import { InviteView } from "./invite-view";
 
 export const metadata: Metadata = {
 	robots: NO_INDEX,

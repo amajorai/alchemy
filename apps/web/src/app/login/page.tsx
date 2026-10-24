@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import Loader from "@/components/loader";
-
-import { LoginView } from "./login-view";
 import { NO_INDEX } from "@/lib/site";
+import { LoginView } from "./login-view";
 
 export const metadata: Metadata = {
 	robots: NO_INDEX,

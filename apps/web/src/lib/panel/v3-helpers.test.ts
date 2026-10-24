@@ -11,7 +11,7 @@ import {
 	NOTIFICATION_EVENTS,
 	NOTIFICATION_MAX_FAILURES,
 } from "@alchemy/shared/notifications";
-import { PLAN_LIST, PLANS } from "@alchemy/shared/plans";
+import { PLAN_LIST, PLANS, SELLABLE_PLAN_LIST } from "@alchemy/shared/plans";
 import type { ScheduleDto } from "@alchemy/shared/schedules";
 
 import { authErrorMessage, firstInvalidField } from "../auth-form";
@@ -88,8 +88,10 @@ describe("plans view (U1)", () => {
 	});
 
 	test("Popular is the middle tier of the sorted list", () => {
+		// v5 B1: the badge is picked among plans on sale only.
 		expect(POPULAR_PLAN_ID).toBe(
-			PLAN_LIST[Math.floor((PLAN_LIST.length - 1) / 2)]?.id ?? "spark"
+			SELLABLE_PLAN_LIST[Math.floor((SELLABLE_PLAN_LIST.length - 1) / 2)]?.id ??
+				"spark"
 		);
 		expect(popularPlanId([PLANS.spark, PLANS.ember, PLANS.blaze])).toBe(
 			"ember"
@@ -112,8 +114,8 @@ describe("plans view (U1)", () => {
 	test("defaultPlanFor preselects the recommended plan, else the cheapest fit", () => {
 		expect(defaultPlanFor(GAMES["minecraft-java"])).toBe("ember");
 		expect(defaultPlanFor(GAMES.cs2)).toBe("blaze");
-		// ember is EU-only: in Ashburn the cheapest plan sold there that fits wins.
-		expect(defaultPlanFor(GAMES["minecraft-java"], "ash")).toBe("inferno");
+		// v5: Ashburn is coming soon (waitlist only), so no plan is preselected.
+		expect(defaultPlanFor(GAMES["minecraft-java"], "ash")).toBeNull();
 	});
 
 	test("free billing", () => {

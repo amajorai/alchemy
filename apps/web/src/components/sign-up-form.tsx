@@ -75,7 +75,8 @@ function ConsentField({ field }: { field: AnyFieldApi }) {
 					<Link
 						className={LEGAL_LINK}
 						href={routes.legal("terms")}
-						rel="noopener" target="_blank"
+						rel="noopener"
+						target="_blank"
 					>
 						Terms of Service
 					</Link>{" "}
@@ -83,7 +84,8 @@ function ConsentField({ field }: { field: AnyFieldApi }) {
 					<Link
 						className={LEGAL_LINK}
 						href={routes.legal("acceptable-use")}
-						rel="noopener" target="_blank"
+						rel="noopener"
+						target="_blank"
 					>
 						Acceptable Use Policy
 					</Link>
@@ -91,7 +93,8 @@ function ConsentField({ field }: { field: AnyFieldApi }) {
 					<Link
 						className={LEGAL_LINK}
 						href={routes.legal("privacy")}
-						rel="noopener" target="_blank"
+						rel="noopener"
+						target="_blank"
 					>
 						Privacy Policy
 					</Link>

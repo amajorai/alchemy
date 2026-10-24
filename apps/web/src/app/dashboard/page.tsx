@@ -3,9 +3,8 @@ import { Suspense } from "react";
 
 import { AuthGuard } from "@/components/auth-guard";
 import Loader from "@/components/loader";
-
-import { DashboardView } from "./dashboard-view";
 import { NO_INDEX } from "@/lib/site";
+import { DashboardView } from "./dashboard-view";
 
 export const metadata: Metadata = {
 	robots: NO_INDEX,

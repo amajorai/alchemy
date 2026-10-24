@@ -3,9 +3,8 @@ import { Suspense } from "react";
 
 import { AuthGuard } from "@/components/auth-guard";
 import Loader from "@/components/loader";
-
-import { DeployWizard } from "./deploy-wizard";
 import { NO_INDEX } from "@/lib/site";
+import { DeployWizard } from "./deploy-wizard";
 
 export const metadata: Metadata = {
 	robots: NO_INDEX,
