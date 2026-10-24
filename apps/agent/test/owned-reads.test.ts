@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, chown, mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FileManager } from "../src/fs";
-import { tempDir } from "./helpers";
+import { rootTestMode, tempDir } from "./helpers";
 
-const isRoot = process.getuid?.() === 0;
+const isRoot = rootTestMode();
 const OWNER = { gid: 1000, uid: 1000 };
 const HOST_SECRET = "AGENT_TOKEN=host-secret-value";
 /** Reads in the race regression test (each read is one helper process). */

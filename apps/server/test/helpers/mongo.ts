@@ -1,7 +1,7 @@
+import { test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { MongoBinary, MongoMemoryServer } from "mongodb-memory-server";
 
 export interface TestMongo {
@@ -73,10 +73,66 @@ async function spawnMongod(): Promise<TestMongo> {
 	};
 }
 
+/** REQUIRE_MONGO=1 (CI, e2e lane): an unavailable MongoDB fails the run. */
+export const REQUIRE_MONGO = process.env.REQUIRE_MONGO === "1";
+
+function unavailable(error: unknown): null {
+	if (REQUIRE_MONGO) {
+		throw new Error(
+			`MongoDB unavailable and REQUIRE_MONGO=1: ${String(error)}`
+		);
+	}
+	process.stderr.write(
+		`[test] MongoDB unavailable, skipping integration tests: ${String(error)}\n`
+	);
+	return null;
+}
+
+/**
+ * Whether a mongod can be obtained (TEST_MONGO_URL, or the
+ * mongodb-memory-server binary, downloaded if needed). Probed once per
+ * process at import so mongo tests register as skipped, not passed, when
+ * it is missing. With REQUIRE_MONGO=1 a missing binary throws.
+ */
+async function probeMongo(): Promise<boolean> {
+	if (process.env.TEST_MONGO_URL) {
+		return true;
+	}
+	try {
+		await MongoBinary.getPath();
+		return true;
+	} catch (error) {
+		return unavailable(error) !== null;
+	}
+}
+
+export const MONGO_AVAILABLE: boolean = await probeMongo();
+
+/**
+ * `test` for a MongoDB-backed case: skipped (reported as skip) when no
+ * mongod is available; `getMongo` is the file's started instance.
+ */
+export function mongoTest(getMongo: () => TestMongo | null) {
+	return (name: string, fn: () => Promise<void>, timeout = 60_000) =>
+		(MONGO_AVAILABLE ? test : test.skip)(
+			name,
+			async () => {
+				if (!getMongo()) {
+					if (REQUIRE_MONGO) {
+						throw new Error("MongoDB did not start (REQUIRE_MONGO=1)");
+					}
+					return;
+				}
+				await fn();
+			},
+			timeout
+		);
+}
+
 /**
  * Start a throwaway MongoDB (the mongodb-memory-server binary spawned directly,
  * falling back to MongoMemoryServer). Returns null when no mongod can be obtained (e.g.
- * offline) so integration tests can skip.
+ * offline) so integration tests can skip; throws instead with REQUIRE_MONGO=1.
  */
 export async function startTestMongo(): Promise<TestMongo | null> {
 	if (process.env.TEST_MONGO_URL) {
@@ -96,9 +152,6 @@ export async function startTestMongo(): Promise<TestMongo | null> {
 			uri: server.getUri("alchemy-test"),
 		};
 	} catch (error) {
-		process.stderr.write(
-			`[test] MongoDB unavailable, skipping integration tests: ${String(error)}\n`
-		);
-		return null;
+		return unavailable(error);
 	}
 }

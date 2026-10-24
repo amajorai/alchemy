@@ -1,3 +1,4 @@
+import type { PolarClient } from "@alchemy/auth/lib/payments";
 import { isObjectIdString, toObjectId } from "@alchemy/db/ids";
 import {
 	AccountDeletion,
@@ -162,7 +163,7 @@ export async function requestAccountDeletion(
 }
 
 async function teardownServer(
-	deps: AccountDeletionDeps,
+	deps: AccountPurgeDeps,
 	server: GameServerDoc,
 	userId: string
 ): Promise<void> {
@@ -174,7 +175,8 @@ async function teardownServer(
 			"Server deleted with its owner's account"
 		);
 	} catch (error) {
-		// The purge waits for the teardown; a failure is retried from there.
+		// The purge waits for the teardown; `retryStuckTeardowns` retries it
+		// on the next maintenance tick.
 		log.error("server teardown for account deletion failed", {
 			error: errorMessage(error),
 			serverId: server._id.toString(),
@@ -238,14 +240,87 @@ export async function cancelAccountDeletion(
 	return noneStatus();
 }
 
+/** A failed destroy is retried at most this often (per server). */
+export const TEARDOWN_RETRY_MS = 60 * 60_000;
+/** Statuses with an infrastructure job in flight: left alone by the retry. */
+const TEARDOWN_IN_FLIGHT: readonly ServerStatus[] = [
+	"provisioning",
+	"waking",
+	"hibernating",
+];
+
+export type AccountPurgeDeps = Pick<
+	AppDeps,
+	"billing" | "bus" | "queue" | "store"
+>;
+
+/**
+ * Re-run the teardown of a scheduled deletion's servers that are stuck:
+ * a first teardown that threw (the server was never marked for deletion)
+ * is retried at once; a server whose destroy failed for good ("error", or
+ * "deleting" without a destroy job) at most every `TEARDOWN_RETRY_MS`.
+ * Returns the number of servers retried.
+ */
+export async function retryStuckTeardowns(
+	deps: AccountPurgeDeps,
+	userId: string,
+	now = new Date()
+): Promise<number> {
+	const servers = await GameServer.find({
+		status: { $nin: ["deleted", ...TEARDOWN_IN_FLIGHT] },
+		userId,
+	}).exec();
+	let retried = 0;
+	for (const server of servers) {
+		const serverId = server._id.toString();
+		if (await deps.queue.hasPendingJob(serverId)) {
+			continue;
+		}
+		const neverMarked = server.desiredState !== "deleted";
+		const { updatedAt } = server as { updatedAt?: Date };
+		const recent =
+			updatedAt instanceof Date &&
+			now.getTime() - updatedAt.getTime() < TEARDOWN_RETRY_MS;
+		if (!neverMarked && recent) {
+			continue;
+		}
+		retried += 1;
+		if (server.status === "deleting") {
+			// requestServerDeletion is a no-op while "deleting": re-queue the
+			// destroy whose job is gone (exhausted, canceled).
+			await deps.store.update(serverId, {
+				$set: { statusMessage: "Deletion retried" },
+			});
+			await deps.queue.enqueue(serverId, "destroy", { maxAttempts: 5 });
+			continue;
+		}
+		await teardownServer(deps, server, userId);
+	}
+	return retried;
+}
+
 /**
  * Purge the account data of deletions whose grace period ended and whose
  * servers are all torn down (a server still deleting postpones the purge
- * to the next sweep). Returns the number of accounts purged.
+ * to the next sweep). Stuck teardowns of every scheduled deletion are
+ * retried first. Returns the number of accounts purged.
  */
 export async function purgeDueAccountDeletions(
+	deps: AccountPurgeDeps,
 	now = new Date()
 ): Promise<number> {
+	const scheduled = await AccountDeletion.find({ status: "scheduled" })
+		.select({ userId: 1 })
+		.lean()
+		.exec();
+	for (const deletion of scheduled) {
+		await retryStuckTeardowns(deps, deletion.userId, now).catch((error) =>
+			log.error("retrying account teardowns failed", {
+				error: errorMessage(error),
+				userId: deletion.userId,
+			})
+		);
+	}
 	const due = await AccountDeletion.find({
 		purgeAt: { $lte: now },
 		status: "scheduled",
@@ -256,16 +331,32 @@ export async function purgeDueAccountDeletions(
 	let purged = 0;
 	for (const deletion of due) {
 		if ((await pendingTeardowns(deletion.userId)) > 0) {
-			log.warn("account purge waits for server teardowns", {
-				userId: deletion.userId,
-			});
+			if (!deletion.teardownStalledAt) {
+				// Once per deletion: an operator has to look at it.
+				log.error("account purge is overdue: server teardowns pending", {
+					purgeAt: deletion.purgeAt.toISOString(),
+					userId: deletion.userId,
+				});
+				await AccountDeletion.updateOne(
+					{ _id: deletion._id },
+					{ $set: { teardownStalledAt: now } }
+				).exec();
+			}
 			continue;
 		}
 		try {
-			await purgeAccount(deletion.userId, deletion.email);
+			await purgeAccount(deps.billing.polar, deletion.userId, deletion.email);
+			// The erasure record keeps no link to the user (shared contract).
 			await AccountDeletion.updateOne(
 				{ _id: deletion._id },
-				{ $set: { email: null, purgedAt: now, status: "purged" } }
+				{
+					$set: {
+						email: null,
+						purgedAt: now,
+						status: "purged",
+						userId: PURGED_USER_ID,
+					},
+				}
 			).exec();
 			purged += 1;
 		} catch (error) {
@@ -278,21 +369,113 @@ export async function purgeDueAccountDeletions(
 	return purged;
 }
 
+/** `AccountDeletion.userId` of a purged account (like `TrialClaim`). */
+export const PURGED_USER_ID = "deleted";
+
+const SFTP_LOGIN_MESSAGE = "SFTP login";
+const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+
+function escapeRegExp(text: string): string {
+	return text.replace(REGEX_SPECIAL, "\\$&");
+}
+
+function polarStatus(error: unknown): number | null {
+	const status = (error as { statusCode?: unknown } | null)?.statusCode;
+	return typeof status === "number" ? status : null;
+}
+
+const HTTP_NOT_FOUND = 404;
+
 /**
- * Delete the user and its personal data; activity entries are kept for
- * the other members of shared servers but anonymized (`userId: null`,
- * actor {@link DELETED_USER_NAME}).
+ * Delete (and anonymize) the user's Polar customer: Polar cancels its
+ * subscriptions and revokes its benefits, covering any revoke that failed
+ * during the teardown. 404 = already gone; any other failure aborts the
+ * purge before local data is touched, so the next sweep retries it.
  */
-async function purgeAccount(
+async function deletePolarCustomer(
+	polar: PolarClient | null,
+	userId: string
+): Promise<void> {
+	if (!polar) {
+		return;
+	}
+	try {
+		await polar.customers.deleteExternal({
+			anonymize: true,
+			externalId: userId,
+		});
+	} catch (error) {
+		if (polarStatus(error) !== HTTP_NOT_FOUND) {
+			throw error;
+		}
+	}
+}
+
+/**
+ * Remove the user's email and SFTP addresses from activity entries:
+ * their own SFTP logins lose the address, and entries on other owners'
+ * servers that name the email ("Invited bob@x.com") get the placeholder.
+ */
+async function redactActivity(
 	userId: string,
 	email: string | null
 ): Promise<void> {
+	await ActivityLog.updateMany(
+		{ type: "sftp.login", userId },
+		{
+			$set: { message: SFTP_LOGIN_MESSAGE },
+			$unset: { "metadata.remoteIp": "" },
+		}
+	).exec();
+	await ActivityLog.updateMany(
+		{ "metadata.memberUserId": userId },
+		{ $unset: { "metadata.memberUserId": "" } }
+	).exec();
+	if (!email) {
+		return;
+	}
+	const pattern = new RegExp(escapeRegExp(email), "gi");
+	const named = await ActivityLog.find({
+		message: { $options: "i", $regex: escapeRegExp(email) },
+	})
+		.select({ message: 1 })
+		.lean()
+		.exec();
+	if (named.length === 0) {
+		return;
+	}
+	await ActivityLog.bulkWrite(
+		named.map((entry) => ({
+			updateOne: {
+				filter: { _id: entry._id },
+				update: {
+					$set: {
+						message: entry.message.replace(pattern, DELETED_USER_NAME),
+					},
+				},
+			},
+		}))
+	);
+}
+
+/**
+ * Delete the user and its personal data; activity entries are kept for
+ * the other members of shared servers but anonymized (`userId: null`,
+ * actor {@link DELETED_USER_NAME}, no email or SFTP address).
+ */
+async function purgeAccount(
+	polar: PolarClient | null,
+	userId: string,
+	email: string | null
+): Promise<void> {
+	await deletePolarCustomer(polar, userId);
 	const db = mongoose.connection;
 	const servers = await GameServer.find({ userId })
 		.select({ _id: 1 })
 		.lean()
 		.exec();
 	const serverIds = servers.map((server) => server._id);
+	await redactActivity(userId, email);
 	await ActivityLog.updateMany(
 		{ userId },
 		{
@@ -314,7 +497,23 @@ async function purgeAccount(
 		UsageMinimum.deleteMany({ userId }).exec(),
 		SftpCredential.deleteMany({ userId }).exec(),
 		ServerMember.deleteMany({ userId }).exec(),
-		...(email ? [WaitlistEntry.deleteMany({ email }).exec()] : []),
+		// Every invite naming the user, whatever its status.
+		ServerInvite.deleteMany({
+			$or: [{ acceptedBy: userId }, ...(email ? [{ email }] : [])],
+		}).exec(),
+		...(email
+			? [
+					WaitlistEntry.deleteMany({ email }).exec(),
+					// Better Auth verification tokens (identifier = email or contains it).
+					db.collection("verification").deleteMany({
+						$or: [
+							{ identifier: email },
+							{ identifier: { $options: "i", $regex: escapeRegExp(email) } },
+							{ value: userId },
+						],
+					}),
+				]
+			: []),
 	]);
 	if (isObjectIdString(userId)) {
 		const id = toObjectId(userId);

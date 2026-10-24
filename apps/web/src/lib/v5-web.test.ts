@@ -9,9 +9,17 @@ import {
 	LEGAL_TEMPLATE_BANNER,
 	LEGAL_VERSION,
 } from "@alchemy/shared/legal";
-import { PLANS, STATIC_IP_ADDON, TRIAL } from "@alchemy/shared/plans";
+import {
+	formatCents,
+	PLANS,
+	STATIC_IP_ADDON,
+	TRIAL,
+	USAGE_MINIMUM_MONTHLY_CENTS,
+} from "@alchemy/shared/plans";
 
 import {
+	CONSENT_BANNER_TEXT,
+	consentNotice,
 	consentPromptKind,
 	consentPromptNeeded,
 	daysUntilPurge,
@@ -29,7 +37,12 @@ import {
 	planStock,
 	regionGroups,
 } from "./availability";
-import { firstBootText, MAX_FIRST_BOOT_MINUTES } from "./copy";
+import {
+	firstBootText,
+	MAX_FIRST_BOOT_MINUTES,
+	USAGE_MINIMUM_NOTE,
+	USAGE_MINIMUM_SHORT,
+} from "./copy";
 import { estimatedMonthlyCents } from "./dashboard";
 import { eulaPromptNeeded, eulaRequiredError, eulaUrl } from "./eula";
 import { publicPlayWarnings } from "./gslt";
@@ -52,11 +65,13 @@ import {
 	autoWakeBlockedReason,
 	monthlyTotalCents,
 	runningHourlyCents,
+	staticIpCheckoutPending,
 	staticIpOffered,
 	staticIpPriceLabel,
 } from "./static-ip";
 import { faqJsonLd, plansJsonLd, serializeJsonLd } from "./structured-data";
 import { diagnosticsBlock, supportChannels, supportMailto } from "./support";
+import { TRIAL_INACTIVE_DELETION_NOTE } from "./trial";
 
 describe("site URLs (B8, H9)", () => {
 	test("docs URL never falls back to localhost in production", () => {
@@ -103,9 +118,17 @@ describe("plans on sale (B1, H10)", () => {
 		expect(choices.map((p) => p.id)).toEqual(["titan", "spark", "colossus"]);
 		expect(planChoices(PLANS.spark, [PLANS.spark]).length).toBe(1);
 		expect(
-			retiredPlanSuccessor(PLANS.inferno, (id) => PLANS[id as "blaze"])?.id
+			retiredPlanSuccessor(PLANS.inferno, (id) => PLANS[id as "blaze"], "fsn1")
+				?.id
 		).toBe("blaze");
-		expect(retiredPlanSuccessor(PLANS.spark, () => undefined)).toBeNull();
+		expect(
+			retiredPlanSuccessor(PLANS.spark, () => undefined, "fsn1")
+		).toBeNull();
+	});
+	test("no free move offered where the successor is not sold (US/SG)", () => {
+		const lookup = (id: string) => PLANS[id as "blaze" | "colossus"];
+		expect(retiredPlanSuccessor(PLANS.inferno, lookup, "ash")).toBeNull();
+		expect(retiredPlanSuccessor(PLANS.titan, lookup, "sin")).toBeNull();
 		const rows = planDiff(PLANS.titan, PLANS.colossus, "subscription", true);
 		expect(rows.find((r) => r.label === "Data volume")?.to).toBe(
 			"200 GB (kept)"
@@ -150,6 +173,12 @@ describe("availability (B3, M5)", () => {
 });
 
 describe("static IP add-on (B2)", () => {
+	test("a pending add-on checkout is only flagged when the API says so", () => {
+		expect(staticIpCheckoutPending({ staticIpPending: true })).toBe(true);
+		expect(staticIpCheckoutPending({ staticIpPending: false })).toBe(false);
+		// Older APIs never send the field.
+		expect(staticIpCheckoutPending({})).toBe(false);
+	});
 	test("prices and offers", () => {
 		expect(staticIpPriceLabel("subscription")).toBe("+$4.99/mo");
 		expect(staticIpPriceLabel("usage")).toBe("+$0.007/h");
@@ -343,5 +372,70 @@ describe("support, SEO and copy (H8, H9, H10)", () => {
 		expect(firstBootText(GAMES.cs2)).toBe("up to 30 minutes");
 		expect(firstBootText(undefined)).toBe("a few minutes");
 		expect(MAX_FIRST_BOOT_MINUTES).toBe(30);
+	});
+});
+
+describe("review fixes: consent exits, usage minimum, trial deletion", () => {
+	const consent = {
+		currentVersion: LEGAL_VERSION,
+		required: true,
+		termsAcceptedAt: null,
+		termsVersion: "2026-01-01",
+	};
+	const pending = { consent };
+	test("consent dialog never blocks the exit paths", () => {
+		expect(
+			consentNotice({
+				account: pending,
+				dismissed: false,
+				pathname: "/dashboard",
+			})
+		).toBe("dialog");
+		for (const pathname of [
+			"/account/data",
+			"/support",
+			"/legal/terms",
+			"/legal",
+		]) {
+			expect(
+				consentNotice({ account: pending, dismissed: false, pathname })
+			).toBe("banner");
+		}
+		expect(
+			consentNotice({
+				account: pending,
+				dismissed: true,
+				pathname: "/dashboard",
+			})
+		).toBe("banner");
+		expect(
+			consentNotice({
+				account: pending,
+				dismissed: false,
+				pathname: "/supporters",
+			})
+		).toBe("dialog");
+		expect(
+			consentNotice({
+				account: { consent: { ...consent, required: false } },
+				dismissed: false,
+				pathname: "/dashboard",
+			})
+		).toBeNull();
+		expect(CONSENT_BANNER_TEXT).toContain("delete");
+	});
+	test("usage minimum is disclosed", () => {
+		const amount = formatCents(USAGE_MINIMUM_MONTHLY_CENTS);
+		expect(amount).toBe("$3.00");
+		expect(USAGE_MINIMUM_NOTE).toContain(amount);
+		expect(USAGE_MINIMUM_SHORT).toContain(amount);
+	});
+	test("trial card mentions the inactivity deletion and warning", () => {
+		expect(TRIAL_INACTIVE_DELETION_NOTE).toContain(
+			`${TRIAL.inactiveDeleteDays} days without use`
+		);
+		expect(TRIAL_INACTIVE_DELETION_NOTE).toContain(
+			`${TRIAL.deletionWarningDays} days before`
+		);
 	});
 });

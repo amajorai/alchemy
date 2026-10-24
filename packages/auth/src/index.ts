@@ -94,13 +94,14 @@ export const SIGN_UP_EMAIL_PATH = "/sign-up/email";
 export const CONSENT_REQUIRED_CODE = "consent_required";
 
 /**
- * v5 B6: `user` fields stored by Better Auth. `termsVersion` is sent by
- * the sign-up form; `termsAcceptedAt` is stamped by the server (never
- * client input). `POST /api/account/consent` updates both later.
+ * v5 B6: `user` fields stored by Better Auth. Neither is client input
+ * (`/update-user` refuses both with FIELD_NOT_ALLOWED): an email sign-up
+ * that passed the consent hook gets the current `LEGAL_VERSION` and a
+ * server timestamp; afterwards only `POST /api/account/consent` writes them.
  */
 export const USER_CONSENT_FIELDS = {
 	termsAcceptedAt: { input: false, required: false, type: "date" },
-	termsVersion: { input: true, required: false, type: "string" },
+	termsVersion: { input: false, required: false, type: "string" },
 } as const;
 
 /**
@@ -122,10 +123,10 @@ export function signUpConsentProblem(body: unknown): string | null {
 function consentHook(required: boolean) {
 	return createAuthMiddleware((ctx) => {
 		type Result = { context: typeof ctx } | undefined;
-		if (!required || ctx.path !== SIGN_UP_EMAIL_PATH) {
+		if (ctx.path !== SIGN_UP_EMAIL_PATH) {
 			return Promise.resolve<Result>(undefined);
 		}
-		const problem = signUpConsentProblem(ctx.body);
+		const problem = required ? signUpConsentProblem(ctx.body) : null;
 		if (problem) {
 			return Promise.reject(
 				new APIError("BAD_REQUEST", {
@@ -135,13 +136,34 @@ function consentHook(required: boolean) {
 				})
 			);
 		}
-		// `acceptTerms` is not a user field: only the version is stored.
-		const { acceptTerms: _accepted, ...body } = ctx.body as Record<
-			string,
-			unknown
-		>;
+		// Neither is user input (`termsVersion` is server-set, see
+		// `consentRecord`). Better Auth merges a hook's context over the
+		// original with defu, so an omitted key would come back: blank them
+		// instead (an empty `termsVersion` is ignored, not FIELD_NOT_ALLOWED).
+		const body = {
+			...(ctx.body as Record<string, unknown> | undefined),
+			acceptTerms: false,
+			termsVersion: "",
+		};
 		return Promise.resolve<Result>({ context: { ...ctx, body } });
 	});
+}
+
+/**
+ * v5 B6: the consent fields a new user is created with. Only an email
+ * sign-up that the consent hook let through (which required the current
+ * version) records consent; OAuth sign-ups, or any sign-up with the hook
+ * off, store none and must use `POST /api/account/consent`.
+ */
+export function consentRecord(
+	path: string | undefined,
+	requireTermsConsent: boolean,
+	now: Date = new Date()
+): { termsAcceptedAt: Date | null; termsVersion: string | null } {
+	const consented = requireTermsConsent && path === SIGN_UP_EMAIL_PATH;
+	return consented
+		? { termsAcceptedAt: now, termsVersion: LEGAL_VERSION }
+		: { termsAcceptedAt: null, termsVersion: null };
 }
 
 /** Session cookie cache (v3 H14): sessions are re-read from Mongo every 5 min. */
@@ -246,6 +268,7 @@ export function createAuth(
 		? { desktopOrigins: optionsOrOrigins as readonly string[] }
 		: (optionsOrOrigins as CreateAuthOptions);
 	const { sendVerificationEmail } = options;
+	const requireTermsConsent = options.requireTermsConsent ?? true;
 	if (options.nodeEnv === "production" && !sendVerificationEmail) {
 		throw new Error(
 			"Email verification is required in production: configure RESEND_API_KEY and EMAIL_FROM"
@@ -264,13 +287,15 @@ export function createAuth(
 		databaseHooks: {
 			user: {
 				create: {
-					// v5 B6: the acceptance time is server-set with the version.
-					before: (user: Record<string, unknown>) =>
+					// v5 B6: version and acceptance time are server-set.
+					before: (
+						user: Record<string, unknown>,
+						ctx: { path?: string } | null | undefined
+					) =>
 						Promise.resolve({
 							data: {
 								...user,
-								termsAcceptedAt:
-									typeof user.termsVersion === "string" ? new Date() : null,
+								...consentRecord(ctx?.path, requireTermsConsent),
 							},
 						}),
 				},
@@ -301,7 +326,7 @@ export function createAuth(
 					},
 				}
 			: {}),
-		hooks: { before: consentHook(options.requireTermsConsent ?? true) },
+		hooks: { before: consentHook(requireTermsConsent) },
 		plugins: [...polarPlugins(env, options), expo(), bearer(), apiKeyPlugin()],
 		// v3 H14: limits sign-in / sign-up attempts across API instances.
 		rateLimit: { enabled: true, storage: "database" },

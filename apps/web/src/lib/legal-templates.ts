@@ -150,7 +150,7 @@ const privacy: LegalTemplate = {
 				`After you request account deletion: servers are removed at once; remaining account data is purged after ${ACCOUNT_DELETION_GRACE_DAYS} days, and activity logs are anonymised.`,
 				"Billing records: as long as tax law requires.",
 				`Free trial servers: deleted after ${TRIAL.inactiveDeleteDays} days without use.`,
-				"Waitlist entries: deleted after the notification has been sent, or on request.",
+				"Waitlist entries: deleted after notification, after 12 months without renewal, or on request.",
 			],
 		},
 		{

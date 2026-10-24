@@ -4,6 +4,7 @@ import {
 } from "@alchemy/db/models/waitlist-entry.model";
 import {
 	type JoinWaitlistInput,
+	WAITLIST_MAX_AGE_DAYS,
 	WAITLIST_RETENTION_DAYS,
 	type WaitlistResponse,
 } from "@alchemy/shared/availability";
@@ -112,12 +113,35 @@ export async function waitlistOverview(): Promise<WaitlistResponse> {
 	};
 }
 
-/** Delete entries notified more than `WAITLIST_RETENTION_DAYS` ago. */
+/**
+ * Retention: delete entries notified more than `WAITLIST_RETENTION_DAYS`
+ * ago, and unnotified entries not renewed for `WAITLIST_MAX_AGE_DAYS`.
+ */
 export async function purgeNotifiedWaitlist(now = new Date()): Promise<number> {
 	const result = await WaitlistEntry.deleteMany({
-		notifiedAt: {
-			$lte: new Date(now.getTime() - WAITLIST_RETENTION_DAYS * DAY_MS),
-		},
+		$or: [
+			{
+				notifiedAt: {
+					$lte: new Date(now.getTime() - WAITLIST_RETENTION_DAYS * DAY_MS),
+				},
+			},
+			{
+				notifiedAt: null,
+				updatedAt: {
+					$lte: new Date(now.getTime() - WAITLIST_MAX_AGE_DAYS * DAY_MS),
+				},
+			},
+		],
 	}).exec();
+	return result.deletedCount;
+}
+
+/** Erasure on request (`DELETE /api/admin/waitlist?email=`): every entry of the email. */
+export async function eraseWaitlistEmail(email: string): Promise<number> {
+	const normalized = email.trim().toLowerCase();
+	if (normalized.length === 0) {
+		return 0;
+	}
+	const result = await WaitlistEntry.deleteMany({ email: normalized }).exec();
 	return result.deletedCount;
 }

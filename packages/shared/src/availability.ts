@@ -210,6 +210,12 @@ export type WaitlistResponse = z.infer<typeof WaitlistResponseSchema>;
 /** Waitlist entries are deleted this many days after they were notified. */
 export const WAITLIST_RETENTION_DAYS = 90;
 
+/**
+ * Unnotified waitlist entries not renewed (joining again refreshes them)
+ * for this many days are deleted.
+ */
+export const WAITLIST_MAX_AGE_DAYS = 365;
+
 // ---------------------------------------------------------------------------
 // Capacity gauge (v5 B5)
 // ---------------------------------------------------------------------------

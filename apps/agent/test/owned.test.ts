@@ -3,9 +3,9 @@ import { chmod, mkdir, readFile, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { FileManager } from "../src/fs";
 import { runFsOps } from "../src/owned";
-import { tempDir } from "./helpers";
+import { rootTestMode, tempDir } from "./helpers";
 
-const isRoot = process.getuid?.() === 0;
+const isRoot = rootTestMode();
 const OWNER = { gid: 1000, uid: 1000 };
 
 let base = "";

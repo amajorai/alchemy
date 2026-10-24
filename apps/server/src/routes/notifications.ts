@@ -10,12 +10,15 @@ import { NotificationOutbox } from "@alchemy/db/models/notification-outbox.model
 import {
 	isValidNotificationTarget,
 	MAX_NOTIFICATION_CHANNELS_PER_SERVER,
+	NOTIFICATION_TARGET_MAX_CHARS,
 	NotificationChannelInputSchema,
+	type NotificationKind,
 	UpdateNotificationChannelInputSchema,
 	WEBHOOK_SECRET_PREFIX,
 } from "@alchemy/shared/notifications";
 import { Hono } from "hono";
 import type { Types } from "mongoose";
+import { z } from "zod";
 
 import {
 	badRequest,
@@ -61,9 +64,58 @@ function enabledUpdate(
 	};
 }
 
+/** An http(s) URL with a host (the e2e seam's local sink is plain http). */
+function isHttpUrl(value: string): boolean {
+	try {
+		const url = new URL(value);
+		return (
+			(url.protocol === "http:" || url.protocol === "https:") &&
+			url.hostname.length > 0
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Whether `target` is valid for `kind`. With the e2e seam
+ * NOTIFY_ALLOW_PRIVATE_HOSTS (refused in production by the config) a
+ * webhook may also be a plain http URL; otherwise the shared contract
+ * (https only).
+ */
+export function validChannelTarget(
+	kind: NotificationKind,
+	target: string,
+	allowPrivateHosts: boolean
+): boolean {
+	if (isValidNotificationTarget(kind, target)) {
+		return true;
+	}
+	return (
+		allowPrivateHosts &&
+		kind === "webhook" &&
+		target.length <= NOTIFICATION_TARGET_MAX_CHARS &&
+		isHttpUrl(target)
+	);
+}
+
 export function createNotificationRoutes(deps: AppDeps) {
 	const app = new Hono<AppEnv>();
 	app.use("*", requireUser(deps));
+	const allowPrivateHosts =
+		deps.config.e2e.allowPrivateHosts && deps.config.nodeEnv !== "production";
+	// The shared schema's target check (https only), re-run below with the seam.
+	const channelInputSchema = z
+		.object(NotificationChannelInputSchema.shape)
+		.superRefine((input, ctx) => {
+			if (!validChannelTarget(input.kind, input.target, allowPrivateHosts)) {
+				ctx.addIssue({
+					code: "custom",
+					message: `Not a valid ${input.kind} target`,
+					path: ["target"],
+				});
+			}
+		});
 
 	const notifier = (): Notifier => {
 		if (!deps.notifier) {
@@ -132,7 +184,7 @@ export function createNotificationRoutes(deps: AppDeps) {
 		const { user } = c.var;
 		const { server, serverId } = await serverFor(c, "settings");
 		const box = notifier();
-		const input = await readJson(c, NotificationChannelInputSchema);
+		const input = await readJson(c, channelInputSchema);
 		const count = await NotificationChannel.countDocuments({
 			serverId: toObjectId(serverId),
 		}).exec();
@@ -176,7 +228,7 @@ export function createNotificationRoutes(deps: AppDeps) {
 		const input = await readJson(c, UpdateNotificationChannelInputSchema);
 		const set: Record<string, unknown> = {};
 		if (input.target !== undefined) {
-			if (!isValidNotificationTarget(channel.kind, input.target)) {
+			if (!validChannelTarget(channel.kind, input.target, allowPrivateHosts)) {
 				throw badRequest(`Not a valid ${channel.kind} target`, [
 					{ message: `Not a valid ${channel.kind} target`, path: "target" },
 				]);

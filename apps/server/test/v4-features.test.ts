@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import { createHash } from "node:crypto";
 
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
@@ -47,7 +40,7 @@ import type {
 import { ProvisionerWorker } from "../src/provisioner/worker";
 import { createGameServer, createTestApp, createUser } from "./helpers/app";
 import { AgentRpcFailure, FakeAgent } from "./helpers/fake-agent";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 import { S3Stub } from "./helpers/s3-stub";
 
 let mongo: TestMongo | null = null;
@@ -88,17 +81,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>, timeout = 60_000) =>
-	test(
-		name,
-		async () => {
-			if (!mongo) {
-				return;
-			}
-			await fn();
-		},
-		timeout
-	);
+const itMongo = mongoTest(() => mongo);
 
 const json = async <T>(response: Response): Promise<T> =>
 	(await response.json()) as T;

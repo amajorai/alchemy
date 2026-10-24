@@ -326,6 +326,12 @@ export const GameServerDtoSchema = z.object({
 	 * Absent from older APIs (= true: every pre-v5 server has a Floating IP).
 	 */
 	staticIp: z.boolean().optional(),
+	/**
+	 * v5 B2 (subscription billing): the add-on was chosen at create but its
+	 * own checkout is still unpaid; PATCH { staticIp: true } returns the
+	 * checkout URL (402). Only present when true.
+	 */
+	staticIpPending: z.boolean().optional(),
 	status: ServerStatusSchema,
 	statusMessage: z.string().nullable(),
 	/** Vanity label (F5); null when unset. */

@@ -20,7 +20,7 @@ import type { StepDeps } from "../src/scheduler/steps";
 import { ServerStore } from "../src/services/server-store";
 import { RpcError } from "../src/tunnel/rpc";
 import { createGameServer } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -49,13 +49,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 interface FakeAgent {
 	calls: { method: string; params: unknown }[];

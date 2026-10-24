@@ -19,7 +19,7 @@ import {
 import { createLogger, errorMessage } from "../lib/logger";
 import { buildRuntimeConfig } from "../lib/runtime-config";
 import { applyPendingConfig } from "../migrations/rcon-passwords";
-import type { JobQueue } from "../provisioner/queue";
+import { IDLE_HIBERNATE_REASON, type JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
 import { queueNetworkRedeploy } from "../services/network";
@@ -216,7 +216,10 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		if (!updated) {
 			return;
 		}
-		await queue.enqueue(serverId, "hibernate");
+		// v5 H3: the round-up ends at the hour this was decided in.
+		await queue.enqueue(serverId, "hibernate", {
+			context: { reason: IDLE_HIBERNATE_REASON },
+		});
 		await logActivity({
 			message: `Auto-hibernating after ${Math.round(idleSeconds / 60)} idle minutes`,
 			metadata: { idleSeconds },

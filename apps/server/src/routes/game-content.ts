@@ -506,6 +506,8 @@ export function createGameContentRoutes(deps: AppDeps) {
 		const { access, server, serverId } = await serverFor(c, "mods");
 		assertPermission(access, "power");
 		requireJava(server, "modpacks_unsupported", "Modpacks");
+		// v5 B7: a modpack install reinstalls the game.
+		assertEulaAccepted(server);
 		const input = await readJson(c, InstallModpackInputSchema);
 		if (!hub.isConnected(serverId)) {
 			throw agentOffline();

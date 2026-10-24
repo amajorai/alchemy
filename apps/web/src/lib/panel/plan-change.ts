@@ -5,6 +5,7 @@ import {
 	type LocationId,
 	type Plan,
 	type PlanChangeCheck,
+	planAvailableIn,
 	validatePlanChange,
 } from "@alchemy/shared/plans";
 
@@ -117,16 +118,23 @@ export function planChoices(current: Plan, sellable: readonly Plan[]): Plan[] {
 	return current.sellable ? [...sellable] : [current, ...sellable];
 }
 
-/** The free move off a retired plan, or null when the plan is on sale. */
+/**
+ * The free move off a retired plan, or null when the plan is on sale or the
+ * successor is not sold in the server's location (e.g. Inferno in Ashburn).
+ */
 export function retiredPlanSuccessor(
 	current: Plan,
-	lookup: (id: string) => Plan | undefined
+	lookup: (id: string) => Plan | undefined,
+	location: LocationId
 ): Plan | null {
 	if (current.sellable || !current.successorPlanId) {
 		return null;
 	}
 	const successor = lookup(current.successorPlanId);
-	return successor?.sellable ? successor : null;
+	if (!(successor?.sellable && planAvailableIn(successor, location))) {
+		return null;
+	}
+	return successor;
 }
 
 /** Statuses in which the API accepts a plan change. */

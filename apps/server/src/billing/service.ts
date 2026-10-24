@@ -82,6 +82,25 @@ function withServerId(url: string, serverId: string): string {
 	}
 }
 
+/**
+ * v5 B2 (subscription billing): the add-on chosen at create has its own
+ * checkout (the DTO's `staticIpPending`; PATCH { staticIp: true } returns
+ * its URL). Noted in the activity feed once the plan is paid.
+ */
+async function logStaticIpPending(
+	server: Pick<GameServerDoc, "_id" | "billing" | "staticIp">
+): Promise<void> {
+	if (!server.billing?.staticIpRequested || server.staticIp) {
+		return;
+	}
+	await logActivity({
+		message:
+			"Static IP add-on checkout pending: complete it to get the static address",
+		serverId: server._id.toString(),
+		type: "billing.static_ip_pending",
+	});
+}
+
 /** Polar checkout, subscription lifecycle webhooks and cancellation. */
 export class BillingService {
 	readonly mode: BillingMode;
@@ -465,6 +484,7 @@ export class BillingService {
 				serverId,
 				type: "billing.paid",
 			});
+			await logStaticIpPending(server);
 			return;
 		}
 		if (server.suspendedAt) {

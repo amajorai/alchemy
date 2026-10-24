@@ -62,6 +62,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		hetznerLimits: {},
 		hetznerRateLimitReserve: 300,
 		legal: {},
+		localDataRoot: "/tmp/.alchemy-local",
 		maxServersPerUser: 5,
 		nativeAppOrigins: ["alchemy://"],
 		// "production" keeps the evlog fs drain off in tests.

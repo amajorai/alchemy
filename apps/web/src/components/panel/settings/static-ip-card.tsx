@@ -27,14 +27,17 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
 import { PriceTag } from "@/components/price-tag";
+import { StaticIpCheckoutButton } from "@/components/static-ip-checkout-button";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { trialUpgradeCheckoutUrl } from "@/lib/panel/plan-change";
 import { queryKeys } from "@/lib/query-keys";
 import {
 	STATIC_IP_DESCRIPTION,
+	STATIC_IP_PENDING_NOTE,
 	STATIC_IP_TITLE,
 	staticIpBillingNote,
+	staticIpCheckoutPending,
 	staticIpPriceLabel,
 	WITHOUT_STATIC_IP_NOTE,
 } from "@/lib/static-ip";
@@ -110,9 +113,19 @@ export function StaticIpCard() {
 	}
 	const { mode } = server.billing;
 	const billingNote = staticIpBillingNote(mode);
-	const description = enabled
-		? STATIC_IP_DESCRIPTION
-		: `${STATIC_IP_DESCRIPTION} ${WITHOUT_STATIC_IP_NOTE}`;
+	const pending = !enabled && staticIpCheckoutPending(server);
+	let badgeLabel = "Off";
+	if (enabled) {
+		badgeLabel = "On";
+	} else if (pending) {
+		badgeLabel = "Checkout pending";
+	}
+	let description = STATIC_IP_DESCRIPTION;
+	if (pending) {
+		description = `${STATIC_IP_DESCRIPTION} ${STATIC_IP_PENDING_NOTE}`;
+	} else if (!enabled) {
+		description = `${STATIC_IP_DESCRIPTION} ${WITHOUT_STATIC_IP_NOTE}`;
+	}
 	return (
 		<Card className="scroll-mt-32" id="static-ip">
 			<CardHeader>
@@ -122,7 +135,7 @@ export function StaticIpCard() {
 				<CardDescription>{description}</CardDescription>
 				<CardAction>
 					<Badge variant={enabled ? "secondary" : "outline"}>
-						{enabled ? "On" : "Off"}
+						{badgeLabel}
 					</Badge>
 				</CardAction>
 			</CardHeader>
@@ -133,14 +146,21 @@ export function StaticIpCard() {
 						<span className="text-muted-foreground">{billingNote}</span>
 					</span>
 				</PriceTag>
-				<Button
-					disabled={mutation.isPending || server.status === "deleting"}
-					onClick={openConfirm}
-					variant={enabled ? "outline" : "default"}
-				>
-					{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
-					{enabled ? "Remove static IP" : "Add static IP"}
-				</Button>
+				{pending ? (
+					<StaticIpCheckoutButton
+						disabled={server.status === "deleting"}
+						serverId={server.id}
+					/>
+				) : (
+					<Button
+						disabled={mutation.isPending || server.status === "deleting"}
+						onClick={openConfirm}
+						variant={enabled ? "outline" : "default"}
+					>
+						{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
+						{enabled ? "Remove static IP" : "Add static IP"}
+					</Button>
+				)}
 			</CardFooter>
 			<AlertDialog onOpenChange={onOpenChange} open={confirming}>
 				<AlertDialogContent>

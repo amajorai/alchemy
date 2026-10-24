@@ -16,7 +16,7 @@ export const GAME_FIREWALL_CACHE_MS = 10 * 60_000;
  * v5 B4: the shared per-game Firewall ids of the CustomerBase stack, from
  * `GS_GAME_FIREWALL_IDS` when set (an invalid value fails the boot) or by
  * label with the customer-project token (cached; a failed lookup keeps
- * the last good ids, and without any the stage keeps its own Firewall).
+ * the last good ids, and without any it throws so the job is retried).
  */
 export class GameFirewallResolver {
 	private readonly fixed: GameFirewallIds | null;
@@ -71,8 +71,17 @@ export class GameFirewallResolver {
 		} catch (error) {
 			log.warn("shared game firewall lookup failed", {
 				error: errorMessage(error),
+				stale: this.cached !== null,
 			});
-			return this.cached?.ids ?? {};
+			if (this.cached) {
+				return this.cached.ids;
+			}
+			// "Lookup failed" is not "no shared Firewall": falling back to a
+			// per-server Firewall would detach migrated servers from the shared
+			// one and use up the account's Firewalls. The job retries instead.
+			throw new Error(
+				`Hetzner shared game Firewall lookup failed: ${errorMessage(error)}`
+			);
 		}
 	}
 }

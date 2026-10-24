@@ -34,7 +34,7 @@ import {
 } from "../src/routes/waker";
 import { resolveWakerServerId, wakerLocations } from "../src/services/wakers";
 import { createGameServer, createTestApp } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -64,13 +64,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 const TOKEN = "w".repeat(40);
 const wakerHeaders = (overrides: Record<string, string> = {}) => {
@@ -354,7 +348,12 @@ describe("waker routes (mongo)", () => {
 			await ProvisionJob.countDocuments({ action: "hibernate" }).exec()
 		).toBe(0);
 
-		const running = new Set<"fsn1">(["fsn1"]);
+		// The replacement VM (5000) took over the fsn1 registration.
+		await WakerNode.updateOne(
+			{ location: "fsn1" },
+			{ $set: { hetznerServerId: "5000" } }
+		).exec();
+		const running = new Set<string>(["eu-central"]);
 		expect(
 			await reassignHibernatedServers(t.deps, "fsn1", "5000", running)
 		).toBe(0);

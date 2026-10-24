@@ -6,6 +6,8 @@ import {
 import type { AccountDto } from "@alchemy/shared/api";
 import { LEGAL_VERSION, type SignUpConsent } from "@alchemy/shared/legal";
 
+import { routes } from "@/lib/routes";
+
 /**
  * Account-level v5 flows: sign-up consent and re-consent (B6), data export
  * and deletion with a grace period (H7).
@@ -26,6 +28,48 @@ export function consentPromptNeeded(
 ): boolean {
 	return account?.consent?.required === true;
 }
+
+/**
+ * Routes that stay reachable while consent is pending: the legal texts plus
+ * the exit paths (data export, account deletion, support). The API only
+ * gates create and pay paths on consent, so these never need it.
+ */
+export const CONSENT_EXEMPT_PREFIXES = [
+	"/legal",
+	routes.accountData,
+	routes.support,
+] as const;
+
+function consentExemptPath(pathname: string): boolean {
+	return CONSENT_EXEMPT_PREFIXES.some(
+		(prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+	);
+}
+
+export type ConsentNotice = "dialog" | "banner" | null;
+
+/**
+ * How to ask for pending consent: the dialog, a persistent banner (after the
+ * user chose "Not now", or on an exempt route), or nothing. Never blocks
+ * stopping or deleting servers, exporting data or deleting the account.
+ */
+export function consentNotice(input: {
+	account: Pick<AccountDto, "consent"> | undefined;
+	dismissed: boolean;
+	pathname: string;
+}): ConsentNotice {
+	if (!consentPromptNeeded(input.account)) {
+		return null;
+	}
+	if (input.dismissed || consentExemptPath(input.pathname)) {
+		return "banner";
+	}
+	return "dialog";
+}
+
+/** Banner copy while consent is pending. */
+export const CONSENT_BANNER_TEXT =
+	"Accept the updated terms to create or pay for servers. You can still stop or delete servers, export your data or delete your account.";
 
 /** Whether the user accepted an earlier version (re-consent) or none yet. */
 export function consentPromptKind(

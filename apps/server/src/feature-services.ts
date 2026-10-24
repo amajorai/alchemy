@@ -7,7 +7,7 @@ import { FleetService } from "./services/fleet";
 import { MetricsService } from "./services/metrics";
 import { ModpackService } from "./services/modpacks";
 import { OffsiteBackupService } from "./services/offsite-backups";
-import { changeServerPlan } from "./services/plan-change";
+import { applyPaidTrialUpgrade } from "./services/plan-change";
 import { PluginSources } from "./services/plugin-sources";
 import { SftpService } from "./services/sftp";
 import { TrialService } from "./services/trial";
@@ -113,28 +113,19 @@ export function createFeatureServices(
 		turnstile,
 	});
 	// v4 F10: a paid trial-upgrade checkout ends the trial and applies the plan.
-	base.billing.setTrialUpgradeHandler(async (serverId, planId) => {
-		const server = await store.findById(serverId);
-		if (!server?.trial?.active) {
-			return;
-		}
-		const ended = await trial.endTrial(server);
-		const { server: changed } = await changeServerPlan(
-			{ billing: base.billing, hub, queue, store },
-			ended,
-			planId,
-			server.userId
-		);
-		// The upgraded server is billed like a paid create in this mode; a
-		// usage-billed server starts metering now.
-		const mode = base.billing.mode === "usage" ? "usage" : "subscription";
-		await store.update(changed._id.toString(), {
-			$set: {
-				"billing.meteredThrough": mode === "usage" ? new Date() : null,
-				"billing.mode": mode,
+	base.billing.setTrialUpgradeHandler((serverId, planId) =>
+		applyPaidTrialUpgrade(
+			{
+				billing: base.billing,
+				hub,
+				queue,
+				store,
+				trial: { endTrial: (server, extra) => trial.endTrial(server, extra) },
 			},
-		});
-	});
+			serverId,
+			planId
+		)
+	);
 	return {
 		availability: new HetznerAvailability({ reader: hetzner }),
 		capacity: new CapacityGauge({

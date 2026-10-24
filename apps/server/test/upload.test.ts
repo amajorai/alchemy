@@ -16,7 +16,7 @@ import { UploadSlots } from "../src/lib/upload-slots";
 import { uploadMultipart } from "../src/routes/multipart-upload";
 import type { TunnelHub } from "../src/tunnel/hub";
 import { createGameServer, createTestApp, createUser } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 interface RpcCall {
 	method: string;
@@ -252,50 +252,54 @@ beforeEach(async () => {
 	}
 });
 
+const itMongo = mongoTest(() => mongo);
+
 describe("upload route (mongo)", () => {
-	test("the fourth concurrent upload of a user gets 429 upload_limit", async () => {
-		if (!mongo) {
-			return;
-		}
-		const agent = fakeAgent();
-		const t = createTestApp({ hub: agent.hub });
-		const owner = await createUser("owner");
-		const server = await createGameServer(owner.id);
-		const path = `/api/servers/${server._id.toString()}/files/upload?path=`;
-		const send = () => {
-			const { body, contentType } = multipart([
-				{ name: "f.bin", size: FILE_CHUNK_BYTES * 2 },
-			]);
-			return t.app.request(path, {
-				body,
-				duplex: "half",
-				headers: { "content-type": contentType, "x-test-user": owner.id },
-				method: "POST",
-			});
-		};
-		t.login(owner);
-		agent.block();
-		const running = Array.from(
-			{ length: MAX_CONCURRENT_UPLOADS_PER_USER },
-			() => send()
-		);
-		for (let i = 0; i < 200; i += 1) {
-			if (t.deps.uploads.inUse(owner.id) === MAX_CONCURRENT_UPLOADS_PER_USER) {
-				break;
+	itMongo(
+		"the fourth concurrent upload of a user gets 429 upload_limit",
+		async () => {
+			const agent = fakeAgent();
+			const t = createTestApp({ hub: agent.hub });
+			const owner = await createUser("owner");
+			const server = await createGameServer(owner.id);
+			const path = `/api/servers/${server._id.toString()}/files/upload?path=`;
+			const send = () => {
+				const { body, contentType } = multipart([
+					{ name: "f.bin", size: FILE_CHUNK_BYTES * 2 },
+				]);
+				return t.app.request(path, {
+					body,
+					duplex: "half",
+					headers: { "content-type": contentType, "x-test-user": owner.id },
+					method: "POST",
+				});
+			};
+			t.login(owner);
+			agent.block();
+			const running = Array.from(
+				{ length: MAX_CONCURRENT_UPLOADS_PER_USER },
+				() => send()
+			);
+			for (let i = 0; i < 200; i += 1) {
+				if (
+					t.deps.uploads.inUse(owner.id) === MAX_CONCURRENT_UPLOADS_PER_USER
+				) {
+					break;
+				}
+				await Bun.sleep(10);
 			}
-			await Bun.sleep(10);
+			expect(t.deps.uploads.inUse(owner.id)).toBe(
+				MAX_CONCURRENT_UPLOADS_PER_USER
+			);
+			const fourth = await send();
+			expect(fourth.status).toBe(429);
+			expect(
+				((await fourth.json()) as { error: { code: string } }).error.code
+			).toBe("upload_limit");
+			agent.release();
+			const done = await Promise.all(running);
+			expect(done.map((r) => r.status)).toEqual([200, 200, 200]);
+			expect(t.deps.uploads.inUse(owner.id)).toBe(0);
 		}
-		expect(t.deps.uploads.inUse(owner.id)).toBe(
-			MAX_CONCURRENT_UPLOADS_PER_USER
-		);
-		const fourth = await send();
-		expect(fourth.status).toBe(429);
-		expect(
-			((await fourth.json()) as { error: { code: string } }).error.code
-		).toBe("upload_limit");
-		agent.release();
-		const done = await Promise.all(running);
-		expect(done.map((r) => r.status)).toEqual([200, 200, 200]);
-		expect(t.deps.uploads.inUse(owner.id)).toBe(0);
-	}, 60_000);
+	);
 });

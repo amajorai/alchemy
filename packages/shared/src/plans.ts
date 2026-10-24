@@ -721,6 +721,13 @@ export const STATIC_IP_ADDON = {
 export const USAGE_MINIMUM_MONTHLY_CENTS = 300;
 
 /**
+ * v5: Polar event carrying a usage account's monthly shortfall
+ * (`metadata.cents`, the minimum minus metered usage). Polar prices it with a
+ * meter summing `metadata.cents` at $0.01 per unit; no separate Polar minimum.
+ */
+export const USAGE_MINIMUM_EVENT_NAME = "gameserver.minimum";
+
+/**
  * v5 H3: Hetzner bills every started hour of a VM, and each wake creates a
  * new VM, so a VM's running time is billed in whole hours of at least 60
  * minutes.

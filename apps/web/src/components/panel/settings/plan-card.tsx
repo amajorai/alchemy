@@ -217,7 +217,7 @@ export function PlanCard() {
 			}),
 		[game, plan, server.location]
 	);
-	const successor = retiredPlanSuccessor(plan, getPlan);
+	const successor = retiredPlanSuccessor(plan, getPlan, server.location);
 	const targetCheck = options.find((o) => o.plan.id === target?.id)?.check;
 	const keepsLargerVolume = Boolean(
 		targetCheck?.ok && targetCheck.keepsLargerVolume
@@ -289,29 +289,35 @@ export function PlanCard() {
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="grid gap-4 py-4">
-				{successor && !server.trial ? (
+				{plan.sellable || server.trial ? null : (
 					<Alert role="status">
 						<Archive />
 						<AlertTitle>
 							{shortPlanName(plan)} is no longer offered to new servers
 						</AlertTitle>
-						<AlertDescription className="grid gap-2">
-							<p>
-								Your server keeps running on it. You can move to{" "}
-								{successor.name} at no extra cost for the move; your data volume
-								keeps its current size.
-							</p>
-							<Button
-								className="justify-self-start"
-								onClick={chooseSuccessor}
-								size="xs"
-								variant="outline"
-							>
-								Move to {successor.name}
-							</Button>
-						</AlertDescription>
+						{successor ? (
+							<AlertDescription className="grid gap-2">
+								<p>
+									Your server keeps running on it. You can move to{" "}
+									{successor.name} at no extra cost for the move; your data
+									volume keeps its current size.
+								</p>
+								<Button
+									className="justify-self-start"
+									onClick={chooseSuccessor}
+									size="xs"
+									variant="outline"
+								>
+									Move to {successor.name}
+								</Button>
+							</AlertDescription>
+						) : (
+							<AlertDescription>
+								<p>Your server keeps running on {plan.name}.</p>
+							</AlertDescription>
+						)}
 					</Alert>
-				) : null}
+				)}
 				<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 					{options.map((option) => (
 						<PlanChoice

@@ -7,6 +7,12 @@ import {
 
 /** Free trial copy and states (v4 F10). */
 
+/**
+ * The trial's inactivity deletion (v5), shown where the trial is chosen:
+ * "Deleted with its world after 7 days without use (we email you 2 days before)."
+ */
+export const TRIAL_INACTIVE_DELETION_NOTE = `Deleted with its world after ${TRIAL.inactiveDeleteDays} days without use (we email you ${TRIAL.deletionWarningDays} days before).`;
+
 /** Value of the "Start free" choice in the plan step. */
 export const TRIAL_CHOICE = "trial";
 

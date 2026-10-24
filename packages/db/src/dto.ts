@@ -108,7 +108,8 @@ export function toGameServerDto(
 	server: WithId<GameServerFields>,
 	options: GameServerDtoOptions = {}
 ): GameServerDto {
-	return {
+	const staticIp = serverStaticIp(server);
+	const dto: GameServerDto = {
 		...v4Fields(server, options),
 		access: options.access ?? OWNER_ACCESS,
 		agentConnected: Boolean(server.agentConnected),
@@ -142,12 +143,19 @@ export function toGameServerDto(
 		powerState: server.powerState ?? null,
 		slug: server.slug,
 		// v5 B2.
-		staticIp: serverStaticIp(server),
+		staticIp,
+		// v5 B2 (subscription billing): the add-on chosen at create still
+		// needs its own checkout (PATCH { staticIp: true } returns its URL).
+		// Additive and only present when true, so older clients ignore it.
+		...(server.billing?.staticIpRequested === true && !staticIp
+			? { staticIpPending: true }
+			: {}),
 		status: server.status,
 		statusMessage: server.statusMessage ?? null,
 		updatedAt: iso(server.updatedAt) ?? new Date(0).toISOString(),
 		variables: maskVariables(server.gameId, server.variables),
 	};
+	return dto;
 }
 
 /**

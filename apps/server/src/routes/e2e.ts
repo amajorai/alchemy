@@ -10,8 +10,8 @@ import { requireUser } from "../services/session";
 import type { AppDeps, AppEnv } from "../types";
 
 /** The local driver's per-server state directory (see LocalDriver.dirs). */
-export function localStateDir(repoRoot: string, slug: string): string {
-	return join(repoRoot, ".alchemy-local", slug, "state");
+export function localStateDir(dataRoot: string, slug: string): string {
+	return join(dataRoot, slug, "state");
 }
 
 const AgentActionSchema = z.object({ action: z.enum(["disconnect"]) });
@@ -33,7 +33,7 @@ export function createE2eRoutes(deps: AppDeps) {
 		const { server, serverId } = await serverFor(c, null);
 		const local = deps.config.provisionerDriver === "local";
 		const state = local
-			? localStateDir(deps.config.repoRoot, server.slug)
+			? localStateDir(deps.config.localDataRoot, server.slug)
 			: null;
 		return c.json({
 			agentPidFile: state ? join(state, "agent.pid") : null,

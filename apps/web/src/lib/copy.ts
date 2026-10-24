@@ -1,4 +1,8 @@
 import { GAME_LIST, type GameDefinition } from "@alchemy/shared/games";
+import {
+	formatCents,
+	USAGE_MINIMUM_MONTHLY_CENTS,
+} from "@alchemy/shared/plans";
 
 /**
  * Shared customer copy (v4 U9): one setup-time phrase, game lists built
@@ -33,6 +37,12 @@ export function firstBootText(
 /** Usage billing rounding (v5 H3): Hetzner bills each VM per started hour. */
 export const BILLED_PER_STARTED_HOUR =
 	"Billed per started hour: each wake counts at least one full running hour.";
+
+/** Usage billing minimum (v5 user decision), shown on every usage surface. */
+export const USAGE_MINIMUM_NOTE = `${formatCents(USAGE_MINIMUM_MONTHLY_CENTS)} monthly minimum: if a month's usage comes to less, the difference is charged.`;
+
+/** Compact form of {@link USAGE_MINIMUM_NOTE} for tight spaces ("$3.00/mo min"). */
+export const USAGE_MINIMUM_SHORT = `${formatCents(USAGE_MINIMUM_MONTHLY_CENTS)}/mo min`;
 
 /** "Minecraft: Java Edition, Minecraft: Bedrock Edition, Counter-Strike 2 and Team Fortress 2". */
 export function gameNamesSentence(

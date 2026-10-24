@@ -1,0 +1,89 @@
+name: E2E
+
+# The Playwright suite in packages/e2e against a production web build. Runs
+# nightly, on demand, and on pull requests labelled "e2e" (new pushes to a
+# labelled PR re-run it via `synchronize`).
+#
+# Kept apart from ci.yml on purpose: the `labeled` trigger lives only here, so
+# a label event can never create Skipped check runs named lint, typecheck,
+# unit, agent-root or build that would override their failures.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: 1.4.2
+  # The mongod binary mongodb-memory-server downloads (cached below).
+  MONGOMS_DOWNLOAD_DIR: ${{ github.workspace }}/.cache/mongodb-binaries
+  REQUIRE_MONGO: "1"
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  e2e:
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+        contains(github.event.pull_request.labels.*.name, 'e2e'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      E2E_WEB_MODE: start
+      E2E_API_PORT: "3100"
+      E2E_WEB_PORT: "3101"
+      E2E_MAIL_SINK_PORT: "3102"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Cache the mongod binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
+          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: mongodb-binaries-${{ runner.os }}-
+      - name: Require mongod
+        run: bun packages/e2e/src/ci/require-mongod.ts
+      - name: Install Chromium for Playwright
+        working-directory: packages/e2e
+        run: bunx playwright install --with-deps chromium
+      - name: Production web build pointed at the e2e API
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_SERVER_URL: http://localhost:3100
+          NEXT_PUBLIC_SITE_URL: http://localhost:3101
+          # NEXT_PUBLIC_DOCS_URL stays unset (docs links hidden): a localhost
+          # docs URL needs ALLOW_LOCAL_DOCS_URL=1, which apps/web/.env.schema
+          # currently rejects (enum(0, 1) does not match the string "1").
+          # LEGAL_* stay unset on purpose: the suite asserts the template banner.
+        run: bun run build
+      - name: Playwright (core + v5)
+        working-directory: packages/e2e
+        run: bun run e2e
+      - name: Upload the report and stack logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            packages/e2e/playwright-report
+            packages/e2e/test-results
+            packages/e2e/.stack/logs
+          retention-days: 14

@@ -20,14 +20,13 @@ import {
 	toLabelValue,
 	volumeSizeGb,
 } from "../src/game-server";
+import { collectApiEnv, readPlatformInputs } from "../src/platform";
+import { buildWakerBundle } from "../src/waker-bundle";
 import {
-	collectApiEnv,
-	readPlatformInputs,
 	readWakerInputs,
 	wakerFirewallRules,
 	wakerResourceIds,
-} from "../src/platform";
-import { buildWakerBundle } from "../src/waker-bundle";
+} from "../src/wakers";
 
 const repoRoot = resolve(import.meta.dir, "../../..");
 
@@ -333,7 +332,7 @@ describe("platform wakers", () => {
 			service: "WakerService-fsn1",
 		});
 		const source = readFileSync(
-			join(import.meta.dir, "../src/platform.ts"),
+			join(import.meta.dir, "../src/wakers.ts"),
 			"utf8"
 		);
 		expect(source).toContain("Server(ids.server,");

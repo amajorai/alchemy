@@ -1,8 +1,9 @@
 /**
- * Minimal read-only client for the Hetzner Cloud API, used at plan time by
- * the stacks (existing waker types, control-plane address, stock) and by
- * the operator scripts (`scripts/hetzner-preflight.ts`,
- * `scripts/check-unit-economics.ts`). Side-effect free: nothing runs on
+ * Minimal client for the Hetzner Cloud API, used at plan time by the
+ * stacks (existing waker types, control-plane address, stock) and by the
+ * operator scripts (`scripts/hetzner-preflight.ts`,
+ * `scripts/check-unit-economics.ts`; `scripts/heal-game-firewalls.ts` is
+ * the only writer, via {@link hetznerPost}). Side-effect free: nothing runs on
  * import and `fetch` is injectable for tests.
  */
 
@@ -16,7 +17,7 @@ const ERROR_BODY_LIMIT = 300;
 
 export type FetchLike = (
 	input: string,
-	init?: { headers?: Record<string, string>; method?: string }
+	init?: { body?: string; headers?: Record<string, string>; method?: string }
 ) => Promise<Response>;
 
 export interface HetznerClientOptions {
@@ -74,6 +75,38 @@ export async function hetznerGet(
 		const body = await response.text().catch(() => "");
 		throw new HetznerApiError(
 			`Hetzner GET ${path} failed: ${response.status} ${body.slice(0, ERROR_BODY_LIMIT)}`,
+			response.status
+		);
+	}
+	return response.json();
+}
+
+/** `POST <path>` with a JSON body; throws {@link HetznerApiError} on non-2xx. */
+export async function hetznerPost(
+	path: string,
+	options: HetznerClientOptions,
+	body: unknown
+): Promise<unknown> {
+	if (!options.token) {
+		throw new Error(`A Hetzner API token is required for POST ${path}`);
+	}
+	const doFetch = options.fetch ?? (fetch as unknown as FetchLike);
+	const response = await doFetch(
+		buildUrl(options.baseUrl ?? HETZNER_API_URL, path, {}),
+		{
+			body: JSON.stringify(body),
+			headers: {
+				Accept: "application/json",
+				Authorization: `Bearer ${options.token}`,
+				"Content-Type": "application/json",
+			},
+			method: "POST",
+		}
+	);
+	if (!response.ok) {
+		const text = await response.text().catch(() => "");
+		throw new HetznerApiError(
+			`Hetzner POST ${path} failed: ${response.status} ${text.slice(0, ERROR_BODY_LIMIT)}`,
 			response.status
 		);
 	}

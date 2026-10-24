@@ -636,6 +636,11 @@ describe("v5 legal and consent (B6)", () => {
 		expect(
 			consentStatus({ termsAcceptedAt: null, termsVersion: undefined }).required
 		).toBe(true);
+		// A version without an acceptance time is not an auditable consent.
+		expect(
+			consentStatus({ termsAcceptedAt: null, termsVersion: LEGAL_VERSION })
+				.required
+		).toBe(true);
 	});
 });
 

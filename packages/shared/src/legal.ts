@@ -11,8 +11,9 @@ import { z } from "zod";
  *   POST   /api/account/consent  AcceptTermsInput -> AccountDto                    (session)
  *
  * Sign-up sends {@link SignUpConsentSchema} fields with Better Auth's
- * `signUp.email` body; the server stores `termsVersion` and stamps
- * `termsAcceptedAt` (Better Auth `additionalFields`), refusing a missing
+ * `signUp.email` body; the server checks them, strips them and stores the
+ * current `termsVersion` with a server-set `termsAcceptedAt` (Better Auth
+ * `additionalFields`, neither is client-writable), refusing a missing
  * or outdated version with 400 `consent_required`. When
  * {@link LEGAL_VERSION} changes, `AccountDto.consent.required` turns true
  * and clients show a re-consent prompt; until then create, checkout, plan
@@ -191,9 +192,9 @@ export type LegalIndexDto = z.infer<typeof LegalIndexDtoSchema>;
 // ---------------------------------------------------------------------------
 
 /**
- * Extra `signUp.email` body fields (Better Auth `additionalFields`
- * `termsVersion`, input; `termsAcceptedAt` is server-set). `acceptTerms`
- * must be true: the web form's required checkbox.
+ * Extra `signUp.email` body fields, checked and stripped by the server's
+ * sign-up hook (the stored `termsVersion` and `termsAcceptedAt` are
+ * server-set). `acceptTerms` must be true: the web form's required checkbox.
  */
 export const SignUpConsentSchema = z.object({
 	acceptTerms: z.literal(true),
@@ -236,7 +237,8 @@ export function consentStatus(user: {
 	const acceptedAt = user.termsAcceptedAt ?? null;
 	return {
 		currentVersion: LEGAL_VERSION,
-		required: needsConsent(user.termsVersion),
+		// No timestamp means no auditable acceptance, whatever the version.
+		required: needsConsent(user.termsVersion) || acceptedAt === null,
 		termsAcceptedAt:
 			acceptedAt instanceof Date ? acceptedAt.toISOString() : acceptedAt,
 		termsVersion: user.termsVersion ?? null,

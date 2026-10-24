@@ -22,9 +22,9 @@ import {
 import type { DiskUsage } from "../src/disk";
 import { AgentError } from "../src/errors";
 import type { GameManager } from "../src/game";
-import { tempDir } from "./helpers";
+import { rootTestMode, tempDir } from "./helpers";
 
-const isRoot = process.getuid?.() === 0;
+const isRoot = rootTestMode();
 const OWNER = { gid: 1000, uid: 1000 };
 const GIB = 1024 ** 3;
 const SETUID_BITS = 0o6000;

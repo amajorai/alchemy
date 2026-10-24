@@ -460,12 +460,17 @@ export class TrialService {
 	}
 
 	/** End the trial of a server (plan upgrade): it is billed normally from now on. */
-	async endTrial(server: GameServerDoc): Promise<GameServerDoc> {
+	async endTrial(
+		server: GameServerDoc,
+		/** Extra fields set in the same update (a paid upgrade's billing mode). */
+		extra: Record<string, unknown> = {}
+	): Promise<GameServerDoc> {
 		const serverId = server._id.toString();
 		const updated = await this.deps.store.update(serverId, {
 			// v5 B2: the paid server starts without the Static IP add-on (it
 			// had no Floating IP as a trial); the owner may add it later.
 			$set: {
+				...extra,
 				"autoWake.enabled": false,
 				staticIp: false,
 				trial: null,

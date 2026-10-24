@@ -60,7 +60,10 @@ import { assertConsent } from "../services/account-state";
 import { listActivity, logActivity } from "../services/activity";
 import { subdomainAvailability } from "../services/domains";
 import { queueNetworkRedeploy } from "../services/network";
-import { changeServerPlan } from "../services/plan-change";
+import {
+	assertPlanChangeValid,
+	changeServerPlan,
+} from "../services/plan-change";
 import {
 	performPower,
 	queueHibernate,
@@ -463,6 +466,9 @@ export function createServerRoutes(deps: AppDeps) {
 		await assertPlanInStock(deps, current, planId);
 		let server = current;
 		if (server.trial?.active) {
+			// Validate before charging or ending the trial: a change that
+			// cannot apply (e.g. Spark to Spark) must not end the trial.
+			assertPlanChangeValid(server, planId);
 			// v4 F10: upgrading ends the trial. With billing enabled (subscription
 			// or usage) the owner pays first, as a paid create does; the webhook
 			// ends the trial, applies the plan and switches the billing mode

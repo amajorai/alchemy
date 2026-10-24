@@ -34,6 +34,7 @@ import {
 	PLAN_LIST,
 	pricePerMinuteCents,
 	STATIC_IP_ADDON,
+	USAGE_MINIMUM_EVENT_NAME,
 } from "../packages/shared/src/plans";
 
 export interface UnitEconomicsArgs {
@@ -126,6 +127,7 @@ export const meterPriceLines = (): string[] => [
 			`  ${plan.id.padEnd(9)} running ${pricePerMinuteCents(plan.priceHourlyCents).toFixed(5)}  hibernated ${pricePerMinuteCents(plan.priceHibernatedHourlyCents).toFixed(5)}`
 	),
 	`  ${STATIC_IP_ADDON.id.padEnd(9)} exists  ${pricePerMinuteCents(STATIC_IP_ADDON.priceHourlyCents).toFixed(5)}`,
+	`  minimum   ${USAGE_MINIMUM_EVENT_NAME} sum(metadata.cents) at 1.00000 per unit`,
 ];
 
 export interface UnitEconomicsResult {

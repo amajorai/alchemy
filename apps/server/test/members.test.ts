@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
 import { GameServer } from "@alchemy/db/models/game-server.model";
@@ -28,7 +21,7 @@ import {
 	TEST_USER_HEADER,
 	type TestUser,
 } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -60,13 +53,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 async function invite(
 	t: ReturnType<typeof createTestApp>,

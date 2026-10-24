@@ -44,7 +44,11 @@ import {
 	planStock,
 	regionGroups,
 } from "@/lib/availability";
-import { BILLED_PER_STARTED_HOUR, firstBootText } from "@/lib/copy";
+import {
+	BILLED_PER_STARTED_HOUR,
+	firstBootText,
+	USAGE_MINIMUM_NOTE,
+} from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import {
 	type BillingMode,
@@ -61,7 +65,7 @@ import {
 	staticIpPriceLabel,
 	WITHOUT_STATIC_IP_NOTE,
 } from "@/lib/static-ip";
-import { TRIAL_CHOICE } from "@/lib/trial";
+import { TRIAL_CHOICE, TRIAL_INACTIVE_DELETION_NOTE } from "@/lib/trial";
 
 import { DEPLOY_STEPS, type DeployStep, STEP_HEADING_ID } from "./deploy-state";
 
@@ -245,7 +249,8 @@ function TrialChoice({
 						{TRIAL.freeHours} running hours on {plan.name} ({cpuLabel(plan)} ·{" "}
 						{formatMemory(plan.memoryMb)}). Sleeps after {TRIAL.idleMinutes}{" "}
 						idle minutes and wakes when you start it. No static IP: the address
-						may change after it wakes. Upgrade any time.
+						may change after it wakes. {TRIAL_INACTIVE_DELETION_NOTE} Upgrade
+						any time.
 					</p>
 				</div>
 				<p className="shrink-0 font-medium font-mono text-base sm:text-right">
@@ -377,7 +382,7 @@ export function StepPlan({
 			</div>
 			{billingMode === "usage" ? (
 				<p className="mt-3 text-muted-foreground text-xs">
-					{BILLED_PER_STARTED_HOUR}
+					{BILLED_PER_STARTED_HOUR} {USAGE_MINIMUM_NOTE}
 				</p>
 			) : null}
 		</fieldset>
@@ -540,6 +545,7 @@ function WaitlistRegionCard({
 			<div className="mt-3">
 				{open ? (
 					<WaitlistForm
+						focusOnMount
 						gameId={gameId}
 						location={location.id}
 						planId={planId}

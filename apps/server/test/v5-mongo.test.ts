@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import type { PolarClient } from "@alchemy/auth/lib/payments";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
 import { AccountDeletion } from "@alchemy/db/models/account-deletion.model";
@@ -45,7 +38,7 @@ import {
 	realAuth,
 	testConfig,
 } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -84,17 +77,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>, timeout = 60_000) =>
-	test(
-		name,
-		async () => {
-			if (!mongo) {
-				return;
-			}
-			await fn();
-		},
-		timeout
-	);
+const itMongo = mongoTest(() => mongo);
 
 const json = async <T>(response: Response): Promise<T> =>
 	(await response.json()) as T;
@@ -616,7 +599,7 @@ describe("v5 account export and deletion (H7)", () => {
 	itMongo(
 		"deletion tears down, gates the account, can be canceled and purges",
 		async () => {
-			const { request } = createTestApp();
+			const { deps, request } = createTestApp();
 			const owner = await createUser("leaving");
 			const server = await createGameServer(owner.id, { status: "hibernated" });
 			const busy = await createGameServer(owner.id, { status: "waking" });
@@ -673,12 +656,12 @@ describe("v5 account export and deletion (H7)", () => {
 				Date.now() + (ACCOUNT_DELETION_GRACE_DAYS + 1) * 86_400_000
 			);
 			// Servers still deleting postpone the purge.
-			expect(await purgeDueAccountDeletions(later)).toBe(0);
+			expect(await purgeDueAccountDeletions(deps, later)).toBe(0);
 			await GameServer.updateMany(
 				{ userId: owner.id },
 				{ $set: { status: "deleted" } }
 			);
-			expect(await purgeDueAccountDeletions(later)).toBe(1);
+			expect(await purgeDueAccountDeletions(deps, later)).toBe(1);
 			expect(
 				await mongoose.connection
 					.collection("user")
@@ -962,5 +945,32 @@ describe("v5 sign-up consent (B6, real Better Auth)", () => {
 		expect(row?.termsVersion).toBe(LEGAL_VERSION);
 		expect(row?.termsAcceptedAt).toBeInstanceOf(Date);
 		expect(row?.acceptTerms).toBeUndefined();
+
+		// Consent is only written by POST /api/account/consent, never through
+		// Better Auth's update-user (v5 B6).
+		const cookie = (ok.headers.getSetCookie?.() ?? [])
+			.map((value) => value.split(";")[0])
+			.join("; ");
+		const before = await mongoose.connection
+			.collection("user")
+			.findOne({ email: "new@example.test" });
+		const forged = await auth.handler(
+			new Request("https://api.test/api/auth/update-user", {
+				body: JSON.stringify({ termsVersion: "2099-01-01" }),
+				headers: {
+					"content-type": "application/json",
+					cookie,
+					origin: "https://app.test",
+				},
+				method: "POST",
+			})
+		);
+		expect(forged.status).toBe(400);
+		expect(await forged.json()).toMatchObject({ code: "FIELD_NOT_ALLOWED" });
+		const after = await mongoose.connection
+			.collection("user")
+			.findOne({ email: "new@example.test" });
+		expect(after?.termsVersion).toBe(LEGAL_VERSION);
+		expect(after?.termsAcceptedAt).toEqual(before?.termsAcceptedAt);
 	});
 });

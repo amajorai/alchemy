@@ -7,7 +7,6 @@ import {
 	SELLABLE_PLAN_LIST,
 	STATIC_IP_ADDON,
 	SYSTEM_RESERVED_MEMORY_MB,
-	USAGE_MINIMUM_MONTHLY_CENTS,
 } from "@alchemy/shared/plans";
 import {
 	Table,
@@ -28,7 +27,11 @@ import { PlanCards } from "@/components/marketing/plan-cards";
 import { Section, SectionHeading } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
 import { comingSoonSummary } from "@/lib/availability";
-import { BILLED_PER_STARTED_HOUR, shortGameNamesSentence } from "@/lib/copy";
+import {
+	BILLED_PER_STARTED_HOUR,
+	shortGameNamesSentence,
+	USAGE_MINIMUM_NOTE,
+} from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import {
 	cpuLabel,
@@ -83,6 +86,7 @@ export default function PricingPage() {
 			<Section className="pb-12">
 				<SectionHeading
 					align="center"
+					as="h1"
 					description="Every server is its own virtual machine with shared vCPUs. Pay a flat monthly price, or go serverless: pay per started running hour and a fraction of a cent while hibernated."
 					eyebrow="Pricing"
 					title="One VM per server. No surprises."
@@ -191,7 +195,7 @@ export default function PricingPage() {
 				<Faq
 					items={[
 						{
-							answer: `Monthly plans are a fixed subscription. Usage billing charges every started hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your data volume is kept), with a ${formatCents(USAGE_MINIMUM_MONTHLY_CENTS)} monthly minimum. ${BILLED_PER_STARTED_HOUR}`,
+							answer: `Monthly plans are a fixed subscription. Usage billing charges every started hour your VM runs at the running rate, and every hibernated hour at the hibernated rate (only your data volume is kept). ${USAGE_MINIMUM_NOTE} ${BILLED_PER_STARTED_HOUR}`,
 							question:
 								"What's the difference between monthly and usage billing?",
 						},

@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import type { PolarClient } from "@alchemy/auth/lib/payments";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
 import { GameServer } from "@alchemy/db/models/game-server.model";
@@ -23,7 +16,7 @@ import {
 import { JobQueue } from "../src/provisioner/queue";
 import { ServerBus } from "../src/realtime/bus";
 import { ServerStore } from "../src/services/server-store";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -123,13 +116,7 @@ function pendingServer(fields: Record<string, unknown> = {}) {
 	});
 }
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 describe("billing (mongo)", () => {
 	itMongo(

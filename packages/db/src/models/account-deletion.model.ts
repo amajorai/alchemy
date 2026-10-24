@@ -14,8 +14,8 @@ export type AccountDeletionStatus = (typeof ACCOUNT_DELETION_STATUSES)[number];
 
 /**
  * v5 H7: an account deletion request (one live request per user). Kept
- * after the purge without the email (only the user id, reason and dates)
- * as the record that the erasure happened.
+ * after the purge without the email or the user id (`userId: "deleted"`;
+ * only the reason and dates) as the record that the erasure happened.
  */
 export interface AccountDeletionFields {
 	canceledAt: Date | null;
@@ -27,6 +27,8 @@ export interface AccountDeletionFields {
 	reason: string | null;
 	requestedAt: Date;
 	status: AccountDeletionStatus;
+	/** Set once the purge is overdue with server teardowns pending (operator alert sent). */
+	teardownStalledAt?: Date | null;
 	updatedAt: Date;
 	userId: string;
 }
@@ -44,6 +46,7 @@ const accountDeletionSchema = new Schema<AccountDeletionFields>(
 			enum: ACCOUNT_DELETION_STATUSES,
 			type: String,
 		},
+		teardownStalledAt: { default: null, type: Date },
 		userId: { required: true, type: String },
 	},
 	{ collection: "account_deletions", timestamps: true }

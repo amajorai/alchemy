@@ -12,7 +12,7 @@ import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import { useMutation } from "@tanstack/react-query";
 import { BellRing, CheckCircle2, Loader2 } from "lucide-react";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { TurnstileWidget } from "@/components/turnstile-widget";
 import { api } from "@/lib/api";
@@ -31,6 +31,7 @@ export function WaitlistForm({
 	gameId,
 	reason,
 	title,
+	focusOnMount = false,
 }: {
 	location: LocationId;
 	planId?: PlanId;
@@ -38,6 +39,11 @@ export function WaitlistForm({
 	reason: WaitlistReason;
 	/** Heading above the form; defaults to the region. */
 	title?: string;
+	/**
+	 * Focus the email input on mount. Set when the form replaces the button
+	 * that opened it, so keyboard and screen-reader focus is not lost.
+	 */
+	focusOnMount?: boolean;
 }) {
 	const id = useId();
 	const { data: session } = authClient.useSession();
@@ -94,10 +100,29 @@ export function WaitlistForm({
 		},
 		[onSubmit]
 	);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const doneRef = useRef<HTMLParagraphElement>(null);
+	useEffect(() => {
+		if (focusOnMount) {
+			inputRef.current?.focus();
+		}
+	}, [focusOnMount]);
+	// The success message replaces the focused button: move focus to it so
+	// focus does not drop to <body> and screen readers read it.
+	useEffect(() => {
+		if (join.isSuccess) {
+			doneRef.current?.focus();
+		}
+	}, [join.isSuccess]);
 	const { city } = LOCATIONS[location];
 	if (join.isSuccess) {
 		return (
-			<p className="flex items-start gap-2 text-sm" role="status">
+			<p
+				className="flex items-start gap-2 rounded-sm text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+				ref={doneRef}
+				role="status"
+				tabIndex={-1}
+			>
 				<CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0" />
 				<span>
 					You're on the list. We'll email {email.trim()} when{" "}
@@ -132,6 +157,7 @@ export function WaitlistForm({
 						onChange={onEmail}
 						onKeyDown={onEmailKeyDown}
 						placeholder="you@example.com"
+						ref={inputRef}
 						type="email"
 						value={email}
 					/>

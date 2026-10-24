@@ -12,6 +12,7 @@ import { ENV } from "./env.server";
 import { createLogger, errorMessage } from "./lib/logger";
 import { migrateRconPasswords } from "./migrations/rcon-passwords";
 import { migrateJobLogs } from "./migrations/redact-job-logs";
+import { migrateTrialAllowance } from "./migrations/trial-allowance";
 import { AlchemyDriver } from "./provisioner/drivers/alchemy";
 import { LocalDriver } from "./provisioner/drivers/local";
 import type { ProvisionDriver } from "./provisioner/drivers/types";
@@ -71,6 +72,7 @@ const driver: ProvisionDriver =
 				// Local agents run from source: report the build the API compares against.
 				agentBuildId: () => config.agentBuildId,
 				controlPlaneUrl: config.publicApiUrl,
+				dataRoot: config.localDataRoot,
 				e2ePidFile: config.e2e.testRoutes,
 				repoRoot: config.repoRoot,
 				resolveWakerServerId: (location) =>
@@ -185,6 +187,10 @@ await migrateRconPasswords({
 // v3 H7/H8: pre-v3 job logs are redacted before any route serves them.
 await migrateJobLogs({ secrets: platformSecrets }).catch((error) =>
 	log.error("job log migration failed", { error: errorMessage(error) })
+);
+// v5: pre-v5 trial balances (20 h) are clamped to the 12-hour allowance.
+await migrateTrialAllowance().catch((error) =>
+	log.error("trial allowance migration failed", { error: errorMessage(error) })
 );
 // v4 F5: deleted servers no longer hold vanity labels or custom domains.
 await releaseDeletedServerNames().catch((error) =>

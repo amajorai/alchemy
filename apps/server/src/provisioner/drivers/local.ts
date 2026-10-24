@@ -50,6 +50,8 @@ export interface LocalDriverOptions {
 	 */
 	agentBuildId?: () => string | null;
 	controlPlaneUrl: string;
+	/** Per-server data root (LOCAL_DATA_ROOT); default `<repoRoot>/.alchemy-local`. */
+	dataRoot?: string;
 	/**
 	 * v5 e2e seam (E2E_TEST_ROUTES, never in production): agents write the
 	 * game's pid to `<state>/game.pid` (`AGENT_E2E_PID_FILE`).
@@ -164,7 +166,7 @@ export function findFreePort(): number {
 /**
  * Development driver: runs `apps/agent` as a child process per server with
  * the `process` runtime and the simulated game (`fake-game.ts`), storing
- * data under `<repo>/.alchemy-local/<slug>`.
+ * data under `<LOCAL_DATA_ROOT>/<slug>` (default `<repo>/.alchemy-local`).
  */
 export class LocalDriver implements ProvisionDriver {
 	readonly name = "local" as const;
@@ -202,7 +204,10 @@ export class LocalDriver implements ProvisionDriver {
 	}
 
 	dirs(slug: string) {
-		const base = join(this.options.repoRoot, ".alchemy-local", slug);
+		const base = join(
+			this.options.dataRoot ?? join(this.options.repoRoot, ".alchemy-local"),
+			slug
+		);
 		return {
 			backups: join(base, "backups"),
 			base,

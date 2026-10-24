@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { parsePolarProducts } from "@alchemy/auth/lib/payments";
 import {
@@ -75,6 +75,8 @@ export interface AppConfig {
 	hetznerRateLimitReserve: number;
 	/** v5 B6: legal template placeholders (LEGAL_*). */
 	legal: LegalConfig;
+	/** v5: the local driver's data root (LOCAL_DATA_ROOT, default `<repoRoot>/.alchemy-local`). */
+	localDataRoot: string;
 	maxServersPerUser: number;
 	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
 	nativeAppOrigins: string[];
@@ -227,6 +229,7 @@ export function parseE2eConfig(
 
 /** Build the typed application config from the varlock-validated env. */
 export function loadConfig(env: CoercedEnvSchema): AppConfig {
+	const repoRoot = resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT);
 	const extraOrigins = splitList(env.CORS_EXTRA_ORIGINS);
 	const nativeAppOrigins = splitList(env.NATIVE_APP_ORIGINS);
 	const config: AppConfig = {
@@ -270,6 +273,9 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
 		),
+		localDataRoot: resolve(
+			blank(env.LOCAL_DATA_ROOT) ?? join(repoRoot, ".alchemy-local")
+		),
 		maxServersPerUser: env.MAX_SERVERS_PER_USER,
 		nativeAppOrigins:
 			nativeAppOrigins.length > 0
@@ -298,7 +304,7 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 			TRAILING_SLASHES,
 			""
 		),
-		repoRoot: resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT),
+		repoRoot,
 		resendApiKey: blank(env.RESEND_API_KEY),
 		sshKeys: blank(env.GS_SSH_KEYS),
 		stableIp: (process.env.GS_STABLE_IP ?? "").trim() !== "false",

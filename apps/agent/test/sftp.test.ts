@@ -29,9 +29,9 @@ import {
 	SftpServer,
 	sftpErrorText,
 } from "../src/sftp/server";
-import { tempDir } from "./helpers";
+import { rootTestMode, tempDir } from "./helpers";
 
-const IS_ROOT = process.getuid?.() === 0;
+const IS_ROOT = rootTestMode();
 const OWNER = parseOwner(IS_ROOT ? "1000:1000" : "");
 const PERMISSION_DENIED = 3;
 const NO_SUCH_FILE = 2;

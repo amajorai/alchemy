@@ -108,6 +108,9 @@ export function orderClaimCandidates(
 		);
 }
 
+/** v5 H3: `context.reason` of a hibernate queued by idle auto-hibernate. */
+export const IDLE_HIBERNATE_REASON = "idle_hibernate";
+
 /** Mongo-backed provision job queue. Jobs for one server are strictly serialized. */
 export class JobQueue {
 	/**

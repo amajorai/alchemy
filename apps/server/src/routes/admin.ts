@@ -9,14 +9,19 @@ import { z } from "zod";
 
 import { clientIp } from "../lib/client-ip";
 import { notFound, tooManyRequests } from "../lib/errors";
+import { createLogger } from "../lib/logger";
 import { readJson, readQuery } from "../lib/validate";
 import { liftQuarantine, quarantineServer } from "../services/quarantine";
 import { requireUser } from "../services/session";
-import { waitlistOverview } from "../services/waitlist";
+import { eraseWaitlistEmail, waitlistOverview } from "../services/waitlist";
 import type { AppDeps, AppEnv } from "../types";
 import { isOperator } from "./account";
 
+const log = createLogger("admin");
 const BEARER = /^Bearer\s+(.+)$/i;
+const WaitlistEraseQuerySchema = z.object({
+	email: z.string().trim().toLowerCase().min(3).max(254),
+});
 const FleetQuerySchema = z.object({
 	egress: EgressStatusSchema.optional(),
 	outdated: z
@@ -161,6 +166,19 @@ export function createInternalAdminRoutes(deps: AppDeps) {
 	internal.use("*", auth);
 	mountFleet(internal, deps, (c) => c.get("operator"));
 	mountPlatform(internal, deps, (c) => c.get("operator"));
+	/**
+	 * Waitlist erasure on request (support / privacy requests): every entry
+	 * of one email. Operator token only (not part of the public /api).
+	 */
+	internal.delete("/waitlist", async (c) => {
+		const { email } = readQuery(c, WaitlistEraseQuerySchema);
+		const deleted = await eraseWaitlistEmail(email);
+		log.info("waitlist entries erased", {
+			actor: c.get("operator"),
+			deleted,
+		});
+		return c.json({ deleted });
+	});
 	app.route("/internal/admin/v1", internal);
 	return app;
 }

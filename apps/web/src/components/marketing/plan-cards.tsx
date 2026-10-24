@@ -13,7 +13,7 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 
 import { PriceTag } from "@/components/price-tag";
-import { BILLED_PER_STARTED_HOUR } from "@/lib/copy";
+import { BILLED_PER_STARTED_HOUR, USAGE_MINIMUM_NOTE } from "@/lib/copy";
 import { formatMemory, formatRate, HOURS_PER_MONTH } from "@/lib/format";
 import {
 	cpuLabel,
@@ -181,7 +181,7 @@ export function PlanCards() {
 			</div>
 			{billing === "usage" ? (
 				<p className="mt-4 text-center text-muted-foreground text-xs">
-					{BILLED_PER_STARTED_HOUR}
+					{BILLED_PER_STARTED_HOUR} {USAGE_MINIMUM_NOTE}
 				</p>
 			) : null}
 		</div>

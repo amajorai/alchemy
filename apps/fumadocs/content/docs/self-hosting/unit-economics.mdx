@@ -111,9 +111,17 @@ Polar meter prices (cents per minute):
   blaze     running 0.09167  hibernated 0.01833
   colossus  running 0.16667  hibernated 0.03667
   static-ip exists  0.01167
+  minimum   gameserver.minimum sum(metadata.cents) at 1.00000 per unit
 ```
 
-Set the account's monthly minimum to <Fact name="usageMinimumMonthly" />.
+Create one more meter for the monthly minimum of <Fact name="usageMinimumMonthly" />.
+It filters on the event name `gameserver.minimum`, sums `metadata.cents` and is priced
+at $0.01 per unit. After a month closes, the API sends the shortfall (the minimum minus
+the metered usage) once per user for that month, deduplicated by
+`minimum:<userId>:<month>`. Users at or above the minimum get no event.
+
+Do not set any separate monthly minimum in Polar. The shortfall event already covers
+it, so a Polar minimum would charge the shortfall twice.
 
 ## Updating the snapshot
 

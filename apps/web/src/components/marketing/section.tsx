@@ -28,7 +28,10 @@ export function SectionHeading({
 	description,
 	align = "left",
 	className,
+	as: Heading = "h2",
 }: {
+	/** Heading element; "h1" when the heading is the page's title. */
+	as?: "h1" | "h2";
 	eyebrow?: string;
 	title: React.ReactNode;
 	description?: React.ReactNode;
@@ -44,9 +47,9 @@ export function SectionHeading({
 			)}
 		>
 			{eyebrow ? <p className="label-caps mb-4">{eyebrow}</p> : null}
-			<h2 className="text-balance font-semibold text-3xl tracking-[-0.035em] sm:text-[40px] sm:leading-[1.1]">
+			<Heading className="text-balance font-semibold text-3xl tracking-[-0.035em] sm:text-[40px] sm:leading-[1.1]">
 				{title}
-			</h2>
+			</Heading>
 			{description ? (
 				<p className="mt-4 text-balance text-base text-muted-foreground leading-relaxed">
 					{description}

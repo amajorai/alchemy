@@ -60,6 +60,7 @@ import {
 	platformHostname,
 	readGameNetwork,
 } from "./game-network";
+import { hetznerList, labelSelector } from "./hetzner-api";
 import { serverTypeOverrideError } from "./server-types";
 import { stateLayer } from "./state";
 
@@ -86,11 +87,20 @@ const ANY_IPV6 = "::/0";
  * - GS_SSH_ALLOWED_CIDRS=a,b  Sources allowed on tcp/22 (default: anywhere;
  *                             set it to the control plane's IP).
  * - GS_DNS_ZONE_ID=<id>       Pin the Hetzner DNS zone id (skips lookup).
+ * - GS_NETWORK_ONLY=true      Set by the provisioner for `scope: "network"`
+ *                             jobs: the job must not touch the VM, so a
+ *                             running stack whose Static IP setting differs
+ *                             from the deployed one (Floating IP present or
+ *                             not; it is part of the VM's userData, a change
+ *                             replaces the VM live) fails at plan time
+ *                             instead ({@link networkOnlyStableIpError}).
  */
 export interface GameServerStackOptions {
 	readonly dnsZoneId: string | undefined;
 	/** VM image: `GS_IMAGE` (v5 H2 golden snapshot) or {@link GAME_SERVER_IMAGE}. */
 	readonly image: string;
+	/** `GS_NETWORK_ONLY=true`: a network job, which must never replace the VM. */
+	readonly networkOnly: boolean;
 	readonly retainVolume: boolean;
 	/** v5 B3: VM type, `GS_SERVER_TYPE` (capacity fallback) or the plan's. */
 	readonly serverType: string;
@@ -252,6 +262,7 @@ export const readGameServerInputs = (
 		options: {
 			dnsZoneId: source.GS_DNS_ZONE_ID?.trim() || undefined,
 			image: env.GS_IMAGE ?? GAME_SERVER_IMAGE,
+			networkOnly: source.GS_NETWORK_ONLY === "true",
 			retainVolume: source.GS_RETAIN_VOLUME === "true",
 			serverType,
 			sharedFirewallId: env.GS_FIREWALL_ID
@@ -278,14 +289,18 @@ const gamePortKeys = (game: GameDefinition): Set<string> =>
 
 /**
  * v5 B4: rules of the small per-server Firewall that sits next to the
- * game's shared one: only the extra ports (v4 F13) and SFTP (v4 F9) the
- * shared Firewall does not already open. Empty = no per-server Firewall.
+ * game's shared one: only the extra ports (v4 F13) the shared Firewall
+ * does not already open. SFTP (v4 F9) is open on every shared Firewall
+ * (CustomerBase), so it never needs one. Empty = no per-server Firewall,
+ * so Hetzner's account-wide limit of 50 Firewalls is only spent on
+ * servers with extra ports.
  */
 export const extrasFirewallRules = (
 	game: GameDefinition,
 	network: GameNetworkOptions
 ): FirewallRule[] => {
 	const shared = gamePortKeys(game);
+	shared.add(`tcp/${SFTP_PORT}`);
 	return gameFirewallRules(game, [], network).filter(
 		(rule) =>
 			rule.protocol !== "icmp" &&
@@ -395,6 +410,72 @@ export const gameServerVmProps = (inputs: GameServerInputs) => {
 		serverType: inputs.options.serverType,
 	};
 };
+
+/**
+ * `GS_NETWORK_ONLY` backstop: a network job of a running server whose
+ * declared Static IP setting (`stableIp`) differs from the deployed stack
+ * (a Floating IP labelled with this server exists or not) would change the
+ * VM's userData and replace it live, detaching the world Volume from a
+ * running game. Returns the error message, or null when the job is safe.
+ */
+export const networkOnlyStableIpError = (input: {
+	readonly declared: boolean;
+	readonly deployed: boolean;
+	readonly networkOnly: boolean;
+	readonly running: boolean;
+}): string | null => {
+	if (!(input.networkOnly && input.running)) {
+		return null;
+	}
+	if (input.declared === input.deployed) {
+		return null;
+	}
+	return `GS_NETWORK_ONLY: GS_STABLE_IP=${input.declared} but the running server ${input.deployed ? "has" : "has no"} Floating IP; a network job must not replace the VM. Apply the Static IP change with a hibernate + wake (or the next restart).`;
+};
+
+const lookupDeployedFloatingIp = (serverId: string) =>
+	Effect.tryPromise({
+		catch: (cause) =>
+			new Error(
+				`GS_NETWORK_ONLY: looking up the server's Floating IP failed: ${cause instanceof Error ? cause.message : String(cause)}`
+			),
+		try: async () => {
+			const token = process.env.HCLOUD_TOKEN?.trim();
+			if (!token) {
+				throw new Error("HCLOUD_TOKEN is not set");
+			}
+			const ips = await hetznerList<unknown>(
+				"/floating_ips",
+				"floating_ips",
+				{ token },
+				{
+					label_selector: labelSelector({
+						[`${LABEL_PREFIX}/server-id`]: toLabelValue(serverId),
+					}),
+				}
+			);
+			return ips.length > 0;
+		},
+	}).pipe(Effect.orDie);
+
+/** Fail a network job that would replace the running VM (see {@link networkOnlyStableIpError}). */
+const assertNetworkOnlyKeepsVm = (inputs: GameServerInputs) =>
+	Effect.gen(function* () {
+		const running = inputs.env.GS_RUNNING === "true";
+		if (!(inputs.options.networkOnly && running)) {
+			return;
+		}
+		const deployed = yield* lookupDeployedFloatingIp(inputs.env.GS_SERVER_ID);
+		const error = networkOnlyStableIpError({
+			declared: inputs.options.stableIp,
+			deployed,
+			networkOnly: true,
+			running,
+		});
+		if (error) {
+			return yield* Effect.die(new Error(error));
+		}
+	});
 
 /**
  * Env of the agent unit (`/opt/<unit>/env`). A change restarts the agent,
@@ -578,6 +659,7 @@ const stageOutputs = ({
 
 const gameServerProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readGameServerInputs());
+	yield* assertNetworkOnlyKeepsVm(inputs);
 	const { env, game, options, wakerServerId } = inputs;
 	const stagePlan = gameServerPlan(inputs);
 	const running = env.GS_RUNNING === "true";

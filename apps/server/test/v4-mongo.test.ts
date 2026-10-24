@@ -42,7 +42,7 @@ import {
 	type TestUser,
 } from "./helpers/app";
 import { FakeAgent } from "./helpers/fake-agent";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -83,17 +83,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>, timeout = 60_000) =>
-	test(
-		name,
-		async () => {
-			if (!mongo) {
-				return;
-			}
-			await fn();
-		},
-		timeout
-	);
+const itMongo = mongoTest(() => mongo);
 
 const json = async <T>(response: Response): Promise<T> =>
 	(await response.json()) as T;

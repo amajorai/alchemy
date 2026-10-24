@@ -9,11 +9,25 @@
  * Declares one Hetzner Firewall per catalog game, labelled
  * `alchemy-game-cloud/role=game-firewall` + `alchemy-game-cloud/game=<id>`
  * (./game-firewalls.ts), with the rules every server of that game needs:
- * its public ports, ICMP and SSH from the control plane. Game server
- * stages reference it by id (`GS_FIREWALL_ID`) instead of declaring their
- * own, so the account total becomes 4 game Firewalls + 1 control + 1 per
- * waker (+ a small extras Firewall only for servers with extra ports or
- * SFTP), instead of one per server against Hetzner's limit of 50.
+ * its public ports, SFTP (nothing listens unless the agent enables it;
+ * password auth issued through the control plane), ICMP and SSH from the
+ * control plane. Game server stages reference it by id (`GS_FIREWALL_ID`)
+ * instead of declaring their own, so the account total becomes 4 game
+ * Firewalls + 1 control + 1 per waker (+ a small extras Firewall only for
+ * servers with extra ports), instead of one per server against Hetzner's
+ * account-wide limit of 50 (all projects count).
+ *
+ * Wakers (wake-on-connect, ./wakers.ts): declared here, in the customer
+ * project, because a Floating IP can only be assigned to a server of its
+ * own project and the game servers' Floating IPs live here. Inputs:
+ * `PLATFORM_WAKER_LOCATIONS`, `PLATFORM_WAKER_SERVER_TYPE`, `WAKER_TOKEN`,
+ * `PLATFORM_API_HOST` (or `PLATFORM_DOMAIN` -> api.<domain>),
+ * `PLATFORM_SSH_KEYS` (written to authorized_keys) and
+ * `PLATFORM_SSH_ALLOWED_CIDRS` (tcp/22 of the waker Firewall; it must admit
+ * the CI runner that deploys the WakerService, so not the control-plane
+ * /32; default anywhere). Skipped while the customer VMs share the
+ * platform's project (`PLATFORM_HCLOUD_TOKEN` == `HCLOUD_TOKEN`): the
+ * Platform stack declares them then.
  *
  * SSH sources, first match:
  *   1. `GS_SSH_ALLOWED_CIDRS` (same knob as the per-server Firewall),
@@ -30,10 +44,13 @@
  *     the Firewall's `applied_to`.
  *   - The servers attach the Firewall from their side (`Server.firewalls`).
  *     alchemy's Firewall reconcile detaches every server that is not in the
- *     Firewall's `applyTo`, so this stack reads the current attachments at
- *     plan time and declares exactly those ({@link fetchGameFirewallAttachments}).
- *     Without the customer-project token (`HCLOUD_TOKEN`) the plan fails
- *     instead of detaching anything.
+ *     Firewall's `applyTo`, so this stack declares, at plan time, every
+ *     server the Firewall is applied to that still exists plus every
+ *     server labelled with the game ({@link fetchGameFirewallTargets}).
+ *     A server created between the plan and the reconcile can still be
+ *     detached, so the workflow runs `scripts/heal-game-firewalls.ts`
+ *     right after this stack. Without the customer-project token
+ *     (`HCLOUD_TOKEN`) the plan fails instead of detaching anything.
  *   - The Firewalls are retained on delete (`RemovalPolicy.retain`): an
  *     `alchemy destroy` of this stack, or a game leaving the catalog, only
  *     forgets them, because deleting one would first detach it from every
@@ -45,20 +62,31 @@
  */
 import type { GameDefinition, GameId } from "@alchemy/shared/games";
 import { GAME_LIST } from "@alchemy/shared/games";
+import type { LocationId } from "@alchemy/shared/plans";
 import { RemovalPolicy, Stack } from "alchemy";
 import { Firewall, type FirewallRule, providers } from "alchemy/Hetzner";
 import { Effect } from "effect";
 
+import { normalizeDomain } from "./dns";
 import {
-	fetchGameFirewallAttachments,
+	fetchGameFirewallTargets,
 	gameFirewallLabels,
 	gameFirewallResourceId,
 	LABEL_PREFIX,
 } from "./game-firewalls";
+import { NO_NETWORK_EXTRAS } from "./game-network";
 import { gameFirewallRules } from "./game-server";
 import type { HetznerClientOptions } from "./hetzner-api";
 import { hetznerList, labelSelector } from "./hetzner-api";
 import { stateLayer } from "./state";
+import type { WakerInputs } from "./wakers";
+import {
+	configuredWakerTypeLocations,
+	customerBaseOwnsWakers,
+	deployWaker,
+	planWakerNodes,
+	readWakerInputs,
+} from "./wakers";
 
 export const CUSTOMER_BASE_STACK_NAME = "CustomerBase";
 
@@ -79,6 +107,20 @@ export interface CustomerBaseInputs {
 	readonly platformToken: string | undefined;
 	/** Customer-project token (`HCLOUD_TOKEN`), to read the current attachments. */
 	readonly token: string | undefined;
+	/** Wake-on-connect wakers of the customer project; null = not declared here. */
+	readonly wakers: CustomerWakerInputs | null;
+}
+
+export interface CustomerWakerInputs {
+	/** Host the wakers call (`PLATFORM_API_HOST`, else `api.<PLATFORM_DOMAIN>`). */
+	readonly apiHost: string;
+	/** `PLATFORM_SSH_KEYS`, written to each waker's authorized_keys. */
+	readonly authorizedKeys: string[];
+	/** Locations whose waker type is set explicitly. */
+	readonly configured: LocationId[];
+	readonly inputs: WakerInputs;
+	/** `PLATFORM_SSH_ALLOWED_CIDRS` (tcp/22; must admit the deploying CI runner). */
+	readonly sshAllowedCidrs: string[];
 }
 
 export interface GameFirewallPlan {
@@ -111,6 +153,41 @@ export const readCustomerBaseInputs = (
 		games: GAME_LIST,
 		platformToken: env.PLATFORM_HCLOUD_TOKEN?.trim() || undefined,
 		token: env.HCLOUD_TOKEN?.trim() || undefined,
+		wakers: readCustomerWakerInputs(env),
+	};
+};
+
+/** The waker inputs of this stack (see the module comment); null = none here. */
+export const readCustomerWakerInputs = (
+	env: NodeJS.ProcessEnv
+): CustomerWakerInputs | null => {
+	const inputs = readWakerInputs(env);
+	if (inputs.nodes.length === 0 || !customerBaseOwnsWakers(env)) {
+		return null;
+	}
+	const domain = env.PLATFORM_DOMAIN?.trim();
+	const apiHost =
+		env.PLATFORM_API_HOST?.trim() ||
+		(domain ? `api.${normalizeDomain(domain)}` : undefined);
+	if (!apiHost) {
+		throw new Error(
+			"CustomerBase: PLATFORM_API_HOST or PLATFORM_DOMAIN is required with PLATFORM_WAKER_LOCATIONS (the wakers call the control plane)"
+		);
+	}
+	const sshAllowedCidrs = splitList(env.PLATFORM_SSH_ALLOWED_CIDRS);
+	for (const cidr of sshAllowedCidrs) {
+		if (!CIDR.test(cidr)) {
+			throw new Error(
+				`PLATFORM_SSH_ALLOWED_CIDRS entry "${cidr}" is not a CIDR`
+			);
+		}
+	}
+	return {
+		apiHost,
+		authorizedKeys: splitList(env.PLATFORM_SSH_KEYS),
+		configured: configuredWakerTypeLocations(env),
+		inputs,
+		sshAllowedCidrs,
 	};
 };
 
@@ -148,7 +225,11 @@ export const resolveSshSources = (input: {
 	return { cidrs: ANYWHERE, kind: "anywhere" };
 };
 
-/** The Firewall of every catalog game (pure; the program declares exactly these). */
+/**
+ * The Firewall of every catalog game (pure; the program declares exactly
+ * these). SFTP is open on every shared Firewall (nothing listens unless
+ * the agent enables it), so SFTP never needs a per-server Firewall.
+ */
 export const customerBasePlan = (
 	games: readonly GameDefinition[],
 	sshCidrs: string[],
@@ -159,7 +240,10 @@ export const customerBasePlan = (
 		gameId: game.id,
 		id: gameFirewallResourceId(game.id),
 		labels: gameFirewallLabels(game.id),
-		rules: gameFirewallRules(game, sshCidrs),
+		rules: gameFirewallRules(game, sshCidrs, {
+			...NO_NETWORK_EXTRAS,
+			sftpEnabled: true,
+		}),
 	}));
 
 const lookupControlPlane = (token: string | undefined) =>
@@ -183,7 +267,7 @@ const lookupAttachments = (token: string | undefined) =>
 			if (!token) {
 				throw new Error("HCLOUD_TOKEN (customer project) is not set");
 			}
-			return fetchGameFirewallAttachments({ token });
+			return fetchGameFirewallTargets({ token });
 		},
 	}).pipe(Effect.orDie);
 
@@ -213,11 +297,37 @@ const customerBaseProgram = Effect.gen(function* () {
 		firewallIds[plan.gameId] = firewall.id;
 	}
 
+	const wakers: Record<string, { ipv4: unknown; serverId: unknown }> = {};
+	const wakerInputs = inputs.wakers;
+	const wakerToken = wakerInputs?.inputs.token;
+	if (wakerInputs && wakerToken) {
+		const nodes = yield* planWakerNodes({
+			configured: wakerInputs.configured,
+			token: inputs.token,
+			wakers: wakerInputs.inputs,
+		});
+		if (wakerInputs.sshAllowedCidrs.length === 0) {
+			yield* Effect.logWarning(
+				"CustomerBase: SSH (tcp/22) on the waker Firewalls is open to anywhere. Set PLATFORM_SSH_ALLOWED_CIDRS (it must include the CI runner that deploys the waker unit)."
+			);
+		}
+		for (const node of nodes) {
+			wakers[node.location] = yield* deployWaker(node, {
+				apiHost: wakerInputs.apiHost,
+				authorizedKeys: wakerInputs.authorizedKeys,
+				sshAllowedCidrs: wakerInputs.sshAllowedCidrs,
+				token: wakerToken,
+			});
+		}
+	}
+
 	return {
 		/** Game id -> Hetzner Firewall id (`GS_FIREWALL_ID` of that game's servers). */
 		firewallIds,
 		/** Where tcp/22 is allowed from. */
 		sshSources: ssh.cidrs,
+		/** Waker VMs by location (wake-on-connect), customer project. */
+		wakers,
 	};
 });
 

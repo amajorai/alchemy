@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { CONSENT_REQUIRED_CODE, signUpConsentProblem } from "@alchemy/auth";
+import {
+	CONSENT_REQUIRED_CODE,
+	consentRecord,
+	SIGN_UP_EMAIL_PATH,
+	signUpConsentProblem,
+	USER_CONSENT_FIELDS,
+} from "@alchemy/auth";
 import type { GameServerDto } from "@alchemy/shared/api";
 import { HetznerServerTypesResponseSchema } from "@alchemy/shared/availability";
 import { LEGAL_VERSION } from "@alchemy/shared/legal";
@@ -159,7 +165,8 @@ describe("v5 B2 stack env: per-server static IP", () => {
 		const broken = driver({
 			resolveGameFirewallId: () => Promise.reject(new Error("down")),
 		});
-		expect(await broken.firewallFor(ctx())).toBeNull();
+		// A failed lookup must not fall back to a per-server Firewall.
+		await expect(broken.firewallFor(ctx())).rejects.toThrow("down");
 	});
 });
 
@@ -509,6 +516,20 @@ describe("v5 B6 sign-up consent", () => {
 			signUpConsentProblem({ acceptTerms: true, termsVersion: LEGAL_VERSION })
 		).toBeNull();
 		expect(CONSENT_REQUIRED_CODE).toBe("consent_required");
+	});
+
+	test("consent fields are server-set, never client input", () => {
+		expect(USER_CONSENT_FIELDS.termsVersion.input).toBe(false);
+		expect(USER_CONSENT_FIELDS.termsAcceptedAt.input).toBe(false);
+		const now = new Date("2026-10-24T08:00:00Z");
+		expect(consentRecord(SIGN_UP_EMAIL_PATH, true, now)).toEqual({
+			termsAcceptedAt: now,
+			termsVersion: LEGAL_VERSION,
+		});
+		const none = { termsAcceptedAt: null, termsVersion: null };
+		expect(consentRecord("/callback/:id", true, now)).toEqual(none);
+		expect(consentRecord(undefined, true, now)).toEqual(none);
+		expect(consentRecord(SIGN_UP_EMAIL_PATH, false, now)).toEqual(none);
 	});
 });
 

@@ -68,6 +68,8 @@ const FRESH_SESSION_ROUTES: readonly [method: string, pattern: RegExp][] = [
 	["POST", /^\/api\/servers\/[^/]+\/(?:plan|checkout)\/?$/],
 	["*", /^\/api\/servers\/[^/]+\/members(?:\/|$)/],
 	["*", /^\/api\/invites(?:\/|$)/],
+	// v5 H7: account deletion must not run on a revoked, cookie-cached session.
+	["POST", /^\/api\/account\/deletion\/?$/],
 ];
 
 export function needsFreshSession(method: string, path: string): boolean {

@@ -77,6 +77,7 @@ Optional, additive knobs (not part of the shared contract; the provisioner's
 | `GS_SSH_ALLOWED_CIDRS` | `0.0.0.0/0,::/0` | sources for tcp/22. The Platform stack sets it to the control VM's `/32`. |
 | `GS_VOLUME_GB` | – | volume size floor (see "Volume size"). |
 | `GS_RETAIN_VOLUME` | `false` | `true`: `alchemy destroy` forgets the Volume instead of deleting it. |
+| `GS_NETWORK_ONLY` | `false` | `true` (set by the provisioner for `scope: "network"` jobs): a running server whose `GS_STABLE_IP` differs from the deployed stack (Floating IP labelled with its server id present or not) fails at plan time instead of replacing the VM live (the Floating IP is part of the VM's cloud-init). |
 | `GS_DNS_ZONE_ID` | – | pin the zone id instead of looking it up. |
 | `ALCHEMY_STATE`, `ALCHEMY_STATE_URL` | `local` | state store, see below. |
 
@@ -387,26 +388,38 @@ HCLOUD_TOKEN=$PROVISIONER_HCLOUD_TOKEN PLATFORM_HCLOUD_TOKEN=$HCLOUD_TOKEN \
 One `Firewall "GameFirewall-<game>"` per catalog game in the customer
 project (labels `alchemy-game-cloud/role=game-firewall`,
 `alchemy-game-cloud/game=<id>`; rules = `gameFirewallRules`: public game
-ports, ICMP, tcp/22 from `GS_SSH_ALLOWED_CIDRS`, else the control plane's
-`/32` found with `PLATFORM_HCLOUD_TOKEN`, else anywhere with a warning).
-Output: `firewallIds: { <game>: <id> }`. The platform workflow deploys it
-after every Platform deploy; Hetzner's 50-Firewall limit then no longer caps
-the number of customers.
+ports, SFTP tcp/2022 (nothing listens unless the agent enables SFTP), ICMP,
+tcp/22 from `GS_SSH_ALLOWED_CIDRS`, else the control plane's `/32` found
+with `PLATFORM_HCLOUD_TOKEN`, else anywhere with a warning). Output:
+`firewallIds: { <game>: <id> }` and `wakers` (below). The platform workflow
+deploys it after every Platform deploy; Hetzner's 50-Firewall limit (account
+wide: the platform project's Firewalls count too) then only grows with
+servers that have extra ports.
+
+It also declares the wakers (see "Wakers") whenever its project
+(`HCLOUD_TOKEN`) is not the platform's (`PLATFORM_HCLOUD_TOKEN`): a Floating
+IP can only be assigned to a server of its own project.
 
 Safety (alchemy 2.0.0-beta.83 semantics):
 
 - Game server stages pass `{ id: GS_FIREWALL_ID }` to `Server.firewalls`, a
   stub, not a resource: destroying or hibernating a stage never deletes it.
 - alchemy's Firewall reconcile detaches every server not in `applyTo`, so the
-  stack reads each Firewall's current `applied_to` at plan time and declares
-  exactly those servers (it fails rather than deploy without them).
+  stack declares, at plan time, the servers each Firewall is applied to that
+  still exist plus every server labelled `alchemy-game-cloud/game=<id>`
+  (`fetchGameFirewallTargets`; it fails rather than deploy without them). A
+  server created between that read and the reconcile can still be detached:
+  the workflow retries a failed CustomerBase deploy once and then runs
+  `scripts/heal-game-firewalls.ts`, which re-applies each shared Firewall to
+  every labelled server without it.
 - The Firewalls are retained on delete (`alchemy destroy` or a game leaving
   the catalog only forgets them); `CUSTOMER_BASE_DELETE_FIREWALLS=true`
   allows real deletion once no server uses them.
 
 Migration of an existing server: the provisioner sets `GS_FIREWALL_ID` on
-its next deploy. A server with extra ports/SFTP keeps its `Firewall`
-resource with only those rules (in-place update); one without has its old
+its next deploy. A server with extra ports keeps its `Firewall`
+resource with only those rules (in-place update); one without (SFTP alone
+included) has its old
 per-server Firewall deleted after the VM switched (orphan delete runs after
 the Server update). VM, Volume and Floating IP are untouched.
 
@@ -503,7 +516,7 @@ provisioner first).
 | `PLATFORM_DNS_ZONE`, `PLATFORM_DNS_ZONE_ID` | – | existing Hetzner zone for `app`/`api` records |
 | `PLATFORM_ACME_EMAIL` | – | Let's Encrypt account email |
 | `HCLOUD_TOKEN` | required | deploys the platform; also the provisioner's token unless `PROVISIONER_HCLOUD_TOKEN` is set |
-| `PLATFORM_WAKER_LOCATIONS` | – (none) | comma list of locations that get a waker VM (wake-on-connect), e.g. `fsn1,nbg1,ash` |
+| `PLATFORM_WAKER_LOCATIONS` | – (none) | comma list of locations, zones (`eu-central` = nbg1) or `<zone>:<n>` (n wakers on n locations of the zone) that get a waker VM (wake-on-connect), e.g. `eu-central:2,ash` |
 | `PLATFORM_WAKER_SERVER_TYPE` | `cx23` in fsn1/nbg1/hel1, `cpx11` elsewhere | one type for all wakers (`cpx22`) or per location (`fsn1=cx23,ash=cpx21`) |
 | `PROVISIONER_DRAIN_MS` | `1200000` | API drain window on stop; the supervisor's `TimeoutStopSec` is this + 60 s |
 | `PLATFORM_BACKUP_S3_*`, `PLATFORM_BACKUP_PASSWORD`, `MONGO_HAS_PITR` | – (off) | control-plane backups, see below |
@@ -543,9 +556,25 @@ changes and deploys/destroys the platform on `workflow_dispatch` with
 
 ### Wakers
 
+Where: a Floating IP can only be assigned to a server "within the same
+network zone and project" (Hetzner), and the game servers' Floating IPs
+live in the customer project. So with a separate customer project
+(`PROVISIONER_HCLOUD_TOKEN`, the recommended setup) the **CustomerBase**
+stack declares the wakers with the customer token (inputs: the variables
+below plus `PLATFORM_DOMAIN`/`PLATFORM_API_HOST`; `PLATFORM_SSH_KEYS` are
+written to `authorized_keys`, since Hetzner SSH keys are per project), and
+the Platform stack declares them only while both share one project.
+Migrating an existing split setup: the next Platform deploy drops its old
+wakers (they never worked across projects) and CustomerBase creates new
+ones, which register their new Hetzner ids; clear a stale
+`WAKER_SERVER_IDS`, and re-hibernate any server still pinned to an old id.
+
 v5 H5: a Floating IP can be routed to any VM of its network zone, so one
-waker serves a whole zone. `PLATFORM_WAKER_LOCATIONS` takes locations or
-zone names (`eu-central` = nbg1) and refuses two wakers in one zone; launch
+waker serves a whole zone, but Hetzner routes at most 20 Floating IPs to
+one server. `PLATFORM_WAKER_LOCATIONS` takes locations, zone names
+(`eu-central` = nbg1) or `<zone>:<n>` (n wakers, one per location of the
+zone, default location first: `eu-central:2` = nbg1 + fsn1); the control
+plane spreads hibernated servers over the live wakers of a zone. Launch
 with `PLATFORM_WAKER_LOCATIONS=eu-central` only (a waker outside
 `LAUNCH_WAKER_NETWORK_ZONES` warns about its fixed cost). An existing waker
 keeps the type it runs (a type change would replace the VM), a new one
@@ -554,7 +583,8 @@ gets the first in-stock type of `WAKER_SERVER_TYPE_CANDIDATES`;
 
 For each `PLATFORM_WAKER_LOCATIONS` entry: `Firewall "WakerFirewall-<loc>"`
 (every catalog game port from `wakerListenPorts()` from anywhere, ICMP, 22
-tcp from `PLATFORM_SSH_ALLOWED_CIDRS`), `Server "Waker-<loc>"`
+tcp from `PLATFORM_SSH_ALLOWED_CIDRS`, which must admit the CI runner that
+deploys the unit), `Server "Waker-<loc>"`
 (`ubuntu-24.04`, labels `alchemy-game-cloud/role=waker` +
 `alchemy-game-cloud/location=<loc>`, the operator SSH keys, cloud-init
 `wakerUserData()`: Bun + `net.ipv4.ip_nonlocal_bind=1`), and the

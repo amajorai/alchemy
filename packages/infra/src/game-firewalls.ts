@@ -1,7 +1,7 @@
 /**
  * v5 B4: the shared per-game Firewalls of the CustomerBase stack
- * (./customer-base.ts). Hetzner allows 50 Firewalls per project; one per
- * game server capped the platform at ~45 customers. CustomerBase declares
+ * (./customer-base.ts). Hetzner allows 50 Firewalls per account (across
+ * all projects); one per game server capped the platform at ~45 customers. CustomerBase declares
  * one Firewall per catalog game instead, and every game server stage
  * references its game's Firewall by id (`GS_FIREWALL_ID`).
  *
@@ -9,12 +9,15 @@
  * customer-project token) or from `GS_GAME_FIREWALL_IDS`
  * (`minecraft-java=123,cs2=456`, {@link parseGameFirewallIdsEnv}). Pure
  * apart from the injectable fetch; import via `@alchemy/infra/game-firewalls`.
+ *
+ * Hetzner's Firewall limit (50) is account-wide, not per project: the
+ * platform project's Control and waker Firewalls count against it too.
  */
 import type { GameId } from "@alchemy/shared/games";
 import { GameIdSchema } from "@alchemy/shared/games";
 
 import type { HetznerClientOptions } from "./hetzner-api";
-import { hetznerList, labelSelector } from "./hetzner-api";
+import { hetznerList, hetznerPost, labelSelector } from "./hetzner-api";
 
 export const LABEL_PREFIX = "alchemy-game-cloud";
 export const GAME_FIREWALL_ROLE = "game-firewall";
@@ -148,4 +151,107 @@ export async function fetchGameFirewallAttachments(
 		result[game] = [...ids].sort((a, b) => a - b);
 	}
 	return result;
+}
+
+interface ApiGameServer {
+	id: number;
+	labels?: Record<string, string>;
+}
+
+/**
+ * The servers each game's shared Firewall must stay applied to (pure):
+ * the servers it is applied to now that still exist, plus every existing
+ * server labelled with that game (`alchemy-game-cloud/game`), so a server
+ * that was created (or woken) but has not attached the Firewall yet is
+ * kept rather than detached. Sorted, unique.
+ */
+export const gameFirewallTargets = (
+	firewalls: ReadonlyMap<GameId, readonly ApiFirewall[]>,
+	servers: readonly ApiGameServer[]
+): Partial<Record<GameId, number[]>> => {
+	const existing = new Set(servers.map((server) => server.id));
+	const result: Partial<Record<GameId, number[]>> = {};
+	for (const [game, list] of firewalls) {
+		const ids = new Set(
+			list.flatMap(appliedServerIds).filter((id) => existing.has(id))
+		);
+		for (const server of servers) {
+			if (server.labels?.[`${LABEL_PREFIX}/game`] === game) {
+				ids.add(server.id);
+			}
+		}
+		result[game] = [...ids].sort((a, b) => a - b);
+	}
+	return result;
+};
+
+const listProjectServers = (options: HetznerClientOptions) =>
+	hetznerList<ApiGameServer>("/servers", "servers", options);
+
+/**
+ * {@link gameFirewallTargets} from the live project (customer token): the
+ * `applyTo` of CustomerBase's shared Firewalls. Read at plan time, it only
+ * narrows the race with concurrent game deploys; {@link healGameFirewalls}
+ * runs after the deploy and re-applies what a concurrent change lost.
+ */
+export async function fetchGameFirewallTargets(
+	options: HetznerClientOptions
+): Promise<Partial<Record<GameId, number[]>>> {
+	const [firewalls, servers] = await Promise.all([
+		listGameFirewalls(options),
+		listProjectServers(options),
+	]);
+	return gameFirewallTargets(firewalls, servers);
+}
+
+export interface HealResult {
+	/** `<game>:<server id>` pairs the Firewall was re-applied to. */
+	readonly applied: string[];
+	/** Pairs whose apply failed (message), e.g. a server deleted meanwhile. */
+	readonly failed: string[];
+}
+
+/**
+ * Re-apply each game's shared Firewall to every server labelled with that
+ * game that does not have it (idempotent). Closes the window in which a
+ * CustomerBase deploy detaches a server created or woken between its plan
+ * and its reconcile: run it right after every CustomerBase deploy
+ * (`scripts/heal-game-firewalls.ts`, platform workflow).
+ */
+export async function healGameFirewalls(
+	options: HetznerClientOptions
+): Promise<HealResult> {
+	const [firewalls, servers] = await Promise.all([
+		listGameFirewalls(options),
+		listProjectServers(options),
+	]);
+	const applied: string[] = [];
+	const failed: string[] = [];
+	for (const [game, list] of firewalls) {
+		const [lowest] = [...list].sort((a, b) => a.id - b.id);
+		if (!lowest) {
+			continue;
+		}
+		const has = new Set(appliedServerIds(lowest));
+		const missing = servers.filter(
+			(server) =>
+				server.labels?.[`${LABEL_PREFIX}/game`] === game && !has.has(server.id)
+		);
+		for (const server of missing) {
+			try {
+				// biome-ignore lint/performance/noAwaitInLoops: few servers; sequential keeps Hetzner's action queue simple
+				await hetznerPost(
+					`/firewalls/${lowest.id}/actions/apply_to_resources`,
+					options,
+					{ apply_to: [{ server: { id: server.id }, type: "server" }] }
+				);
+				applied.push(`${game}:${server.id}`);
+			} catch (error) {
+				failed.push(
+					`${game}:${server.id}: ${error instanceof Error ? error.message : String(error)}`
+				);
+			}
+		}
+	}
+	return { applied, failed };
 }

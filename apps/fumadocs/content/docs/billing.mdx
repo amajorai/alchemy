@@ -109,8 +109,14 @@ local development.
 
 <Steps>
 <Step>
-**Checkout.** Creating a server returns a Polar checkout URL for the plan's product
-(and the add-on, when chosen). The checkout carries `metadata.serverId`, so the
+**Checkout.** Creating a server returns a Polar checkout URL for the plan's product.
+In usage mode the Static IP add-on is metered with the server, so there is nothing
+more to pay up front. In subscription mode the add-on is a **second checkout**: once
+the plan is paid, the server carries `staticIpPending: true`, and the success page
+and **Settings → Static IP** show **Complete Static IP checkout**. That button calls
+`PATCH /api/servers/:id { staticIp: true }`, which answers 402 `checkout_required`
+with the add-on's checkout URL in `details.checkoutUrl`. Until it is paid the server
+runs without a static IP and auto-wake stays off. The checkout carries `metadata.serverId`, so the
 payment is linked to that server. Before any checkout, the API checks that the
 plan is on sale, that the location is open, and that Hetzner has the server type
 in stock there; otherwise you get `capacity_unavailable` and nothing is charged.

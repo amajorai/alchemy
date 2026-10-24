@@ -54,6 +54,30 @@ export function staticIpBillingNote(billingMode: BillingMode): string {
 	return "Billed monthly with the plan.";
 }
 
+/**
+ * Subscription mode: the add-on chosen at create is a second Polar
+ * checkout after the plan's (shown by the wizard summary).
+ */
+export const STATIC_IP_SECOND_CHECKOUT_NOTE =
+	"The static IP is billed in a second checkout right after the plan's.";
+
+/** Label of the button that opens the add-on's pending checkout. */
+export const COMPLETE_STATIC_IP_CHECKOUT = "Complete Static IP checkout";
+
+/** Why the add-on's checkout is still pending (success page, settings card). */
+export const STATIC_IP_PENDING_NOTE =
+	"You chose the static IP add-on, but its checkout isn't paid yet. Until it is, the server has no static IP and auto-wake stays off.";
+
+/**
+ * Whether the add-on chosen at create still needs its own checkout
+ * (`staticIpPending` is only set by v5 APIs, and only when true).
+ */
+export function staticIpCheckoutPending(
+	server: Pick<GameServerDto, "staticIpPending">
+): boolean {
+	return server.staticIpPending === true;
+}
+
 /** Whether the deploy wizard offers the add-on (not for trials, needs API support). */
 export function staticIpOffered(input: {
 	addonAvailable: boolean | undefined;

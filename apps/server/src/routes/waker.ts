@@ -10,11 +10,16 @@ import {
 } from "@alchemy/db/models/waker-node.model";
 import type { ServerStatus } from "@alchemy/shared/api";
 import { GAMES } from "@alchemy/shared/games";
-import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
+import {
+	type LocationId,
+	LocationIdSchema,
+	networkZoneOf,
+} from "@alchemy/shared/plans";
 import {
 	WAKER_API_PREFIX,
 	WAKER_HEADERS,
 	WAKER_POLL_INTERVAL_SECONDS,
+	WAKER_STALE_AFTER_MS,
 	type WakeDisabledReason,
 	type WakeRequest,
 	WakeRequestSchema,
@@ -241,31 +246,47 @@ export async function handleWakeRequest(
 }
 
 /**
- * A location's waker was replaced (new Hetzner id): Hetzner unassigned the
- * old VM's Floating IPs, so re-run hibernate for every auto-wake server
- * still pinned elsewhere. The alchemy driver resolves the new waker id and
- * re-assigns the IP; the worker then stores the new `wakerServerId`.
- * `queueHibernate` would no-op (already hibernated), hence the direct
- * enqueue. `running` keeps concurrent waker calls from starting two passes.
+ * A zone's waker was replaced (new Hetzner id) or went away: Hetzner
+ * unassigned the old VM's Floating IPs, so re-run hibernate for every
+ * auto-wake server of the network zone (v5 H5) still pinned to a waker
+ * that is not live. Servers pinned to another live waker of the zone
+ * (v4 multi-waker deployments) are left alone. The alchemy driver resolves
+ * the zone's waker and re-assigns the IP; the worker then stores the new
+ * `wakerServerId`. `queueHibernate` would no-op (already hibernated),
+ * hence the direct enqueue. `running` keeps concurrent waker calls from
+ * starting two passes per zone.
  */
 export async function reassignHibernatedServers(
 	deps: Pick<AppDeps, "queue">,
 	location: LocationId,
 	wakerServerId: string,
-	running: Set<LocationId> = new Set()
+	running: Set<string> = new Set(),
+	now = new Date()
 ): Promise<number> {
-	if (running.has(location)) {
+	const zone = zoneLocations(location);
+	const key = networkZoneOf(location);
+	if (running.has(key)) {
 		return 0;
 	}
-	running.add(location);
+	running.add(key);
 	try {
+		const live = await WakerNode.find({
+			lastSeenAt: { $gt: new Date(now.getTime() - WAKER_STALE_AFTER_MS) },
+			location: { $in: zone },
+		})
+			.select({ hetznerServerId: 1 })
+			.lean<Pick<WakerNodeFields, "hetznerServerId">[]>()
+			.exec();
+		const keep = [
+			...new Set([wakerServerId, ...live.map((node) => node.hetznerServerId)]),
+		];
 		const servers = await GameServer.find({
 			"autoWake.enabled": true,
 			deletedAt: null,
 			desiredState: "hibernated",
-			location,
+			location: { $in: zone },
 			status: "hibernated",
-			wakerServerId: { $ne: wakerServerId },
+			wakerServerId: { $nin: keep },
 		})
 			.select({ _id: 1 })
 			.lean<{ _id: unknown }[]>()
@@ -297,8 +318,30 @@ export async function reassignHibernatedServers(
 		}
 		return queued;
 	} finally {
-		running.delete(location);
+		running.delete(key);
 	}
+}
+
+/** A zone is re-checked for stranded servers at most this often per heartbeat. */
+export const WAKER_REASSIGN_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Whether a waker call should run `reassignHibernatedServers`: a new,
+ * replaced or returning (stale) waker re-points the zone's stranded
+ * servers at once; otherwise a pass runs every few minutes, which also
+ * covers servers left by a waker that was deleted (v5 H5).
+ */
+export function reassignmentDue(
+	previous: Pick<WakerNodeFields, "hetznerServerId" | "lastSeenAt"> | null,
+	serverId: string,
+	lastPassAt: number,
+	now = Date.now()
+): boolean {
+	const changed =
+		previous === null ||
+		previous.hetznerServerId !== serverId ||
+		now - new Date(previous.lastSeenAt).getTime() > WAKER_STALE_AFTER_MS;
+	return changed || now - lastPassAt >= WAKER_REASSIGN_INTERVAL_MS;
 }
 
 /**
@@ -311,7 +354,9 @@ export function createWakerRoutes(deps: AppDeps) {
 	const { billing, config } = deps;
 	const app = new Hono<WakerEnv>();
 	const inflight = new Set<string>();
-	const reassigning = new Set<LocationId>();
+	const reassigning = new Set<string>();
+	/** Last periodic reassignment pass per network zone. */
+	const lastPass = new Map<string, number>();
 
 	app.use(`${WAKER_API_PREFIX}/*`, async (c, next) => {
 		if (!config.wakerToken) {
@@ -374,11 +419,12 @@ export function createWakerRoutes(deps: AppDeps) {
 				log.warn("waker node upsert failed", { error: errorMessage(error) });
 				return null;
 			});
-		const replaced =
-			previous !== null &&
-			previous.hetznerServerId !== serverId &&
-			!config.wakerServerIds[location];
-		if (replaced) {
+		const zoneKey = networkZoneOf(location);
+		if (
+			!config.wakerServerIds[location] &&
+			reassignmentDue(previous, serverId, lastPass.get(zoneKey) ?? 0)
+		) {
+			lastPass.set(zoneKey, Date.now());
 			reassignHibernatedServers(deps, location, serverId, reassigning).catch(
 				(error: unknown) =>
 					log.warn("waker reassignment failed", {

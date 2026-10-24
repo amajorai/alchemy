@@ -119,6 +119,8 @@ test("US regions are coming soon: the wizard offers a waitlist, creates are refu
 		.getByRole("button", { name: /Notify me/ })
 		.click();
 	const email = page.getByLabel(/Email for the Ashburn/);
+	// The form replaces the button that opened it: focus moves into it.
+	await expect(email).toBeFocused();
 	await email.fill(uniqueEmail("waitlist-ui"));
 	const form = page.locator("form").filter({ has: email });
 	const posted = page.waitForResponse(
@@ -128,4 +130,8 @@ test("US regions are coming soon: the wizard offers a waitlist, creates are refu
 	);
 	await form.getByRole("button", { name: "Join waitlist" }).click();
 	expect((await posted).status()).toBe(200);
+	// ...and to the confirmation that replaces the form, not to <body>.
+	await expect(
+		page.getByRole("status").filter({ hasText: /on the list/ })
+	).toBeFocused();
 });

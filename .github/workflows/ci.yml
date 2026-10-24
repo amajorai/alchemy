@@ -13,16 +13,19 @@ name: CI
 #               root, so the uid-dropping file/SFTP/backup tests run; any
 #               skipped test fails the job (REQUIRE_ROOT_TESTS=1).
 # - build:      server, web, extension and docs builds.
-# - e2e:        the Playwright suite in packages/e2e against a production
-#               web build. Runs nightly, on demand, and on pull requests
-#               labelled "e2e".
+#
+# The Playwright e2e suite lives in e2e.yml, not here: it is triggered by
+# the "e2e" label, and a `labeled` event in this workflow would report every
+# required check below as Skipped (which branch protection counts as passing),
+# overwriting an earlier failure on the same head SHA. Nothing in this file is
+# ever skipped by event action.
 #
 # Make lint, typecheck, unit, agent-root and build required checks in the
-# branch protection rules (e2e is required on labelled PRs only).
+# branch protection rules (E2E / e2e is required on labelled PRs only).
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   schedule:
@@ -33,8 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A label event (e2e only) must not cancel the PR's regular checks.
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'checks' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -46,8 +48,6 @@ env:
 
 jobs:
   lint:
-    # A "labeled" event re-runs CI only for the e2e job.
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +58,6 @@ jobs:
       - run: bunx ultracite check
 
   typecheck:
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -89,7 +88,6 @@ jobs:
         run: bun run ${{ matrix.script }}
 
   unit:
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -139,7 +137,6 @@ jobs:
           fi
 
   agent-root:
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     container:
       image: oven/bun:1.4.2
@@ -147,9 +144,19 @@ jobs:
     env:
       REQUIRE_ROOT_TESTS: "1"
     steps:
-      - name: Install git (checkout needs it in the slim image)
-        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      # The image is plain Debian: checkout needs git, and the suite spawns
+      # zip/unzip (world import/scan), python3 (crafted archives) and
+      # pgrep/pkill (procps, integration tests). tar, find, nice and ionice
+      # ship in the base image.
+      - name: Install git and the tools the agent suite spawns
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates zip unzip python3 procps
       - uses: actions/checkout@v4
+      - name: Required tools present
+        shell: bash
+        run: |
+          for bin in zip unzip python3 pgrep pkill tar find nice ionice; do
+            command -v "$bin" >/dev/null || { echo "::error::agent-root image is missing $bin"; exit 1; }
+          done
       - run: bun install --frozen-lockfile
       - name: Running as root
         shell: bash
@@ -174,7 +181,6 @@ jobs:
           fi
 
   build:
-    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -197,61 +203,3 @@ jobs:
       - name: Build
         working-directory: ${{ matrix.dir }}
         run: bun run ${{ matrix.script }}
-
-  e2e:
-    if: >-
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' &&
-        contains(github.event.pull_request.labels.*.name, 'e2e'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      CI: "true"
-      E2E_WEB_MODE: start
-      E2E_API_PORT: "3100"
-      E2E_WEB_PORT: "3101"
-      E2E_MAIL_SINK_PORT: "3102"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: bun install --frozen-lockfile
-      - name: Cache the mongod binary
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
-          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: mongodb-binaries-${{ runner.os }}-
-      - name: Require mongod
-        run: bun packages/e2e/src/ci/require-mongod.ts
-      - name: Install Chromium for Playwright
-        working-directory: packages/e2e
-        run: bunx playwright install --with-deps chromium
-      - name: Production web build pointed at the e2e API
-        working-directory: apps/web
-        env:
-          NEXT_PUBLIC_SERVER_URL: http://localhost:3100
-          NEXT_PUBLIC_SITE_URL: http://localhost:3101
-          # NEXT_PUBLIC_DOCS_URL stays unset (docs links hidden): a localhost
-          # docs URL needs ALLOW_LOCAL_DOCS_URL=1, which apps/web/.env.schema
-          # currently rejects (enum(0, 1) does not match the string "1").
-          # LEGAL_* stay unset on purpose: the suite asserts the template banner.
-        run: bun run build
-      - name: Playwright (core + v5)
-        working-directory: packages/e2e
-        run: bun run e2e
-      - name: Upload the report and stack logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-report
-          path: |
-            packages/e2e/playwright-report
-            packages/e2e/test-results
-            packages/e2e/.stack/logs
-          retention-days: 14

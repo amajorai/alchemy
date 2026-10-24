@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import type { FetchLike } from "../packages/infra/src/hetzner-api";
 import {
@@ -7,7 +8,10 @@ import {
 	EUR_TO_USD_BUFFERED,
 	MIN_SELLABLE_MARGIN,
 } from "../packages/shared/src/economics";
-import { EU_LOCATIONS } from "../packages/shared/src/plans";
+import {
+	EU_LOCATIONS,
+	USAGE_MINIMUM_EVENT_NAME,
+} from "../packages/shared/src/plans";
 import {
 	formatViolations,
 	meterPriceLines,
@@ -165,6 +169,29 @@ describe("check-unit-economics", () => {
 		const lines = meterPriceLines();
 		expect(lines.some((line) => line.includes("spark"))).toBe(true);
 		expect(lines.some((line) => line.includes("titan"))).toBe(false);
-		expect(lines.at(-1)).toContain("static-ip");
+		expect(lines.some((line) => line.includes("static-ip"))).toBe(true);
+		expect(lines.at(-1)).toContain(USAGE_MINIMUM_EVENT_NAME);
+	});
+});
+
+describe("unit-economics docs", () => {
+	const doc = readFileSync(
+		new URL(
+			"../apps/fumadocs/content/docs/self-hosting/unit-economics.mdx",
+			import.meta.url
+		),
+		"utf8"
+	);
+
+	test("document the usage-minimum meter, not a Polar account minimum", () => {
+		expect(doc).toContain(USAGE_MINIMUM_EVENT_NAME);
+		expect(doc).toContain("metadata.cents");
+		expect(doc).not.toContain("Set the account's monthly minimum");
+	});
+
+	test("the printed meter block matches the script output", () => {
+		for (const line of meterPriceLines()) {
+			expect(doc).toContain(line);
+		}
 	});
 });

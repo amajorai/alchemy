@@ -11,7 +11,9 @@ test("landing and pricing render for signed-out visitors", async ({ page }) => {
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 	await page.goto("/pricing");
-	await expect(page.getByRole("heading").first()).toBeVisible();
+	await expect(
+		page.getByRole("heading", { level: 1, name: /One VM per server/ })
+	).toBeVisible();
 	await expect(page.getByText("Spark").first()).toBeVisible();
 });
 

@@ -87,6 +87,13 @@ export interface GameServerBilling {
 	 * next tick replays it (idempotently), so minutes are never lost.
 	 */
 	pendingMeter?: PendingUsageMeter | null;
+	/**
+	 * v5: a paid trial upgrade whose plan change could not apply when the
+	 * payment arrived (a job was running, the server was waking...). The
+	 * billing mode already switched; the maintenance loop retries the
+	 * change and clears this.
+	 */
+	pendingUpgradePlanId?: string | null;
 	polarCustomerId: string | null;
 	/** v5 B2 (subscription mode): open Polar checkout of the Static IP add-on. */
 	staticIpCheckoutId?: string | null;
@@ -338,6 +345,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 			meteredThrough: { default: null, type: Date },
 			mode: { default: "free", enum: BILLING_MODES, type: String },
 			pendingMeter: { default: null, type: Schema.Types.Mixed },
+			pendingUpgradePlanId: { default: null, type: String },
 			polarCustomerId: { default: null, type: String },
 			staticIpCheckoutId: { default: null, type: String },
 			staticIpRequested: { default: false, type: Boolean },

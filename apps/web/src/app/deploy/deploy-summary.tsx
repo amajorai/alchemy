@@ -13,13 +13,18 @@ import { ArrowRight, Loader2 } from "lucide-react";
 import { EulaCheckbox } from "@/components/eula-checkbox";
 import { GameIcon } from "@/components/game-icon";
 import { PriceTag } from "@/components/price-tag";
-import { BILLED_PER_STARTED_HOUR } from "@/lib/copy";
+import {
+	BILLED_PER_STARTED_HOUR,
+	USAGE_MINIMUM_NOTE,
+	USAGE_MINIMUM_SHORT,
+} from "@/lib/copy";
 import { formatMemory, formatRate } from "@/lib/format";
 import { type BillingMode, shortPlanName } from "@/lib/plans-view";
 import {
 	hibernatedHourlyCents,
 	monthlyTotalCents,
 	runningHourlyCents,
+	STATIC_IP_SECOND_CHECKOUT_NOTE,
 } from "@/lib/static-ip";
 
 /** v5 B7: the EULA checkbox shown on the last step for games with an EULA. */
@@ -179,7 +184,7 @@ function PriceBlock({
 					</p>
 				) : null}
 				<p className="mt-2 text-muted-foreground text-xs">
-					Metered via Polar. {BILLED_PER_STARTED_HOUR}
+					Metered via Polar. {BILLED_PER_STARTED_HOUR} {USAGE_MINIMUM_NOTE}
 				</p>
 			</>
 		);
@@ -198,7 +203,8 @@ function PriceBlock({
 			{staticIp ? (
 				<p className="mt-1 text-muted-foreground text-xs">
 					{shortPlanName(plan)} {formatCents(plan.priceMonthlyCents)} + static
-					IP {formatCents(STATIC_IP_ADDON.priceMonthlyCents)}
+					IP {formatCents(STATIC_IP_ADDON.priceMonthlyCents)}.{" "}
+					{STATIC_IP_SECOND_CHECKOUT_NOTE}
 				</p>
 			) : null}
 			<p className="mt-1 text-muted-foreground text-xs">
@@ -225,7 +231,7 @@ function SummaryRow({
 	);
 }
 
-/** Short price for the mobile bar ("$14.99/mo", "$0.022/h", "Free during beta"). */
+/** Short price for the mobile bar ("$14.99/mo", "$0.022/h · $3.00/mo min", "Free during beta"). */
 function shortPrice(
 	plan: Plan,
 	billingMode: BillingMode,
@@ -235,7 +241,7 @@ function shortPrice(
 		return "Free during beta";
 	}
 	if (billingMode === "usage") {
-		return `${formatRate(runningHourlyCents(plan, staticIp))}/h`;
+		return `${formatRate(runningHourlyCents(plan, staticIp))}/h · ${USAGE_MINIMUM_SHORT}`;
 	}
 	return `${formatCents(monthlyTotalCents(plan, staticIp))}/mo`;
 }

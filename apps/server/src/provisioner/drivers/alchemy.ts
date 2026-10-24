@@ -227,7 +227,11 @@ export class AlchemyDriver implements ProvisionDriver {
 		return id && NUMERIC_ID.test(id) ? id : null;
 	}
 
-	/** v5 B4: the game's shared Firewall id; null on lookup failure. */
+	/**
+	 * v5 B4: the game's shared Firewall id (null = per-server Firewall). A
+	 * failed lookup throws (a retryable provider error) instead of moving
+	 * the server off the shared Firewall.
+	 */
 	async firewallFor(ctx: DriverContext): Promise<string | null> {
 		const { resolveGameFirewallId } = this.options;
 		if (!resolveGameFirewallId) {
@@ -237,10 +241,11 @@ export class AlchemyDriver implements ProvisionDriver {
 			const id = await resolveGameFirewallId(ctx.server.gameId);
 			return id && NUMERIC_ID.test(id) ? id : null;
 		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
 			ctx.log(
-				`Shared game Firewall lookup failed (${error instanceof Error ? error.message : String(error)}); keeping the server's own Firewall`
+				`Shared game Firewall lookup failed (${message}); retrying later`
 			);
-			return null;
+			throw error instanceof Error ? error : new Error(message);
 		}
 	}
 

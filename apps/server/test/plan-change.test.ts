@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import type { PolarClient } from "@alchemy/auth/lib/payments";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
@@ -14,7 +7,7 @@ import { ProvisionJob } from "@alchemy/db/models/provision-job.model";
 import mongoose from "mongoose";
 
 import { createGameServer, createTestApp, createUser } from "./helpers/app";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -47,13 +40,7 @@ beforeEach(async () => {
 	}
 });
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 const calls: { args: unknown; method: string }[] = [];
 let polarFails = false;

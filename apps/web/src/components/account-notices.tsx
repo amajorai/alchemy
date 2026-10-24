@@ -19,8 +19,9 @@ import { useCallback, useId, useState } from "react";
 import { toast } from "sonner";
 
 import {
+	CONSENT_BANNER_TEXT,
+	consentNotice,
 	consentPromptKind,
-	consentPromptNeeded,
 	deletionBannerText,
 	scheduledDeletion,
 } from "@/lib/account-data";
@@ -34,24 +35,63 @@ import { useAccount } from "@/lib/use-billing";
 /**
  * Account-wide notices for signed-in users: the re-consent dialog when the
  * legal version changed or was never accepted (v5 B6), and a banner while
- * the account is scheduled for deletion (v5 H7). Legal pages stay readable.
+ * the account is scheduled for deletion (v5 H7). The consent dialog can be
+ * dismissed for the session (a banner stays) and never shows on the legal,
+ * data export/deletion or support pages, so the user can always stop or
+ * delete servers and leave. The API still gates create and pay on consent.
  */
 export function AccountNotices() {
 	const { data: session } = authClient.useSession();
 	const account = useAccount(Boolean(session));
 	const pathname = usePathname();
+	const [dismissed, setDismissed] = useState(false);
+	const dismiss = useCallback(() => setDismissed(true), []);
+	const reopen = useCallback(() => setDismissed(false), []);
 	if (!(session && account.data)) {
 		return null;
 	}
 	const deletion = scheduledDeletion(account.data);
-	const onLegalPage = pathname.startsWith("/legal");
+	const notice = deletion
+		? null
+		: consentNotice({ account: account.data, dismissed, pathname });
 	return (
 		<>
 			{deletion ? <DeletionBanner text={deletionBannerText(deletion)} /> : null}
-			{!(deletion || onLegalPage) && consentPromptNeeded(account.data) ? (
-				<ConsentDialog kind={consentPromptKind(account.data)} />
+			{notice === "banner" ? <ConsentBanner onReview={reopen} /> : null}
+			{notice === "dialog" ? (
+				<ConsentDialog
+					kind={consentPromptKind(account.data)}
+					onDismiss={dismiss}
+				/>
 			) : null}
 		</>
+	);
+}
+
+function ConsentBanner({ onReview }: { onReview: () => void }) {
+	return (
+		<div className="border-b bg-muted/40" role="status">
+			<div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs sm:px-6">
+				<TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+				<span className="min-w-0 flex-1">
+					<span className="font-medium">Updated terms.</span>{" "}
+					{CONSENT_BANNER_TEXT}
+				</span>
+				<Link
+					className="font-medium underline underline-offset-2"
+					href={routes.legal("terms")}
+				>
+					Read the terms
+				</Link>
+				<button
+					className="font-medium underline underline-offset-2"
+					onClick={onReview}
+					type="button"
+				>
+					Review and accept
+				</button>
+			</div>
+		</div>
 	);
 }
 
@@ -78,7 +118,13 @@ function DeletionBanner({ text }: { text: string }) {
 	);
 }
 
-function ConsentDialog({ kind }: { kind: "updated" | "first" }) {
+function ConsentDialog({
+	kind,
+	onDismiss,
+}: {
+	kind: "updated" | "first";
+	onDismiss: () => void;
+}) {
 	const id = useId();
 	const router = useRouter();
 	const queryClient = useQueryClient();
@@ -103,10 +149,18 @@ function ConsentDialog({ kind }: { kind: "updated" | "first" }) {
 			},
 		});
 	}, [queryClient, router]);
-	// Not dismissible: creating or paying for servers needs consent (403 consent_required).
-	const ignoreClose = useCallback(() => undefined, []);
+	// Dismissing only defers: creating or paying still needs consent (403
+	// consent_required), and a banner stays until the user accepts.
+	const onOpenChange = useCallback(
+		(open: boolean) => {
+			if (!(open || accept.isPending)) {
+				onDismiss();
+			}
+		},
+		[accept.isPending, onDismiss]
+	);
 	return (
-		<AlertDialog onOpenChange={ignoreClose} open>
+		<AlertDialog onOpenChange={onOpenChange} open>
 			<AlertDialogContent>
 				<AlertDialogHeader>
 					<AlertDialogTitle>
@@ -147,9 +201,27 @@ function ConsentDialog({ kind }: { kind: "updated" | "first" }) {
 						have read the Privacy Policy and Refund Policy.
 					</label>
 				</div>
+				<p className="text-muted-foreground text-xs">
+					Don't want to accept?{" "}
+					<Link
+						className="underline underline-offset-2 hover:text-foreground"
+						href={routes.accountData}
+						onClick={onDismiss}
+					>
+						Manage or delete my account
+					</Link>
+					. You can still stop or delete servers without accepting.
+				</p>
 				<AlertDialogFooter>
 					<Button onClick={signOut} variant="ghost">
 						Sign out
+					</Button>
+					<Button
+						disabled={accept.isPending}
+						onClick={onDismiss}
+						variant="ghost"
+					>
+						Not now
 					</Button>
 					<Button disabled={!checked || accept.isPending} onClick={onAccept}>
 						{accept.isPending ? <Loader2 className="animate-spin" /> : null}

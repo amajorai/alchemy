@@ -12,9 +12,9 @@ import {
 	setProperties,
 	WorldManager,
 } from "../src/worlds";
-import { tempDir } from "./helpers";
+import { rootTestMode, tempDir } from "./helpers";
 
-const IS_ROOT = process.getuid?.() === 0;
+const IS_ROOT = rootTestMode();
 const MORE_THAN_ONE = /more than one/;
 const NO_LEVEL_DAT = /level\.dat/;
 const OWNER = IS_ROOT ? "1000:1000" : "";

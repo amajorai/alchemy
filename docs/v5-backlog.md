@@ -766,3 +766,8 @@ Lane 0 is merged into `packages/shared`. Everything is additive or optional, so 
    - Account export, then deletion.
    - An old-client WS (no `caps`) never receives `colossus`.
 5. M9/M10 testkit as scheduled.
+
+### 6.3 Follow-up notes (recorded after the v5 fix round)
+
+- **Waitlist notifier (not built yet).** Whatever sends "your plan/region is open" mail must set `notifiedAt` on every entry it mails (retention deletes entries `WAITLIST_RETENTION_DAYS` after `notifiedAt`; unnotified entries go after `WAITLIST_MAX_AGE_DAYS` without renewal). It must use double opt-in (confirm the address before the first marketing mail) and put an unsubscribe link in every mail; unsubscribing deletes the entry.
+- **Static IP in subscription mode is a two-step checkout.** The plan's checkout comes first; the add-on is a second checkout (`PATCH { staticIp: true }` answers 402 with its URL). Until it is paid the DTO carries `staticIpPending: true` and the web app shows "Complete Static IP checkout" on the success page and the Static IP card.

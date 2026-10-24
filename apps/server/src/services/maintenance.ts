@@ -7,6 +7,7 @@ import { createLogger, errorMessage } from "../lib/logger";
 import type { AppDeps } from "../types";
 import { purgeDueAccountDeletions } from "./account-deletion";
 import { logActivity } from "./activity";
+import { retryPendingTrialUpgrades } from "./plan-change";
 import { findUsers } from "./users";
 import { purgeNotifiedWaitlist } from "./waitlist";
 
@@ -88,7 +89,8 @@ export async function sendRetiredPlanNotices(
 type Chore = [name: string, run: () => Promise<unknown>];
 
 /**
- * v5 periodic chores: capacity alerts (B5), account purges (H7),
+ * v5 periodic chores: capacity alerts (B5), account purges and teardown
+ * retries (H7), paid trial upgrades whose plan change has to be retried,
  * retired-plan notices (B1) and waitlist retention. Each chore fails on
  * its own (logged).
  */
@@ -98,7 +100,19 @@ export class MaintenanceLoop {
 	private readonly chores: Chore[];
 	lastTickAt: Date | null = null;
 
-	constructor(deps: Pick<AppDeps, "capacity" | "config" | "email">) {
+	constructor(
+		deps: Pick<
+			AppDeps,
+			| "billing"
+			| "bus"
+			| "capacity"
+			| "config"
+			| "email"
+			| "hub"
+			| "queue"
+			| "store"
+		>
+	) {
 		this.chores = [
 			[
 				"capacity alerts",
@@ -107,7 +121,8 @@ export class MaintenanceLoop {
 						? deps.capacity.checkAlerts()
 						: Promise.resolve([]),
 			],
-			["account purge", () => purgeDueAccountDeletions()],
+			["account purge", () => purgeDueAccountDeletions(deps)],
+			["paid trial upgrades", () => retryPendingTrialUpgrades(deps)],
 			["retired plan notices", () => sendRetiredPlanNotices(deps)],
 			["waitlist retention", () => purgeNotifiedWaitlist()],
 		];

@@ -114,6 +114,8 @@ Billing checks:
 - Usage mode bills 60 minutes for a 10-minute wake.
 - The `static_ip` meter runs while the add-on is on.
 - A trial server stops at <Fact name="trialFreeHours" /> and never gets a Floating IP.
+- A usage account below the minimum gets one `gameserver.minimum` event after month
+  end, and the invoice totals <Fact name="usageMinimumMonthly" />.
 
 ## Stage 4: soak
 

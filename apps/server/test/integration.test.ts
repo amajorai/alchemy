@@ -1,11 +1,4 @@
-import {
-	afterAll,
-	beforeAll,
-	beforeEach,
-	describe,
-	expect,
-	test,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
 import {
@@ -29,7 +22,7 @@ import { ServerStore } from "../src/services/server-store";
 import { createAgentHooks } from "../src/tunnel/agent-hooks";
 import { TunnelHub } from "../src/tunnel/hub";
 import { createTunnelRoutes } from "../src/tunnel/route";
-import { startTestMongo, type TestMongo } from "./helpers/mongo";
+import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 
@@ -123,13 +116,7 @@ async function runQueue(worker: ProvisionerWorker): Promise<void> {
 	}
 }
 
-const itMongo = (name: string, fn: () => Promise<void>) =>
-	test(name, async () => {
-		if (!mongo) {
-			return;
-		}
-		await fn();
-	}, 60_000);
+const itMongo = mongoTest(() => mongo);
 
 describe("provisioner (mongo)", () => {
 	itMongo(

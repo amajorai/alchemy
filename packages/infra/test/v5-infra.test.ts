@@ -16,6 +16,7 @@ import {
 	customerBasePlan,
 	fetchControlPlaneCidrs,
 	readCustomerBaseInputs,
+	readCustomerWakerInputs,
 	resolveSshSources,
 } from "../src/customer-base";
 import { DOCS_PORT } from "../src/docs-site";
@@ -24,9 +25,11 @@ import {
 	LABEL_PREFIX as FIREWALL_LABEL_PREFIX,
 	fetchGameFirewallAttachments,
 	fetchGameFirewallIds,
+	fetchGameFirewallTargets,
 	formatGameFirewallIdsEnv,
 	GAME_FIREWALL_ROLE,
 	gameFirewallLabels,
+	healGameFirewalls,
 	parseGameFirewallIdsEnv,
 } from "../src/game-firewalls";
 import {
@@ -35,18 +38,21 @@ import {
 	gameFirewallRules,
 	gameServerPlan,
 	LABEL_PREFIX,
+	networkOnlyStableIpError,
 	readGameServerInputs,
 } from "../src/game-server";
 import type { FetchLike } from "../src/hetzner-api";
-import { HetznerApiError, hetznerGet, hetznerList } from "../src/hetzner-api";
+import {
+	HetznerApiError,
+	hetznerGet,
+	hetznerList,
+	hetznerPost,
+} from "../src/hetzner-api";
 import {
 	collectApiEnv,
 	collectWebEnv,
-	fetchExistingWakerTypes,
 	launchWarnings,
 	readPlatformInputs,
-	readWakerInputs,
-	resolveWakerNodes,
 } from "../src/platform";
 import {
 	API_PORT,
@@ -61,8 +67,18 @@ import {
 	WAKER_SERVER_TYPE_CANDIDATES,
 	ZONE_WAKER_LOCATION,
 } from "../src/server-types";
+import {
+	customerBaseOwnsWakers,
+	fetchExistingWakerTypes,
+	platformOwnsWakers,
+	readWakerInputs,
+	resolveWakerNodes,
+	zoneWakerLocations,
+} from "../src/wakers";
 
 const repoRoot = resolve(import.meta.dir, "../../..");
+const PLATFORM_TOKEN_ENV =
+	/PLATFORM_HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/;
 const source = (file: string) =>
 	readFileSync(join(import.meta.dir, "../src", file), "utf8");
 
@@ -118,8 +134,13 @@ describe("B4: shared game firewalls (CustomerBase)", () => {
 				"alchemy-game-cloud/role": "game-firewall",
 			});
 			expect(entry.rules).toEqual(
-				gameFirewallRules(GAMES[entry.gameId], ["10.0.0.1/32"])
+				gameFirewallRules(GAMES[entry.gameId], ["10.0.0.1/32"], {
+					extraPorts: [],
+					sftpEnabled: true,
+				})
 			);
+			// SFTP is open on every shared Firewall: no per-server Firewall for it.
+			expect(ruleKeys(entry.rules)).toContain(`tcp/${SFTP_PORT}`);
 		}
 		expect(CUSTOMER_BASE_STACK_NAME).toBe("CustomerBase");
 		expect(FIREWALL_LABEL_PREFIX).toBe(LABEL_PREFIX);
@@ -290,17 +311,18 @@ describe("B4: shared game firewalls (CustomerBase)", () => {
 		);
 	});
 
-	test("extra ports and SFTP get a small per-server Firewall next to the shared one", () => {
+	test("only extra ports get a small per-server Firewall next to the shared one", () => {
 		const plan = planFor({
 			GS_EXTRA_PORTS: "19132/udp,25565/tcp",
 			GS_FIREWALL_ID: "4711",
 			GS_SFTP_ENABLED: "1",
 		});
-		// 25565/tcp is already open on the shared Firewall; SSH/ICMP too.
-		expect(ruleKeys(plan.firewall?.rules ?? [])).toEqual([
-			"udp/19132",
-			`tcp/${SFTP_PORT}`,
-		]);
+		// 25565/tcp and SFTP are already open on the shared Firewall; SSH/ICMP too.
+		expect(ruleKeys(plan.firewall?.rules ?? [])).toEqual(["udp/19132"]);
+		// SFTP alone needs no per-server Firewall (account-wide limit of 50).
+		expect(
+			planFor({ GS_FIREWALL_ID: "4711", GS_SFTP_ENABLED: "1" }).firewall
+		).toBeNull();
 		expect(plan.firewall?.labels).toEqual(planFor().firewall?.labels);
 		expect(
 			extrasFirewallRules(GAMES.cs2, {
@@ -427,7 +449,7 @@ describe("B3/H2: GS_SERVER_TYPE and GS_IMAGE", () => {
 	});
 });
 
-describe("H5: one waker per network zone", () => {
+describe("H5: wakers per network zone", () => {
 	const token = "w".repeat(40);
 	const stock: HetznerServerTypesResponse = {
 		server_types: [
@@ -446,13 +468,38 @@ describe("H5: one waker per network zone", () => {
 		expect(ZONE_WAKER_LOCATION["eu-central"]).toBe("nbg1");
 	});
 
-	test("two wakers in one zone are refused", () => {
-		expect(() =>
+	test("a zone takes several wakers, one per location (20 Floating IPs per server)", () => {
+		expect(
 			readWakerInputs({
 				PLATFORM_WAKER_LOCATIONS: "nbg1,fsn1",
 				WAKER_TOKEN: token,
+			}).nodes.map((node) => node.location)
+		).toEqual(["nbg1", "fsn1"]);
+		expect(zoneWakerLocations("eu-central")[0]).toBe("nbg1");
+		expect(
+			readWakerInputs({
+				PLATFORM_WAKER_LOCATIONS: "eu-central:2,nbg1",
+				WAKER_TOKEN: token,
+			}).nodes.map((node) => node.location)
+		).toEqual(["nbg1", "fsn1"]);
+		expect(
+			readWakerInputs({
+				PLATFORM_WAKER_LOCATIONS: "eu-central:3",
+				WAKER_TOKEN: token,
+			}).nodes
+		).toHaveLength(3);
+		expect(() =>
+			readWakerInputs({
+				PLATFORM_WAKER_LOCATIONS: "eu-central:4",
+				WAKER_TOKEN: token,
 			})
-		).toThrow("network zone eu-central");
+		).toThrow("one waker per location");
+		expect(() =>
+			readWakerInputs({
+				PLATFORM_WAKER_LOCATIONS: "mars:2",
+				WAKER_TOKEN: token,
+			})
+		).toThrow("unknown network zone");
 	});
 
 	test("explicit type wins, an existing waker keeps its type, a new one gets stock", () => {
@@ -657,6 +704,246 @@ describe("B8: production wiring", () => {
 	});
 });
 
+describe("wakers live in the customer project (Floating IPs are project-scoped)", () => {
+	const token = "w".repeat(40);
+	const wakerEnv = {
+		PLATFORM_DOMAIN: "Example.com",
+		PLATFORM_SSH_ALLOWED_CIDRS: "203.0.113.0/24",
+		PLATFORM_SSH_KEYS: "ssh-ed25519 AAAA op",
+		PLATFORM_WAKER_LOCATIONS: "eu-central",
+		WAKER_TOKEN: token,
+	};
+
+	test("CustomerBase declares the waker Server, Firewall and unit; Platform only in a shared project", () => {
+		const customer = source("customer-base.ts");
+		expect(customer).toContain("yield* deployWaker(node, {");
+		expect(customer).toContain("token: inputs.token,");
+		const wakers = source("wakers.ts");
+		expect(wakers).toContain("Server(ids.server,");
+		expect(wakers).toContain("Firewall(ids.firewall,");
+		expect(wakers).toContain("wakerServiceFor(node.location)");
+		const platform = source("platform.ts");
+		expect(platform).not.toContain("Server(ids.server,");
+		expect(platform).toContain("const wakerNodes = inputs.wakersHere");
+	});
+
+	test("the workflow hands CustomerBase the waker inputs, retries it and heals the Firewalls", () => {
+		const workflow = readFileSync(
+			join(repoRoot, ".github/workflows/platform.yml"),
+			"utf8"
+		);
+		const step = workflow.slice(
+			workflow.indexOf("- name: alchemy deploy CustomerBase")
+		);
+		expect(step).toMatch(PLATFORM_TOKEN_ENV);
+		expect(step).toContain("PLATFORM_SSH_ALLOWED_CIDRS:");
+		expect(step).toContain("for attempt in 1 2; do");
+		expect(step).toContain("bun scripts/heal-game-firewalls.ts");
+		// Job-level env every step (CustomerBase included) inherits.
+		for (const name of [
+			"WAKER_TOKEN",
+			"PLATFORM_WAKER_LOCATIONS",
+			"PLATFORM_WAKER_SERVER_TYPE",
+			"PLATFORM_DOMAIN",
+			"PLATFORM_SSH_KEYS",
+		]) {
+			expect(workflow).toContain(`      ${name}: \${{`);
+		}
+	});
+
+	test("ownership follows the projects: exactly one stack declares the wakers", () => {
+		// Separate customer project (production): CustomerBase.
+		expect(
+			platformOwnsWakers({ HCLOUD_TOKEN: "p", PROVISIONER_HCLOUD_TOKEN: "c" })
+		).toBe(false);
+		expect(
+			customerBaseOwnsWakers({ HCLOUD_TOKEN: "c", PLATFORM_HCLOUD_TOKEN: "p" })
+		).toBe(true);
+		// One project: Platform.
+		expect(platformOwnsWakers({ HCLOUD_TOKEN: "p" })).toBe(true);
+		expect(
+			platformOwnsWakers({ HCLOUD_TOKEN: "p", PROVISIONER_HCLOUD_TOKEN: "p" })
+		).toBe(true);
+		expect(
+			customerBaseOwnsWakers({ HCLOUD_TOKEN: "p", PLATFORM_HCLOUD_TOKEN: "p" })
+		).toBe(false);
+	});
+
+	test("the Platform stack does not deploy wakers when the tokens differ, and says so", () => {
+		const split = readPlatformInputs({
+			...platformEnv,
+			...wakerEnv,
+			PROVISIONER_HCLOUD_TOKEN: "customer",
+		});
+		expect(split.wakersHere).toBe(false);
+		expect(split.warnings.join("\n")).toContain("CustomerBase");
+		const shared = readPlatformInputs({ ...platformEnv, ...wakerEnv });
+		expect(shared.wakersHere).toBe(true);
+		expect(shared.warnings.join("\n")).not.toContain(
+			"the wakers are deployed by the CustomerBase stack"
+		);
+	});
+
+	test("CustomerBase waker inputs: API host, keys and the runner's SSH sources", () => {
+		const inputs = readCustomerWakerInputs({
+			...wakerEnv,
+			HCLOUD_TOKEN: "customer",
+			PLATFORM_HCLOUD_TOKEN: "platform",
+		});
+		expect(inputs).toEqual({
+			apiHost: "api.example.com",
+			authorizedKeys: ["ssh-ed25519 AAAA op"],
+			configured: [],
+			inputs: {
+				nodes: [{ location: "nbg1", serverType: "cx23" }],
+				token,
+			},
+			sshAllowedCidrs: ["203.0.113.0/24"],
+		});
+		expect(
+			readCustomerWakerInputs({
+				...wakerEnv,
+				HCLOUD_TOKEN: "c",
+				PLATFORM_API_HOST: "api.other.dev",
+			})?.apiHost
+		).toBe("api.other.dev");
+		// Same project: the Platform stack owns them.
+		expect(
+			readCustomerWakerInputs({
+				...wakerEnv,
+				HCLOUD_TOKEN: "p",
+				PLATFORM_HCLOUD_TOKEN: "p",
+			})
+		).toBeNull();
+		expect(readCustomerWakerInputs({ HCLOUD_TOKEN: "c" })).toBeNull();
+		expect(() =>
+			readCustomerWakerInputs({
+				...wakerEnv,
+				HCLOUD_TOKEN: "c",
+				PLATFORM_DOMAIN: "",
+			})
+		).toThrow("PLATFORM_API_HOST");
+		expect(() =>
+			readCustomerWakerInputs({
+				...wakerEnv,
+				HCLOUD_TOKEN: "c",
+				PLATFORM_SSH_ALLOWED_CIDRS: "nope",
+			})
+		).toThrow("not a CIDR");
+		expect(readCustomerBaseInputs({ HCLOUD_TOKEN: "c" }).wakers).toBeNull();
+	});
+});
+
+describe("CustomerBase vs concurrent game deploys", () => {
+	const firewalls = {
+		firewalls: [
+			{
+				applied_to: [
+					{ server: { id: 7 }, type: "server" },
+					{ server: { id: 99 }, type: "server" },
+				],
+				id: 30,
+				labels: { "alchemy-game-cloud/game": "cs2" },
+			},
+			{ applied_to: [], id: 12, labels: { "alchemy-game-cloud/game": "tf2" } },
+		],
+		meta: { pagination: { next_page: null } },
+	};
+	const servers = {
+		meta: { pagination: { next_page: null } },
+		servers: [
+			{ id: 7, labels: { "alchemy-game-cloud/game": "cs2" } },
+			// Created/woken but not attached yet: kept, never detached.
+			{ id: 8, labels: { "alchemy-game-cloud/game": "cs2" } },
+			{ id: 9, labels: { "alchemy-game-cloud/game": "tf2" } },
+			{ id: 1, labels: { "alchemy-game-cloud/role": "waker" } },
+		],
+	};
+
+	test("applyTo keeps attached servers that exist plus every labelled game server", async () => {
+		const targets = await fetchGameFirewallTargets({
+			fetch: fakeFetch({ "/v1/firewalls": firewalls, "/v1/servers": servers }),
+			token: "customer",
+		});
+		// 99 was deleted (hibernated) since: applying to it would 404.
+		expect(targets).toEqual({ cs2: [7, 8], tf2: [9] });
+		expect(source("customer-base.ts")).toContain(
+			"return fetchGameFirewallTargets({ token });"
+		);
+	});
+
+	test("the heal re-applies a shared Firewall to labelled servers that lost it", async () => {
+		const posts: { body: unknown; url: string }[] = [];
+		const result = await healGameFirewalls({
+			fetch: (input, init) => {
+				if (init?.method === "POST") {
+					posts.push({ body: JSON.parse(init.body ?? "null"), url: input });
+					return Promise.resolve(Response.json({ action: { id: 1 } }));
+				}
+				return fakeFetch({
+					"/v1/firewalls": firewalls,
+					"/v1/servers": servers,
+				})(input, init);
+			},
+			token: "customer",
+		});
+		expect(result).toEqual({ applied: ["cs2:8", "tf2:9"], failed: [] });
+		expect(posts.map((post) => new URL(post.url).pathname)).toEqual([
+			"/v1/firewalls/30/actions/apply_to_resources",
+			"/v1/firewalls/12/actions/apply_to_resources",
+		]);
+		expect(posts[0]?.body).toEqual({
+			apply_to: [{ server: { id: 8 }, type: "server" }],
+		});
+	});
+});
+
+describe("GS_NETWORK_ONLY: a network job never replaces the VM", () => {
+	test("a Static IP toggle on a running server fails the network job", () => {
+		const base = { networkOnly: true, running: true };
+		expect(
+			networkOnlyStableIpError({ ...base, declared: true, deployed: false })
+		).toContain("must not replace the VM");
+		expect(
+			networkOnlyStableIpError({ ...base, declared: false, deployed: true })
+		).toContain("has Floating IP");
+		expect(
+			networkOnlyStableIpError({ ...base, declared: true, deployed: true })
+		).toBeNull();
+		// Not a network job, or hibernated: the toggle applies normally.
+		expect(
+			networkOnlyStableIpError({
+				declared: true,
+				deployed: false,
+				networkOnly: false,
+				running: true,
+			})
+		).toBeNull();
+		expect(
+			networkOnlyStableIpError({
+				declared: true,
+				deployed: false,
+				networkOnly: true,
+				running: false,
+			})
+		).toBeNull();
+		expect(readGameServerInputs(javaEnv).options.networkOnly).toBe(false);
+		expect(
+			readGameServerInputs({ ...javaEnv, GS_NETWORK_ONLY: "true" }).options
+				.networkOnly
+		).toBe(true);
+		expect(source("game-server.ts")).toContain(
+			"yield* assertNetworkOnlyKeepsVm(inputs);"
+		);
+	});
+
+	test("the Floating IP is part of the VM userData (why the backstop exists)", () => {
+		expect(source("game-server.ts")).toContain(
+			"gameServerUserData({ ...hostOptions, floatingIpv4: ip })"
+		);
+	});
+});
+
 describe("Hetzner API client", () => {
 	test("follows pagination and sends the token", async () => {
 		const seen: string[] = [];
@@ -674,6 +961,39 @@ describe("Hetzner API client", () => {
 		});
 		expect(items).toEqual([{ id: 1 }, { id: 2 }]);
 		expect(seen[1]).toContain("page=2");
+	});
+
+	test("POST sends a JSON body and the token", async () => {
+		const seen: { init: unknown; url: string }[] = [];
+		await hetznerPost(
+			"/firewalls/1/actions/apply_to_resources",
+			{
+				fetch: (url, init) => {
+					seen.push({ init, url });
+					return Promise.resolve(Response.json({}));
+				},
+				token: "t",
+			},
+			{ a: 1 }
+		);
+		expect(seen[0]?.init).toMatchObject({
+			body: '{"a":1}',
+			headers: { Authorization: "Bearer t" },
+			method: "POST",
+		});
+		await expect(
+			hetznerPost(
+				"/x",
+				{
+					fetch: () => Promise.resolve(new Response("nope", { status: 422 })),
+					token: "t",
+				},
+				{}
+			)
+		).rejects.toThrow("422");
+		await expect(hetznerPost("/x", { token: "" }, {})).rejects.toThrow(
+			"token is required"
+		);
 	});
 
 	test("errors carry the status; a token is required", async () => {

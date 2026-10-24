@@ -10,6 +10,7 @@ import {
 import {
 	getPlan,
 	STATIC_IP_ADDON,
+	USAGE_MINIMUM_EVENT_NAME,
 	USAGE_MINIMUM_MONTHLY_CENTS,
 	usageRateCents,
 } from "@alchemy/shared/plans";
@@ -19,8 +20,6 @@ import { createLogger, errorMessage } from "../lib/logger";
 
 const log = createLogger("billing.usage-minimum");
 
-/** Polar event carrying a month's shortfall (`metadata.cents`). */
-export const USAGE_MINIMUM_EVENT_NAME = "gameserver.minimum";
 /** A month is settled this long after it ended (late meter ticks). */
 export const SETTLE_AFTER_MONTH_END_MS = 60 * 60_000;
 /** Shortfall rows ingested per call. */
