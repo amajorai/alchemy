@@ -32,7 +32,7 @@ import {
 	parseConnectReject,
 	parseInfoReply,
 } from "../src/protocols/source";
-import { Waker } from "../src/waker";
+import { UDP_REPLIES_PER_SOURCE_PER_SECOND, Waker } from "../src/waker";
 
 const JAVA_IP = "127.0.0.2";
 const TF2_IP = "127.0.0.3";
@@ -166,6 +166,8 @@ async function udpExchange(
 
 describe("waker over real sockets", () => {
 	const control = new FakeControl(assignments, 5);
+	/** The reply limiters' clock: real time until a test freezes it. */
+	let frozenNow: number | null = null;
 	const waker = new Waker({
 		addresses: null,
 		bindPort: () => 0,
@@ -177,6 +179,7 @@ describe("waker over real sockets", () => {
 			{ port: 27_015, protocol: "udp" },
 			{ port: 27_020, protocol: "udp" },
 		],
+		now: () => frozenNow ?? Date.now(),
 		pollIntervalSeconds: 3600,
 		tcpHostname: "0.0.0.0",
 	});
@@ -239,9 +242,12 @@ describe("waker over real sockets", () => {
 		// The waker re-polls after the wake and sees "waking"; a second
 		// login still gets the disconnect but never POSTs again.
 		await waitFor(() => waker.registry.byIp(JAVA_IP)?.state === "waking");
+		const suppressed = waker.stats.wakesSuppressed;
 		const second = await tcpExchange(JAVA_IP, javaPort(), [login]);
 		expect(second.closed).toBe(true);
-		await sleep(100);
+		// The wake decision is made synchronously before the waker closes the
+		// connection, so by now the debounced attempt has been counted.
+		expect(waker.stats.wakesSuppressed).toBe(suppressed + 1);
 		expect(wakesFor(JAVA_IP)).toHaveLength(1);
 	});
 
@@ -256,7 +262,7 @@ describe("waker over real sockets", () => {
 		expect(readJavaString(reply?.payload as Uint8Array)).toContain(
 			JAVA_DISABLED_TEXT
 		);
-		await sleep(100);
+		// Any wake would have been requested (synchronously) before the reply.
 		expect(wakesFor(DISABLED_IP)).toHaveLength(0);
 	});
 
@@ -359,8 +365,9 @@ describe("waker over real sockets", () => {
 		expect(wakesFor(BEDROCK_IP)[0]?.reason).toBe("raknet_connect");
 	});
 
-	test("UDP replies are rate limited per source", async () => {
+	test("UDP replies are rate limited per source: burst, then refill", async () => {
 		const port = waker.udpPort(TF2_IP, 27_015) as number;
+		let received = 0;
 		const client = await Bun.udpSocket({
 			binaryType: "uint8array",
 			socket: {
@@ -369,15 +376,44 @@ describe("waker over real sockets", () => {
 				},
 			},
 		});
-		let received = 0;
-		for (let i = 0; i < 60; i += 1) {
-			client.send(buildInfoRequest(), port, TF2_IP);
+		const handled = () =>
+			waker.stats.udpReplies + waker.stats.udpRepliesLimited;
+		const burst = async (count: number) => {
+			const start = handled();
+			for (let i = 0; i < count; i += 1) {
+				client.send(buildInfoRequest(), port, TF2_IP);
+			}
+			await waitFor(() => handled() === start + count);
+		};
+		try {
+			// Frozen clock well past every earlier reply: the bucket is full.
+			frozenNow = Date.now() + 60_000;
+			const replies = waker.stats.udpReplies;
+			const limited = waker.stats.udpRepliesLimited;
+			await burst(60);
+			expect(waker.stats.udpReplies - replies).toBe(
+				UDP_REPLIES_PER_SOURCE_PER_SECOND
+			);
+			expect(waker.stats.udpRepliesLimited - limited).toBe(
+				60 - UDP_REPLIES_PER_SOURCE_PER_SECOND
+			);
+			// Nothing refills while the clock stands still.
+			await burst(5);
+			expect(waker.stats.udpReplies - replies).toBe(
+				UDP_REPLIES_PER_SOURCE_PER_SECOND
+			);
+			// Half a second refills half the per-second rate.
+			frozenNow += 500;
+			await burst(20);
+			expect(waker.stats.udpReplies - replies).toBe(
+				UDP_REPLIES_PER_SOURCE_PER_SECOND * 1.5
+			);
+			await waitFor(() => received === waker.stats.udpReplies - replies);
+		} finally {
+			client.close();
+			// Leave the clock frozen far enough ahead that later tests have tokens.
+			frozenNow = (frozenNow ?? Date.now()) + 10_000;
 		}
-		await sleep(300);
-		client.close();
-		// 20 burst (+ a few refilled while sending), never all 60.
-		expect(received).toBeGreaterThan(0);
-		expect(received).toBeLessThan(40);
 	});
 
 	test("assignment changes open and close sockets; failed polls keep the list", async () => {

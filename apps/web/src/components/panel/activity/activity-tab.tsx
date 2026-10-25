@@ -34,6 +34,7 @@ import {
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 
 import { usePanel } from "../panel-context";
+import { CrashesCard } from "./crashes-card";
 
 function dayLabel(iso: string): string {
 	const date = new Date(iso);
@@ -200,34 +201,37 @@ export function ActivityTab() {
 	}
 
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Activity</CardTitle>
-				<CardDescription>
-					Audit log of everything that happened to this server.
-				</CardDescription>
-				<CardAction className="flex items-center gap-1">
-					<Input
-						aria-label="Filter activity"
-						className="hidden h-8 w-48 sm:block"
-						onChange={onFilter}
-						placeholder="Filter"
-						value={filter}
-					/>
-					<Button
-						aria-label="Refresh"
-						disabled={query.isFetching}
-						onClick={onRefresh}
-						size="icon-sm"
-						variant="ghost"
-					>
-						<RefreshCw
-							className={query.isFetching ? "animate-spin" : undefined}
+		<div className="space-y-4">
+			<CrashesCard />
+			<Card>
+				<CardHeader>
+					<CardTitle>Activity</CardTitle>
+					<CardDescription>
+						Audit log of everything that happened to this server.
+					</CardDescription>
+					<CardAction className="flex items-center gap-1">
+						<Input
+							aria-label="Filter activity"
+							className="hidden h-8 w-48 sm:block"
+							onChange={onFilter}
+							placeholder="Filter"
+							value={filter}
 						/>
-					</Button>
-				</CardAction>
-			</CardHeader>
-			<CardContent>{body}</CardContent>
-		</Card>
+						<Button
+							aria-label="Refresh"
+							disabled={query.isFetching}
+							onClick={onRefresh}
+							size="icon-sm"
+							variant="ghost"
+						>
+							<RefreshCw
+								className={query.isFetching ? "animate-spin" : undefined}
+							/>
+						</Button>
+					</CardAction>
+				</CardHeader>
+				<CardContent>{body}</CardContent>
+			</Card>
+		</div>
 	);
 }

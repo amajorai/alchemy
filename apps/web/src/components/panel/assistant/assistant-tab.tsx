@@ -44,7 +44,8 @@ import {
 	Sparkles,
 	Square,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { defaultRehypePlugins, Streamdown } from "streamdown";
 
 import { api } from "@/lib/api";
@@ -177,6 +178,30 @@ function SuggestionButton({
 	);
 }
 
+/** Max characters of a `?prompt=` prefill (the textarea's own limit). */
+const PROMPT_MAX_CHARS = 8000;
+
+/**
+ * Prefills the input from `?prompt=` (v7 P1 "Explain with assistant") and
+ * drops the param so a reload doesn't prefill again. Never sends by itself.
+ */
+function PromptPrefill({ onPrompt }: { onPrompt: (prompt: string) => void }) {
+	const searchParams = useSearchParams();
+	const router = useRouter();
+	const pathname = usePathname();
+	const prompt = searchParams.get("prompt");
+	useEffect(() => {
+		if (!prompt) {
+			return;
+		}
+		onPrompt(prompt.slice(0, PROMPT_MAX_CHARS));
+		router.replace(pathname as Parameters<typeof router.replace>[0], {
+			scroll: false,
+		});
+	}, [onPrompt, pathname, prompt, router]);
+	return null;
+}
+
 export function AssistantTab() {
 	const { server, game } = usePanel();
 	const [input, setInput] = useState("");
@@ -261,6 +286,9 @@ export function AssistantTab() {
 
 	return (
 		<MessageScrollerProvider>
+			<Suspense fallback={null}>
+				<PromptPrefill onPrompt={setInput} />
+			</Suspense>
 			<div className="flex h-[70vh] min-h-[28rem] flex-col rounded-xl border">
 				<header className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
 					<div className="flex min-w-0 items-center gap-2">

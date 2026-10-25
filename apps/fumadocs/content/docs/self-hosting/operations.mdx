@@ -1,6 +1,6 @@
 ---
 title: Operations & troubleshooting
-description: Day-two tasks such as health checks, releases, image updates, logs, stuck jobs, unreachable agents, costs and cleaning up orphaned resources.
+description: Day-two tasks such as health checks, releases, image updates, logs, stuck jobs, unreachable agents, rotating secrets, costs and cleaning up orphaned resources.
 icon: Wrench
 ---
 
@@ -246,6 +246,137 @@ secret (`POLAR_WEBHOOK_SECRET`) and that `order.paid` and `subscription.*` event
 enabled. Polar's dashboard shows delivery attempts.
 </Accordion>
 </Accordions>
+
+## Rotating secrets
+
+Rotate a secret right away when it may have leaked (a laptop lost, a log shared,
+a former operator), and practise each rotation once on staging. All examples set
+API variables through the Platform stack (`PLATFORM_API_ENV_<NAME>`) and then run
+a Platform deploy:
+
+```bash
+bun packages/infra/node_modules/alchemy/bin/cli.js deploy --config alchemy.run.ts --stage prod --yes
+```
+
+| Secret | Downtime | Users notice |
+| --- | --- | --- |
+| [`BETTER_AUTH_SECRET`](#better_auth_secret) | None | Everyone signs in again |
+| [`WAKER_TOKEN`](#waker_token) | None | Nothing |
+| [`HCLOUD_TOKEN`](#hcloud_token) | Provisioning pauses for the deploy | Nothing |
+| [`POLAR_WEBHOOK_SECRET`](#polar_webhook_secret) | Webhooks fail for a few minutes; Polar retries them | Nothing |
+| [`RESEND_API_KEY`](#resend_api_key) | Emails fail between revoking and deploying | Possibly a delayed email |
+
+### BETTER_AUTH_SECRET
+
+The platform secret signs session cookies, and seals notification destinations,
+webhook signing secrets, two-factor secrets and other stored secrets. Since v7
+it is a **keyring**: `BETTER_AUTH_SECRETS` lists versioned secrets, newest first.
+The first one signs and seals; the others only open what they sealed earlier.
+Without `BETTER_AUTH_SECRETS`, `BETTER_AUTH_SECRET` acts as version `0`.
+
+1. Generate the new secret: `openssl rand -hex 32`.
+2. Set the keyring with the new secret first and keep the old one:
+
+   ```bash
+   export PLATFORM_API_ENV_BETTER_AUTH_SECRETS="1:<new>,0:<old BETTER_AUTH_SECRET>"
+   ```
+
+   Keep `BETTER_AUTH_SECRET` as it is: it stays the fallback for data sealed
+   before v7. Deploy.
+3. Check how much data is still sealed with the old key, then re-seal it with
+   the current one (the command prints the counts per key version and the next
+   value for `BETTER_AUTH_SECRETS`):
+
+   ```bash
+   bun apps/server/src/cli/rotate-platform-secret.ts --dry-run
+   bun apps/server/src/cli/rotate-platform-secret.ts --reseal
+   ```
+
+   Notification channels are also re-sealed lazily after each successful
+   delivery.
+4. When the dry run reports nothing left on the old version, drop it from the
+   keyring and deploy again. Remove a leaked key as soon as the re-seal is done.
+
+Generated runtime fallbacks, such as RCON passwords the platform derived for a
+server, come from the **oldest** configured secret (or `RUNTIME_SECRET_VERSION`),
+so they don't change during a rotation. Keep that version in the keyring for as
+long as servers use those fallbacks, or set explicit values for them first.
+
+<Callout type="warn" title="Rotation signs everyone out">
+  Better Auth 1.7 verifies session cookies only with the current secret (the
+  older entries are used to decrypt, not to verify signatures). After the
+  deploy, every web, mobile and extension session is invalid and users have to
+  sign in again; their accounts, two-factor settings and API keys are not
+  affected. Rotate at a quiet time and post a short note on the
+  [status page](/docs/status) if you rotate without a leak.
+</Callout>
+
+### WAKER_TOKEN
+
+The master `WAKER_TOKEN` derives every waker's token. Since v7 the API accepts the
+previous master token during a rotation, so wakers never get a `401` and the
+auth-failure limiter is never tripped.
+
+1. Generate a new token: `openssl rand -hex 32`.
+2. Set both on the Platform deploy:
+
+   ```bash
+   export PLATFORM_API_ENV_WAKER_TOKEN_PREVIOUS=<old WAKER_TOKEN>
+   export WAKER_TOKEN=<new>
+   ```
+
+3. Deploy the Platform stack. The API restarts accepting both tokens, and every
+   waker gets its new derived token through its Service environment (the VM is
+   not replaced). A waker still on the old token gets the `x-waker-token-stale`
+   response header and logs "control plane is rotating WAKER_TOKEN; redeploy
+   the platform stack" once.
+4. Watch `alchemy_waker_auth_previous_total` on
+   [`/internal/metrics`](/docs/self-hosting/observability#metrics). When it stops
+   growing for every location (a few minutes after the deploy), no waker uses the
+   old token any more.
+5. Unset `PLATFORM_API_ENV_WAKER_TOKEN_PREVIOUS` and deploy again.
+
+If the counter keeps growing for a location, that waker didn't get its new
+environment: redeploy the Platform stack, or check the waker's journal.
+
+### HCLOUD_TOKEN
+
+There are two tokens: `PROVISIONER_HCLOUD_TOKEN` (the customer project, the
+API's `HCLOUD_TOKEN`) and `PLATFORM_HCLOUD_TOKEN` / the deploy's `HCLOUD_TOKEN`
+(the platform project).
+
+1. In the Hetzner Cloud console, create a new **Read & Write** API token in the
+   same project. Don't delete the old one yet.
+2. Set the new value (`PROVISIONER_HCLOUD_TOKEN` for the customer project, or the
+   platform token in your deploy environment) and deploy the Platform stack. The
+   API drains running provision jobs first
+   ([graceful drain](#releases-and-graceful-drain)), so nothing is cut off.
+3. Run one provisioning action (a wake or a test server) and check
+   `/health/ready`.
+4. Delete the old token in the Hetzner console.
+
+### POLAR_WEBHOOK_SECRET
+
+Polar signs webhooks with one secret, so there is a short window where
+signatures fail.
+
+1. In the Polar dashboard, regenerate the webhook secret of the endpoint
+   `https://api.<domain>/api/auth/polar/webhooks`.
+2. Immediately set `PLATFORM_API_ENV_POLAR_WEBHOOK_SECRET` and deploy.
+3. Webhooks that arrive in between are rejected and Polar retries them with
+   backoff, so no order or subscription change is lost. Check the endpoint's
+   delivery log in Polar afterwards and redeliver anything still failed.
+
+Rotate `POLAR_ACCESS_TOKEN` the same way as `HCLOUD_TOKEN`: create a new token,
+deploy, then revoke the old one.
+
+### RESEND_API_KEY
+
+1. Create a new API key in Resend (sending access for your domain).
+2. Set `PLATFORM_API_ENV_RESEND_API_KEY` and deploy.
+3. Revoke the old key. Emails sent between revoking and the deploy fail; the
+   notifier retries notification emails, and users can request verification and
+   reset emails again.
 
 ## Costs (Hetzner)
 

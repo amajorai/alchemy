@@ -18,7 +18,12 @@
  * Ctrl+C stops everything; local game servers are respawned by the API's
  * recovery on the next start.
  */
-import { createWriteStream, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+	createWriteStream,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { REPO_ROOT } from "../stack/config";
@@ -48,6 +53,7 @@ import { envValues, isPlaceholder } from "./env-file";
 
 const API_READY_TIMEOUT_MS = 120_000;
 const WEB_READY_TIMEOUT_MS = 300_000;
+const URL_CREDENTIALS = /\/\/[^@/]*@/;
 const ADMIN_EMAIL_SEPARATOR = /[\s,]+/;
 
 const serverDir = join(REPO_ROOT, "apps", "server");
@@ -194,7 +200,7 @@ async function assertPortsFree(): Promise<void> {
 async function startDatabase(): Promise<string> {
 	const external = process.env.DEV_MONGO_URL?.trim();
 	if (external) {
-		say(`using DEV_MONGO_URL (${external.replace(/\/\/[^@/]*@/, "//***@")})`);
+		say(`using DEV_MONGO_URL (${external.replace(URL_CREDENTIALS, "//***@")})`);
 		return external;
 	}
 	mongo = await startMongo(
@@ -257,7 +263,11 @@ async function main(): Promise<void> {
 		}),
 		name: "api",
 	});
-	await waitOrFail(`${DEV_API_URL}/health/live`, API_READY_TIMEOUT_MS, "the API");
+	await waitOrFail(
+		`${DEV_API_URL}/health/live`,
+		API_READY_TIMEOUT_MS,
+		"the API"
+	);
 	say(`api ready on ${DEV_API_URL}`);
 
 	launch({

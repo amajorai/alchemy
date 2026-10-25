@@ -158,7 +158,7 @@ export interface AgentHooksDeps {
 	/** v4 observers (metrics, agent requests). */
 	observers?: AgentHookObservers;
 	queue: JobQueue;
-	/** Platform secret for generated-secret fallbacks (v3 H1, BETTER_AUTH_SECRET). */
+	/** Platform secret for generated-secret fallbacks (v3 H1; v7: `config.runtimeSecret`). */
 	secret?: string | null;
 	store: ServerStore;
 	/** Offline grace before a running server is marked unreachable (default 3 heartbeats). */

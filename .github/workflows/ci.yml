@@ -2,7 +2,12 @@ name: CI
 
 # v5 B9: repo-wide checks that FAIL CLOSED.
 #
-# - lint:       `bunx ultracite check` (Biome) over the whole repo.
+# - lint:       `bunx ultracite check` (Biome) over the whole repo, plus the
+#               repository drift checks (v7): the generated API reference is
+#               current, every env var is documented and every documented
+#               one exists (scripts/check-env-docs.ts, M14), and the count of
+#               fixed sleeps in tests stays within scripts/test-sleep-budget.json
+#               (M9).
 # - typecheck:  every package's TypeScript check.
 # - unit:       every package's unit suite. MongoDB is REQUIRED: a gate
 #               starts mongod first and the job fails if it cannot, and a
@@ -14,8 +19,10 @@ name: CI
 #               skipped test fails the job (REQUIRE_ROOT_TESTS=1).
 # - build:      server, web, extension and docs builds.
 # - coverage:   lcov for server, agent, shared and web plus a summary table
-#               (v6 TEST-4). Informational only: continue-on-error, never a
-#               required check.
+#               (v6 TEST-4) with the v7 floors table (totals without the
+#               excluded files of packages/e2e/src/ci/coverage-floors.json).
+#               Informational only: continue-on-error, never a required
+#               check. `bun run coverage` runs the same suites locally.
 #
 # Runners are pinned to ubuntu-24.04 (not ubuntu-latest) and every action is
 # on a Node 24 major; Dependabot (.github/dependabot.yml) proposes bumps
@@ -64,6 +71,12 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bunx ultracite check
+      - name: API reference is current
+        run: bun scripts/generate-api-reference.ts --check
+      - name: Env docs match the schemas (check-env-docs)
+        run: bun scripts/check-env-docs.ts
+      - name: Fixed sleeps within the budget (test-sleep-budget)
+        run: bun test ./scripts/test-sleep-budget.test.ts
 
   typecheck:
     runs-on: ubuntu-24.04
@@ -110,7 +123,7 @@ jobs:
           - { name: infra, dir: packages/infra, cmd: "bun test", mongo: false }
           - { name: shared, dir: packages/shared, cmd: "bun run test", mongo: false }
           - { name: docs, dir: apps/fumadocs, cmd: "bun test", mongo: false }
-          - { name: e2e-stack, dir: packages/e2e, cmd: "bun test src", mongo: false }
+          - { name: e2e-stack, dir: packages/e2e, cmd: "bun test src", mongo: true }
           - { name: scripts, dir: ., cmd: "bun test ./scripts", mongo: false }
     name: unit (${{ matrix.name }})
     steps:

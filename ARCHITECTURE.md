@@ -375,6 +375,110 @@ entries carry the client IP (same trusted-proxy logic as the rate limiter) and
 user agent (≤ 512 chars), visible only to the actor and the server owner and
 unset after `ACTIVITY_IP_RETENTION_DAYS` (90) by a daily, lease-guarded sweep.
 
+## v7 product polish and platform trust
+
+**Compatibility.** Everything is additive: the agent advertises `crash-report`
+and `fs-search` in `hello.features`; `GameServerDto.lastCrash` and
+`FleetAgentDto.hostKeyFingerprint` are optional; the `state` event's
+`crashReport` is optional; schedule templates are client-only data over the
+existing schedule routes. Older agents never get `fs.search` (the route answers
+`409 agent_outdated`) and send crash events without a report; older clients
+ignore the new fields. The contract is pinned by
+`packages/shared/src/v7-contract.test.ts`.
+
+**Crash incidents (P1).** On the transition to `crashed` (and on giving up in a
+crash loop) an agent with `crash-report` looks for the newest
+`crash-reports/crash-*.txt` or `hs_err_pid*.log` written in the last 5 minutes,
+reads at most 64 KiB as the game uid without following symlinks out of the data
+dir (bounded by a 2 s timeout so the state event is never delayed) and attaches
+`crashReport { path, excerpt, truncated }`. `tunnel/agent-hooks.ts` stores a
+`CrashIncident` (`packages/db`; TTL 30 days, at most 20 per server): the last
+200 console lines from the ring and the excerpt, both through `redactSecrets`,
+and `matchCrashSignatures(...)` over them (`CRASH_SIGNATURES` in
+`@alchemy/shared/crashes`: out of memory, Java version, missing mod dependency,
+mod load failure, port in use, corrupted world, EULA, disk full, Steam
+validation; ids are never reused). A crash within 10 minutes with the same
+signature set folds into the previous incident (`occurrences`+1, state
+`crash_loop`). `server.crashed`/`server.crash_loop` notifications append
+`crashCauseSuffix(ids)`. Clients get `lastCrash` (a `CrashSummaryDto`, only with
+`console.read`) and `GET /api/servers/:id/crashes`; the web panel shows a banner
+for 6 h with an action button per signature (`plan`, `version`, `mods`, `ports`,
+`files`, `settings`), a crashes list on the Activity tab and "Explain with
+assistant", which prefills `explainCrashPrompt(id)` for the AI tool
+`readCrashIncident`. The native app shows the summary read-only.
+
+**File search (P7).** `fs.search` (feature `fs-search`) walks breadth-first
+from `root` as the game uid with `lstat` only, skipping `FILE_SEARCH_SKIP_DIRS`;
+names match with `fileNameMatcher` (substring, or an anchored `*`/`?` glob),
+content is a literal line match in text files up to `maxFileBytes` (binary sniff
+of the first 8 KiB, `isContentSearchSkipped` extensions), at most 5 matches per
+file with `searchPreview`. It stops at `maxResults`, 20 000 entries or 5 s with
+`truncated: true`, and is allowed while the agent is shutting down (read-only).
+`GET /api/servers/:id/files/search` [files.read] charges the `files` limiter and
+uses a 20 s RPC timeout; the AI tool `searchFiles` uses the same RPC.
+
+**Schedule templates (P2) and console tools (P5).** `SCHEDULE_TEMPLATES` turns
+a server context (game, time zone, trial, offsite availability) into
+`CreateScheduleInput` drafts that the web editor prefills; the user reviews and
+saves through the normal route, so the server is unchanged.
+`scheduleTemplatePermissions` greys out templates whose steps the caller cannot
+run. The quick commands and the templates share `broadcastCommand` /
+`saveWorldCommand`. The web console adds xterm search, per-game level filters
+over a stripped-ANSI copy of the buffer, a one-time 5000-line history load and a
+log download; the native console has a plain text filter.
+
+**Native backups (P6).** The app parses `GET /backups` with the shared
+`BackupRecordDtoSchema` (tolerating the v3 shape without locations), and offers
+back up now, copy offsite (`CatalogFeatures.offsiteBackups` plus a free slot),
+download (the authenticated 302 is resolved by aborting the request as soon as
+the redirect's headers arrive, and the presigned URL opens in the browser, so the
+archive never passes through the app), restore and delete. `backupRecord` frames
+(and status changes on `backup` frames) trigger a refetch.
+
+**Host-key pinning (L5).** With `INFRA_HOST_KEYS=1` (platform, wakers, docs) or
+`GS_HOST_KEYS=1` (game stacks; the provisioner sets it when the API has
+`INFRA_HOST_KEYS=1`), each stack derives an ed25519 host key from a persisted
+32-byte `Random` seed (`packages/infra/src/host-keys.ts`) and wraps the boot
+script in a `#cloud-config` that installs it (`ssh_deletekeys`, `ssh_keys`, the
+old script run from `/var/lib/alchemy/boot.sh`); disabled, the user data is
+byte-for-byte the previous one. A pinned-version patch of Alchemy
+(`patches/alchemy@2.0.0-beta.83.patch`, upstream PR pending) adds
+`hostPublicKey` to its SSH client: a one-line `known_hosts`,
+`StrictHostKeyChecking=yes`, and a `host_key_mismatch:` error on a different key.
+The provisioner stores the `hostKeyFingerprint` output, never retries a
+mismatch (job fails as `internal`) and sends an ops alert.
+
+**Secret rotation (L3).** `BETTER_AUTH_SECRETS` (`"2:new,1:old"`, current
+first) is passed to Better Auth as `secrets`; `lib/secret-box.ts` seals
+`v2.<keyVersion>.<iv>.<tag>.<ct>` with the current key, opens with the named
+version (v1 payloads try every key), and the notifier re-seals lazily
+(`apps/server/src/cli/rotate-platform-secret.ts --dry-run|--reseal` does it in
+bulk). Generated runtime fallbacks derive from the oldest key (or
+`RUNTIME_SECRET_VERSION`) so they survive a rotation. Better Auth signs and
+verifies session cookies with the current key only, so a rotation signs every
+user out. `WAKER_TOKEN_PREVIOUS` is accepted next to `WAKER_TOKEN` (timing-safe),
+answered with `x-waker-token-stale` and counted in
+`alchemy_waker_auth_previous_total{location}`, never as an auth failure; wakers
+log one warning. The runbook is in the operations docs.
+
+**Bus eviction (L14).** The console `RingBuffer` is a fixed circular buffer
+(O(lines) push) with a 1 MiB byte cap. `bus.evict(serverId)` drops stats,
+players and disk caches (and the console tail unless someone is subscribed)
+when a hibernate job succeeds; the maintenance tick also drops caches of
+servers with no subscribers and no output for 30 minutes.
+
+**Local dev stack (M17).** `bun run setup` (Bun version check, `.env` files
+from `.env.example` with generated `BETTER_AUTH_SECRET` and `WAKER_TOKEN`, the
+mongod binary, `env:generate`), `bun run dev:stack` (persistent mongod in
+`.dev/mongo` or `DEV_MONGO_URL`, mail sink with an HTML inbox on 3999, API on
+3000 with the local driver and billing off, `next dev` on 3001, `--with-native`
+for Expo) and `bun run seed` (idempotent demo accounts, a shared server, a
+notification channel, a waitlist entry, all through the product's API). The code
+is `packages/e2e/src/dev/`, reusing the e2e stack's process and mongo helpers;
+test routes stay off. With GitHub Actions unavailable, `bun run coverage`
+(`packages/e2e/src/ci/coverage-run.ts`) runs every unit suite locally against
+committed coverage floors.
+
 ## Unit economics
 
 Defined in `packages/shared/src/economics.ts`; all amounts in USD cents
@@ -611,13 +715,17 @@ backups when `BACKUP_S3_*` is configured.
 ## Local development
 
 ```
-bun install
-cp apps/server/.env.example apps/server/.env   # fill DATABASE_URL etc.
-PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
+bun install && bun run setup
+bun run dev:stack        # MongoDB, mail inbox, API, web; keeps running
+bun run seed             # second terminal: demo accounts and a server
 ```
 
+Or by hand: fill `apps/server/.env` and run
+`PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev`.
+
 The `local` driver starts `apps/agent` as a child process with the `process`
-runtime and a data dir under `.alchemy-local/<slug>`, so the whole panel works
+runtime and a data dir under `<LOCAL_DATA_ROOT>/<slug>` (default
+`.alchemy-local`, `.dev/data` in the dev stack), so the whole panel works
 without Hetzner, Docker or Polar. To try wake-on-connect locally, set
 `WAKER_TOKEN` on the API and run `bun run dev` in `apps/waker` against it
 (`WAKER_CONTROL_PLANE_URL`, `WAKER_LOCATION`, `WAKER_SERVER_ID`, the derived
@@ -627,7 +735,7 @@ local hibernate with auto-wake routes a per-server loopback address
 on that address, port 35565, wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
 assignments without a control plane.
 
-The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`; the v5 launch backlog, staged launch runbook and contract are in `docs/v5-backlog.md`; the v6 plan, lane tasks and contract are in `docs/v6-plan.md`. How to run every test suite is in `docs/testing.md`. Security reports: see `SECURITY.md`.
+The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`; the v5 launch backlog, staged launch runbook and contract are in `docs/v5-backlog.md`; the v6 plan, lane tasks and contract are in `docs/v6-plan.md`; the v7 plan is in `docs/v7-plan.md`. How to run every test suite is in `docs/testing.md`. Security reports: see `SECURITY.md`.
 
 After changing a route or schema in `packages/shared/src/openapi.ts` (or the
 schemas it references), run `bun scripts/generate-api-reference.ts` and commit the

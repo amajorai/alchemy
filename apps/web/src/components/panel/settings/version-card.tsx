@@ -290,7 +290,7 @@ export function VersionCard() {
 	}
 	const modpack = query.data && !asServerType(query.data.type);
 	return (
-		<Card>
+		<Card className="scroll-mt-32" id="version">
 			<CardHeader>
 				<CardTitle className="flex items-center gap-2">
 					<Layers className="size-4 text-muted-foreground" /> Version

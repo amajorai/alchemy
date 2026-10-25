@@ -40,9 +40,16 @@ import {
 } from "@/lib/panel/cron";
 import { panelKeys } from "@/lib/panel/queries";
 import { defaultStep, stepError } from "@/lib/panel/schedule-steps";
+import {
+	createButtonLabel,
+	type EditorDraft,
+	editorDraftsFromTemplate,
+	type TemplateOption,
+} from "@/lib/panel/schedule-templates";
 
 import { usePanel } from "../panel-context";
 import { type EditableStep, newStepKey, StepsBuilder } from "./steps-builder";
+import { TemplateSelect, useTemplateOptions } from "./template-picker";
 import { TimeZonePicker } from "./time-zone-picker";
 
 const CUSTOM = "custom";
@@ -54,14 +61,7 @@ function presetLabel(value: string): string {
 	);
 }
 
-interface Draft {
-	cron: string;
-	enabled: boolean;
-	name: string;
-	onlyWhenEmpty: boolean;
-	steps: EditableStep[];
-	timezone: string;
-}
+type Draft = EditorDraft & { steps: EditableStep[] };
 
 function draftFrom(schedule: ScheduleDto | null): Draft {
 	if (schedule) {
@@ -88,6 +88,77 @@ function draftFrom(schedule: ScheduleDto | null): Draft {
 	};
 }
 
+function DraftTab({
+	draft,
+	index,
+	selected,
+	onSelect,
+}: {
+	draft: Draft;
+	index: number;
+	selected: boolean;
+	onSelect: (index: number) => void;
+}) {
+	const onClick = useCallback(() => onSelect(index), [index, onSelect]);
+	return (
+		<Button
+			aria-pressed={selected}
+			onClick={onClick}
+			size="sm"
+			type="button"
+			variant={selected ? "secondary" : "ghost"}
+		>
+			{index + 1}. {draft.name.trim() || "Untitled"}
+		</Button>
+	);
+}
+
+/** Switch between the schedules of a multi-schedule template (saved together). */
+function DraftSwitcher({
+	drafts,
+	active,
+	onSelect,
+}: {
+	drafts: readonly Draft[];
+	active: number;
+	onSelect: (index: number) => void;
+}) {
+	return (
+		<fieldset className="grid gap-1.5">
+			<legend className="mb-1.5 text-muted-foreground text-xs">
+				This template creates {drafts.length} schedules. Review each one; they
+				are saved together.
+			</legend>
+			<div className="flex flex-wrap gap-1">
+				{drafts.map((draft, index) => (
+					<DraftTab
+						draft={draft}
+						index={index}
+						// Drafts have no ids; their position is stable while the dialog is open.
+						// biome-ignore lint/suspicious/noArrayIndexKey: see above.
+						key={index}
+						onSelect={onSelect}
+						selected={index === active}
+					/>
+				))}
+			</div>
+		</fieldset>
+	);
+}
+
+/** First problem across every draft (prefixed with the name when several). */
+function validateDrafts(drafts: readonly Draft[]): string | null {
+	for (const draft of drafts) {
+		const error = validateDraft(draft);
+		if (error) {
+			return drafts.length > 1
+				? `${draft.name.trim() || "Schedule"}: ${error}`
+				: error;
+		}
+	}
+	return null;
+}
+
 function validateDraft(draft: Draft): string | null {
 	const name = draft.name.trim();
 	if (name.length < 1 || name.length > 64) {
@@ -108,15 +179,37 @@ function validateDraft(draft: Draft): string | null {
 	return null;
 }
 
-/** Create / edit dialog for a schedule (F2). `schedule: null` creates. */
+export interface TemplateSelection {
+	drafts: EditorDraft[];
+	id: TemplateOption["template"]["id"];
+}
+
+/** Editor drafts and id for a picked template option. */
+export function templateSelection(option: TemplateOption): TemplateSelection {
+	return {
+		drafts: editorDraftsFromTemplate(option.drafts, newStepKey),
+		id: option.template.id,
+	};
+}
+
+/**
+ * Create / edit dialog for a schedule (F2). `schedule: null` creates; a
+ * `template` (v7 P2) prefills one or more schedules that are all saved
+ * after one review.
+ */
 export function ScheduleEditor({
 	open,
 	schedule,
 	onClose,
+	template = null,
+	remaining,
 }: {
 	open: boolean;
 	schedule: ScheduleDto | null;
 	onClose: () => void;
+	template?: TemplateSelection | null;
+	/** Free schedule slots (templates needing more are disabled). */
+	remaining: number;
 }) {
 	const { server } = usePanel();
 	const queryClient = useQueryClient();
@@ -125,50 +218,106 @@ export function ScheduleEditor({
 	const zoneId = useId();
 	const emptyId = useId();
 	const enabledId = useId();
-	const [draft, setDraft] = useState<Draft>(() => draftFrom(schedule));
+	const options = useTemplateOptions(remaining);
+	const [templateId, setTemplateId] = useState(template?.id ?? null);
+	const [drafts, setDrafts] = useState<Draft[]>(() =>
+		template && !schedule ? template.drafts : [draftFrom(schedule)]
+	);
+	const [active, setActive] = useState(0);
+	const draft = drafts[Math.min(active, drafts.length - 1)] ?? drafts[0];
 	const [submitted, setSubmitted] = useState(false);
-	const error = validateDraft(draft);
+	const error = validateDrafts(drafts);
 	const summary = useMemo(() => describeCron(draft.cron), [draft.cron]);
 	const preset = presetFor(draft.cron);
 
+	const mergeSaved = useCallback(
+		(saved: readonly ScheduleDto[]) =>
+			queryClient.setQueryData<{ schedules: ScheduleDto[] }>(
+				panelKeys.schedules(server.id),
+				(prev) => {
+					let list = prev?.schedules ?? [];
+					for (const item of saved) {
+						list = list.some((s) => s.id === item.id)
+							? list.map((s) => (s.id === item.id ? item : s))
+							: [...list, item];
+					}
+					return { schedules: list };
+				}
+			),
+		[queryClient, server.id]
+	);
 	const mutation = useMutation({
-		mutationFn: () => {
-			const input = {
-				cron: draft.cron.trim(),
-				enabled: draft.enabled,
-				name: draft.name.trim(),
-				onlyWhenEmpty: draft.onlyWhenEmpty,
-				steps: draft.steps.map((item): ScheduleStep => item.step),
-				timezone: draft.timezone,
-			};
-			return schedule
-				? api.schedules.update(server.id, schedule.id, input)
-				: api.schedules.create(server.id, input);
+		mutationFn: async () => {
+			const saved: ScheduleDto[] = [];
+			for (const item of drafts) {
+				const input = {
+					cron: item.cron.trim(),
+					enabled: item.enabled,
+					name: item.name.trim(),
+					onlyWhenEmpty: item.onlyWhenEmpty,
+					steps: item.steps.map((step): ScheduleStep => step.step),
+					timezone: item.timezone,
+				};
+				try {
+					// One at a time, so a failure reports exactly what was saved.
+					saved.push(
+						schedule
+							? // biome-ignore lint/performance/noAwaitInLoops: sequential on purpose.
+								await api.schedules.update(server.id, schedule.id, input)
+							: await api.schedules.create(server.id, input)
+					);
+				} catch (saveError) {
+					mergeSaved(saved);
+					throw saved.length > 0
+						? new Error(
+								`Saved ${saved.map((s) => `"${s.name}"`).join(", ")}, but "${input.name}" failed: ${errorMessage(saveError)}`
+							)
+						: saveError;
+				}
+			}
+			return saved;
 		},
 		onError: (mutationError) =>
 			toast.error(`Could not save: ${errorMessage(mutationError)}`),
 		onSuccess: (saved) => {
-			queryClient.setQueryData<{ schedules: ScheduleDto[] }>(
-				panelKeys.schedules(server.id),
-				(prev) => {
-					const list = prev?.schedules ?? [];
-					const exists = list.some((s) => s.id === saved.id);
-					return {
-						schedules: exists
-							? list.map((s) => (s.id === saved.id ? saved : s))
-							: [...list, saved],
-					};
-				}
-			);
-			toast.success(schedule ? "Schedule updated" : "Schedule created");
+			mergeSaved(saved);
+			if (schedule) {
+				toast.success("Schedule updated");
+			} else {
+				toast.success(
+					saved.length > 1
+						? `${saved.length} schedules created`
+						: "Schedule created"
+				);
+			}
 			onClose();
 		},
 	});
 
 	const patch = useCallback(
-		(next: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...next })),
-		[]
+		(next: Partial<Draft>) =>
+			setDrafts((prev) =>
+				prev.map((item, index) =>
+					index === Math.min(active, prev.length - 1)
+						? { ...item, ...next }
+						: item
+				)
+			),
+		[active]
 	);
+	const onTemplate = useCallback((option: TemplateOption) => {
+		const selection = templateSelection(option);
+		setTemplateId(selection.id);
+		setDrafts(selection.drafts);
+		setActive(0);
+		setSubmitted(false);
+	}, []);
+	const onBlank = useCallback(() => {
+		setTemplateId(null);
+		setDrafts([draftFrom(null)]);
+		setActive(0);
+		setSubmitted(false);
+	}, []);
 	const onName = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
 			patch({ name: event.target.value }),
@@ -236,6 +385,23 @@ export function ScheduleEditor({
 							rest are skipped.
 						</DialogDescription>
 					</DialogHeader>
+
+					{schedule ? null : (
+						<TemplateSelect
+							onBlank={onBlank}
+							onPick={onTemplate}
+							options={options}
+							value={templateId}
+						/>
+					)}
+
+					{drafts.length > 1 ? (
+						<DraftSwitcher
+							active={active}
+							drafts={drafts}
+							onSelect={setActive}
+						/>
+					) : null}
 
 					<div className="grid gap-4 sm:grid-cols-2">
 						<div className="grid gap-1.5 sm:col-span-2">
@@ -326,7 +492,11 @@ export function ScheduleEditor({
 
 					<div className="grid gap-2">
 						<p className="font-medium text-sm">Steps</p>
-						<StepsBuilder onChange={onSteps} steps={draft.steps} />
+						<StepsBuilder
+							key={`steps-${active}-${templateId ?? "blank"}`}
+							onChange={onSteps}
+							steps={draft.steps}
+						/>
 					</div>
 
 					{submitted && error ? (
@@ -346,7 +516,7 @@ export function ScheduleEditor({
 						</Button>
 						<Button disabled={mutation.isPending} type="submit">
 							{mutation.isPending ? <Loader2 className="animate-spin" /> : null}
-							{schedule ? "Save changes" : "Create schedule"}
+							{schedule ? "Save changes" : createButtonLabel(drafts.length)}
 						</Button>
 					</DialogFooter>
 				</form>

@@ -34,6 +34,7 @@ Validated with `GameServerStackEnvSchema` from `@alchemy/shared/api`:
 | `GS_STABLE_IP` | v5, per server: `"true"` with the [Static IP add-on](/docs/static-ip), `"false"` without it (and always for trials). Wins over the platform-wide value below |
 | `GS_FIREWALL_ID` | v5, optional. Numeric id of the game's [shared Firewall](/docs/self-hosting/shared-firewalls) from the CustomerBase stack. Unset: the stack declares its own per-server Firewall (pre-v5 behaviour) |
 | `GS_SERVER_TYPE` | v5, optional. Overrides the plan's Hetzner server type for a capacity-fallback wake (a CPX type with at least the plan's memory, same location). Never set for new servers |
+| `GS_HOST_KEYS` | v7, optional. `"1"` (set by the provisioner when the API has `INFRA_HOST_KEYS=1`) injects a deterministic SSH host key and pins it. See [Host-key pinning](#host-key-pinning) |
 | `GS_IMAGE` | v5, optional. Hetzner image name or snapshot id for the VM, e.g. the golden snapshot. Default `ubuntu-24.04` |
 
 Optional platform-wide settings, forwarded from the API server's environment:
@@ -92,8 +93,10 @@ Optional platform-wide settings, forwarded from the API server's environment:
 ## Outputs
 
 `address`, `hostname`, `ipv4`, `ipv6`, `serverId`, `volumeId`, `volumeGb`,
-`firewallId`, `floatingIpId`, `unitName`, `running` and `wakerServerId` (the waker
-the Floating IP points at while hibernated, otherwise `null`). The provisioner copies them into the
+`firewallId`, `floatingIpId`, `unitName`, `running`, `wakerServerId` (the waker
+the Floating IP points at while hibernated, otherwise `null`), and since v7
+`hostKeyFingerprint` and `hostKeyPublic` (the pinned SSH host key, `null` without
+`GS_HOST_KEYS=1`). The provisioner copies them into the
 `GameServer` document; that is where `connectAddress` comes from.
 
 ## Hibernation semantics
@@ -118,6 +121,81 @@ the Floating IP points at while hibernated, otherwise `null`). The provisioner c
   the waker. Re-applying a hibernated stack with or without it is cheap and moves
   the IP to or from the waker, which is what toggling auto-wake does.
 - **`destroy` deletes the Volume and its data**, unless `GS_RETAIN_VOLUME=true`.
+
+## Host-key pinning
+
+Alchemy deploys the agent unit over SSH. Before v7 every SSH session ran with
+`StrictHostKeyChecking=no`, because a new VM's host key is generated on first
+boot and nobody knows it in advance.
+
+**Threat model.** An attacker on the network path between the control plane and
+a fresh VM (a compromised router, a hijacked route, ARP or DNS spoofing inside a
+shared network) can answer the SSH connection in the VM's place. Without a host
+key check, Alchemy happily uploads the agent bundle and its environment to the
+attacker, including `AGENT_TOKEN`. With that token the attacker can impersonate
+the agent towards the control plane: report fake state, receive RPCs carrying
+file contents, console commands and presigned backup URLs. The same applies to
+the waker VMs (their derived `WAKER_TOKEN`) and the control-plane VM (the whole
+API environment). Out of scope: an attacker who controls the Hetzner project or
+the control plane itself, who can read the key material anyway.
+
+**How v7 closes it** (`INFRA_HOST_KEYS=1`):
+
+1. Each stack keeps a random 32-byte seed in its Alchemy state (stable across
+   deploys, redacted in logs). From it, `packages/infra/src/host-keys.ts`
+   derives an ed25519 key pair and its `SHA256:` fingerprint.
+2. The VM's user data becomes a `#cloud-config` document that deletes the
+   generated host keys, installs this key pair (`ssh_keys`) and runs the old
+   boot script from `/var/lib/alchemy/boot.sh`. sshd presents the known key from
+   its very first start.
+3. Alchemy's SSH client (patched in `patches/alchemy@*.patch` until the upstream
+   `hostPublicKey` option ships) writes a one-line `known_hosts` and connects
+   with `StrictHostKeyChecking=yes`. Any other key fails the connection with an
+   error starting with `host_key_mismatch:`.
+4. The fingerprint is a stack output. The provisioner stores it on the server
+   (`FleetAgentDto.hostKeyFingerprint` in `/admin`), so you can compare it with
+   `ssh-keyscan -t ed25519 <ip> | ssh-keygen -lf -`.
+
+The private key is in the stack state and the VM's user data. Anyone who can read
+the Alchemy state store or the Hetzner project can impersonate the VM; protect
+both as you protect `HCLOUD_TOKEN`.
+
+### Rolling it out
+
+Changing the user data **replaces the VM** (the Volume and Floating IP stay).
+Plan the rollout:
+
+- **Game servers:** set `INFRA_HOST_KEYS=1` on the API (`PLATFORM_API_ENV_INFRA_HOST_KEYS=1`
+  on the Platform stack). The provisioner passes `GS_HOST_KEYS=1`, and each game
+  VM picks it up on its next replace: a wake, a plan change or a redeploy.
+  Running servers are not touched until then. To move a running server now,
+  hibernate and wake it, or redeploy it from `/admin`.
+- **Wakers and the control plane:** set `INFRA_HOST_KEYS=1` in the Platform
+  deploy environment and run an explicit Platform deploy. Wakers are replaced
+  one by one; the control-plane VM is replaced too, so do it in a maintenance
+  window (see the [launch runbook](/docs/self-hosting/launch-runbook)).
+- Turning it off again (`0`) restores the previous user data byte for byte, which
+  is also a replace.
+
+### When a host key does not match
+
+A deploy that fails with `host_key_mismatch` is **not retried**. The job fails with
+error class `internal`, and an ops alert goes to `ADMIN_EMAILS` and
+`OPS_ALERT_WEBHOOK_URL`. Treat it as a possible interception:
+
+1. Don't redeploy blindly. Note the server, its IP and the time from the alert.
+2. Compare the fingerprint in `/admin` with what the address presents
+   (`ssh-keyscan -t ed25519 <ip> | ssh-keygen -lf -`) from the control plane and
+   from another network.
+3. If the address presents the expected fingerprint from elsewhere but not from
+   the control plane, the path from the control plane is suspect: investigate
+   its network before anything else.
+4. If the VM itself presents another key, check in the Hetzner console whether
+   the VM was rebuilt or its disk replaced outside Alchemy. A VM you can't
+   account for should be deleted; a hibernate and wake creates a new one with
+   the pinned key from the same seed.
+5. Rotate the server's agent token afterwards (redeploy) if the bundle may have
+   reached someone else.
 
 ## The agent unit
 

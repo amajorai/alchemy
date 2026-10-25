@@ -1,9 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { WakerAssignment } from "@alchemy/shared/waker";
 import {
 	WAKER_ASSIGNMENTS_PATH,
 	WAKER_HEADERS,
+	WAKER_TOKEN_STALE_HEADER,
 	WAKER_WAKE_PATH,
 } from "@alchemy/shared/waker";
 
@@ -14,7 +15,11 @@ import {
 	reconcileAddresses,
 	wakerLabel,
 } from "../src/addresses";
-import { ControlClient, ControlError } from "../src/control";
+import {
+	ControlClient,
+	ControlError,
+	STALE_TOKEN_WARNING,
+} from "../src/control";
 import { loadWakerConfigFromEnv } from "../src/main";
 import { KeyedTokenBucket } from "../src/rate-limit";
 import { AssignmentRegistry } from "../src/registry";
@@ -225,6 +230,39 @@ describe("control client", () => {
 			reason: "minecraft_login",
 			username: "Steve",
 		});
+	});
+
+	test("warns once per process when the token is only accepted as the previous one (L3b)", async () => {
+		const lines: string[] = [];
+		const stderr = spyOn(process.stderr, "write").mockImplementation(
+			(chunk: string | Uint8Array) => {
+				lines.push(String(chunk));
+				return true;
+			}
+		);
+		try {
+			const client = new ControlClient({
+				baseUrl: "https://api.example.com",
+				fetch: (() =>
+					Promise.resolve(
+						Response.json(okAssignments, {
+							headers: { [WAKER_TOKEN_STALE_HEADER]: "1" },
+						})
+					)) as unknown as typeof fetch,
+				location: "fsn1",
+				serverId: () => 1,
+				token,
+			});
+			expect(await client.assignments()).toEqual(okAssignments);
+			expect(await client.assignments()).toEqual(okAssignments);
+		} finally {
+			stderr.mockRestore();
+		}
+		const warnings = lines.filter((line) => line.includes(STALE_TOKEN_WARNING));
+		expect(warnings).toHaveLength(1);
+		expect(STALE_TOKEN_WARNING).toBe(
+			"control plane is rotating WAKER_TOKEN; redeploy the platform stack"
+		);
 	});
 
 	test("retries 5xx, accepts a 429 rate_limited body, fails fast on 401", async () => {

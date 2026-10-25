@@ -67,12 +67,21 @@ import {
 	scheduleDisabledReason,
 	stepSummary,
 } from "@/lib/panel/schedule-steps";
+import type { TemplateOption } from "@/lib/panel/schedule-templates";
 
 import { usePanel } from "../panel-context";
 import { PermissionGate } from "../state-screens";
-import { ScheduleEditor } from "./schedule-editor";
+import {
+	ScheduleEditor,
+	type TemplateSelection,
+	templateSelection,
+} from "./schedule-editor";
+import { TemplateList, useTemplateOptions } from "./template-picker";
 
-type Editor = { schedule: ScheduleDto | null } | null;
+type Editor = {
+	schedule: ScheduleDto | null;
+	template?: TemplateSelection | null;
+} | null;
 
 function LastRun({ schedule }: { schedule: ScheduleDto }) {
 	const run = schedule.lastRun;
@@ -321,6 +330,13 @@ function SchedulesPanel() {
 		a.createdAt.localeCompare(b.createdAt)
 	);
 	const full = schedules.length >= MAX_SCHEDULES_PER_SERVER;
+	const remaining = MAX_SCHEDULES_PER_SERVER - schedules.length;
+	const templates = useTemplateOptions(remaining);
+	const onTemplate = useCallback(
+		(option: TemplateOption) =>
+			setEditor({ schedule: null, template: templateSelection(option) }),
+		[]
+	);
 
 	let body: React.ReactNode;
 	if (query.isPending) {
@@ -349,10 +365,11 @@ function SchedulesPanel() {
 						hibernating overnight.
 					</EmptyDescription>
 				</EmptyHeader>
-				<EmptyContent>
+				<EmptyContent className="max-w-2xl gap-4">
 					<Button onClick={openNew}>
 						<Plus /> New schedule
 					</Button>
+					<TemplateList onPick={onTemplate} options={templates} />
 				</EmptyContent>
 			</Empty>
 		);
@@ -389,10 +406,12 @@ function SchedulesPanel() {
 			<CardContent className="py-4">{body}</CardContent>
 			{editor ? (
 				<ScheduleEditor
-					key={editor.schedule?.id ?? "new"}
+					key={editor.schedule?.id ?? editor.template?.id ?? "new"}
 					onClose={closeEditor}
 					open
+					remaining={remaining}
 					schedule={editor.schedule}
+					template={editor.template ?? null}
 				/>
 			) : null}
 			<AlertDialog onOpenChange={onDeleteOpenChange} open={deleting !== null}>

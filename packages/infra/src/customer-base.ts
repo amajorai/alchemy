@@ -65,7 +65,8 @@ import { GAME_LIST } from "@alchemy/shared/games";
 import type { LocationId } from "@alchemy/shared/plans";
 import { RemovalPolicy, Stack } from "alchemy";
 import { Firewall, type FirewallRule, providers } from "alchemy/Hetzner";
-import { Effect } from "effect";
+import { RandomProvider } from "alchemy/Random";
+import { Effect, Layer } from "effect";
 
 import { normalizeDomain } from "./dns";
 import {
@@ -78,6 +79,7 @@ import { NO_NETWORK_EXTRAS } from "./game-network";
 import { gameFirewallRules } from "./game-server";
 import type { HetznerClientOptions } from "./hetzner-api";
 import { hetznerList, labelSelector } from "./hetzner-api";
+import { declareHostKeySeed, hostKeysEnabled } from "./host-keys";
 import { stateLayer } from "./state";
 import type { WakerInputs } from "./wakers";
 import {
@@ -297,7 +299,7 @@ const customerBaseProgram = Effect.gen(function* () {
 		firewallIds[plan.gameId] = firewall.id;
 	}
 
-	const wakers: Record<string, { ipv4: unknown; serverId: unknown }> = {};
+	const wakers: Record<string, Record<string, unknown>> = {};
 	const wakerInputs = inputs.wakers;
 	const wakerToken = wakerInputs?.inputs.token;
 	if (wakerInputs && wakerToken) {
@@ -311,10 +313,15 @@ const customerBaseProgram = Effect.gen(function* () {
 				"CustomerBase: SSH (tcp/22) on the waker Firewalls is open to anywhere. Set PLATFORM_SSH_ALLOWED_CIDRS (it must include the CI runner that deploys the waker unit)."
 			);
 		}
+		// v7 L5: INFRA_HOST_KEYS=1 pins each waker's SSH host key.
+		const hostKeySeed = hostKeysEnabled(process.env)
+			? yield* declareHostKeySeed
+			: undefined;
 		for (const node of nodes) {
 			wakers[node.location] = yield* deployWaker(node, {
 				apiHost: wakerInputs.apiHost,
 				authorizedKeys: wakerInputs.authorizedKeys,
+				...(hostKeySeed ? { hostKeySeed } : {}),
 				sshAllowedCidrs: wakerInputs.sshAllowedCidrs,
 				token: wakerToken,
 			});
@@ -334,7 +341,8 @@ const customerBaseProgram = Effect.gen(function* () {
 export default Stack(
 	CUSTOMER_BASE_STACK_NAME,
 	{
-		providers: providers(),
+		// RandomProvider: the v7 L5 host key seed (`Random("HostKeySeed")`).
+		providers: Layer.mergeAll(providers(), RandomProvider()),
 		state: stateLayer(),
 	},
 	customerBaseProgram

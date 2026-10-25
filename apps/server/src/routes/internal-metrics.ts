@@ -17,6 +17,7 @@ import {
 	httpRequests,
 	jobsFinished,
 	notificationsFailed,
+	wakerAuthPrevious,
 	wakeToReady,
 } from "../observability/counters";
 import {
@@ -130,6 +131,10 @@ export function metricFamilies(snapshot: MetricsSnapshot): MetricFamily[] {
 			samples: [{ value: health.usage.pendingOlderThan1h }],
 		},
 		{ name: "alchemy_wake_to_ready_seconds", samples: wakeToReady.samples() },
+		{
+			name: "alchemy_waker_auth_previous_total",
+			samples: wakerAuthPrevious.samples(),
+		},
 		{
 			name: "alchemy_waker_last_poll_seconds",
 			samples: Object.entries(health.wakers)

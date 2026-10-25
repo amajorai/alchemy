@@ -18,6 +18,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { version as bunVersion } from "bun";
+
 import { REPO_ROOT } from "../stack/config";
 import { envFileKeys } from "../stack/env";
 import { DEV_APPS } from "./config";
@@ -77,7 +79,9 @@ export function setupEnvFiles(
 			report.copied = true;
 		}
 		const secrets = GENERATED_SECRETS[app] ?? [];
-		const schemaKeys = envFileKeys(readIfExists(join(dir, ".env.schema")) ?? "");
+		const schemaKeys = envFileKeys(
+			readIfExists(join(dir, ".env.schema")) ?? ""
+		);
 		const merged = mergeEnvText(
 			text,
 			Object.fromEntries(secrets.map((key) => [key, secret()])),
@@ -118,12 +122,12 @@ async function main(): Promise<number> {
 	const rootPackage = JSON.parse(
 		readFileSync(join(REPO_ROOT, "package.json"), "utf8")
 	) as { packageManager?: string };
-	const problem = bunVersionProblem(Bun.version, rootPackage.packageManager);
+	const problem = bunVersionProblem(bunVersion, rootPackage.packageManager);
 	if (problem) {
 		process.stderr.write(`[setup] ${problem}\n`);
 		return 1;
 	}
-	say(`Bun ${Bun.version} matches packageManager`);
+	say(`Bun ${bunVersion} matches packageManager`);
 
 	for (const report of setupEnvFiles(REPO_ROOT, { dryRun })) {
 		say(describe(report, dryRun));
@@ -135,7 +139,9 @@ async function main(): Promise<number> {
 	}
 
 	if (process.env.DEV_MONGO_URL?.trim()) {
-		say("DEV_MONGO_URL is set: the dev stack will use it (mongod download skipped)");
+		say(
+			"DEV_MONGO_URL is set: the dev stack will use it (mongod download skipped)"
+		);
 	} else {
 		const { MongoBinary } = await import("mongodb-memory-server");
 		say(`mongod binary: ${await MongoBinary.getPath()}`);

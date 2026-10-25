@@ -76,6 +76,12 @@ import { EntryMenuItems } from "./file-actions";
 import { type FileDialogState, FileDialogs } from "./file-dialogs";
 import { FileEditor } from "./file-editor";
 import {
+	EMPTY_FILE_SEARCH,
+	FileSearchBox,
+	FileSearchResults,
+	type FileSearchState,
+} from "./file-search";
+import {
 	FileTable,
 	type SortKey,
 	type SortState,
@@ -360,6 +366,9 @@ function FileBrowser({
 		key: "name",
 	});
 	const [filter, setFilter] = useState("");
+	const [fileSearch, setFileSearch] =
+		useState<FileSearchState>(EMPTY_FILE_SEARCH);
+	const searching = fileSearch.text.trim() !== "";
 	const [dialog, setDialog] = useState<FileDialogState | null>(null);
 	const [contextEntry, setContextEntry] = useState<FileEntry | null>(null);
 	const [dragging, setDragging] = useState(false);
@@ -372,6 +381,7 @@ function FileBrowser({
 	useEffect(() => {
 		setSelectedSet(new Set());
 		setFilter("");
+		setFileSearch(EMPTY_FILE_SEARCH);
 	}, [dir]);
 
 	const onUploadsSettled = useCallback(
@@ -633,6 +643,7 @@ function FileBrowser({
 			<div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
 				<PathBreadcrumb base={base} dir={dir} />
 				<div className="flex flex-wrap items-center gap-1.5">
+					<FileSearchBox onChange={setFileSearch} state={fileSearch} />
 					<div className="relative">
 						<Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
 						<Input
@@ -679,9 +690,19 @@ function FileBrowser({
 				type="file"
 			/>
 
+			{searching ? (
+				<FileSearchResults
+					base={base}
+					dir={dir}
+					onChange={setFileSearch}
+					serverId={server.id}
+					state={fileSearch}
+				/>
+			) : null}
 			<ContextMenu>
 				<ContextMenuTrigger
 					className="relative block select-auto rounded-xl border"
+					hidden={searching}
 					onContextMenu={onBackgroundContext}
 					onDragEnter={onDragEnter}
 					onDragLeave={onDragLeave}

@@ -112,6 +112,8 @@ const platformSecrets = [
 	config.wakerToken,
 	config.alchemyState.url,
 	config.betterAuthSecret,
+	...config.platformSecrets.map((secret) => secret.value),
+	config.wakerTokenPrevious,
 	config.polarAccessToken,
 	config.polarWebhookSecret,
 	config.resendApiKey,
@@ -212,7 +214,7 @@ maintenance.start();
 // weak RCON password); connected agents get the config on their next ready.
 await migrateRconPasswords({
 	hub: deps.hub,
-	secret: config.betterAuthSecret,
+	secret: config.runtimeSecret,
 	store: deps.store,
 }).catch((error) =>
 	log.error("rcon password migration failed", { error: errorMessage(error) })

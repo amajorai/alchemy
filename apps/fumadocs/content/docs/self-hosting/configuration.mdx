@@ -24,6 +24,7 @@ Environment variables are declared with [varlock](https://varlock.dev) in each a
 | `AGENT_IP_BINDING` | `false` | `true` binds each agent token to its VM: tunnels must come from the server's recorded IPv4, IPv6 /64 or Floating IP. A freshly provisioned VM is always accepted, and a healthy tunnel is never replaced from another address |
 | `MAX_SERVERS_PER_USER` | `5` | |
 | `REPO_ROOT` | `../..` of `apps/server` | Monorepo root (cwd for the Alchemy CLI and local agents) |
+| `LOCAL_DATA_ROOT` | `<REPO_ROOT>/.alchemy-local` | Data root of the `local` driver: per-server data, agent state and backups |
 | `HCLOUD_TOKEN` | – | Required with `PROVISIONER_DRIVER=alchemy`. On the Platform stack it is set to `PROVISIONER_HCLOUD_TOKEN` (the customer project) |
 | `PROVISIONER_HCLOUD_TOKEN` | – | Sensitive. Platform deploy input: token of the **customer** Hetzner project, passed to the API as its `HCLOUD_TOKEN`. Must differ from the platform token |
 | `PLATFORM_HCLOUD_TOKEN` | – | Sensitive. Token of the **platform** project, used by the CustomerBase stack to find the control VM's address for the shared Firewalls' SSH rule |
@@ -72,6 +73,8 @@ in every client (`GET /api/catalog` → `features`) and its routes answer `409` 
 | `ADMIN_TOKEN` | – | Sensitive, 32+ characters. Bearer token for the scriptable `/internal/admin/v1/fleet/*` routes; unset: not mounted |
 | `AGENT_BUILD_ID` | computed | Build id of the current agent bundle. By default the API computes it from the agent sources at boot, like the infra package does; agents reporting another id count as outdated |
 | `PROVISIONER_GLOBAL_CONCURRENCY` | `4` | Provision jobs running at once across all API instances (1–64) |
+| `PROVISIONER_MAX_CONCURRENT_JOBS` | `4` | Provision jobs one API instance runs at once (1–32) |
+| `HETZNER_RATE_LIMIT_RESERVE` | – | When fewer Hetzner API requests than this are left in the hourly budget, only wakes run; other jobs wait (0–3600). See [Hetzner limits](/docs/self-hosting/hetzner-limits) |
 
 ### v5 features
 
@@ -116,6 +119,18 @@ them.
 | `OPS_ALERT_WEBHOOK_URL` | – | Sensitive. Discord or Slack incoming webhook for [watchdog alerts](/docs/self-hosting/observability#watchdog-alerts), in addition to the email to `ADMIN_EMAILS` |
 | `WAKER_LOCATIONS` | – | Comma-separated locations that must have a polling [waker](/docs/self-hosting/wakers), e.g. `fsn1`. The Platform stack sets it from the wakers it deploys. A listed location whose waker never polled raises a `waker_stale` alert |
 
+### v7 secret rotation and host keys
+
+All optional. See [Rotating secrets](/docs/self-hosting/operations#rotating-secrets)
+and [Host-key pinning](/docs/self-hosting/game-server-stack#host-key-pinning).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BETTER_AUTH_SECRETS` | – | Sensitive. Versioned platform secrets, newest first: `"2:<new>,1:<old>"`. The first entry signs sessions and seals new notification secrets; older entries still open what they sealed. Unset: `BETTER_AUTH_SECRET` is used as version `0` |
+| `RUNTIME_SECRET_VERSION` | oldest configured | Which secret version derives generated runtime fallbacks (such as RCON passwords), so they do not change when you rotate |
+| `WAKER_TOKEN_PREVIOUS` | – | Sensitive. The previous `WAKER_TOKEN`, still accepted during a [waker token rotation](/docs/self-hosting/operations#waker_token). Wakers using it get the `x-waker-token-stale` response header and are counted in `alchemy_waker_auth_previous_total`. Unset it once that counter stops growing |
+| `INFRA_HOST_KEYS` | `0` | `1` gives every new VM a deterministic SSH host key through cloud-config and makes Alchemy pin it. On the API it makes the provisioner pass `GS_HOST_KEYS=1` to game stacks; on the Platform stack it covers the wakers, the control plane and the docs VM. Turning it on replaces VMs when they are next deployed |
+
 Password reset, two-factor authentication and the sessions list need no
 configuration: reset emails use the same sender as verification emails
 (`RESEND_API_KEY`, `EMAIL_FROM`). Outside production without a sender, the API
@@ -130,7 +145,8 @@ On the [Platform stack](/docs/self-hosting/platform-stack#how-the-api-environmen
 others with `PLATFORM_API_ENV_<NAME>`, e.g. `PLATFORM_API_ENV_AGENT_IP_BINDING=true`.
 
 `BETTER_AUTH_SECRET` also encrypts notification destinations and webhook signing
-secrets. Changing it invalidates them, and their channels must be entered again.
+secrets. Replacing it outright invalidates them, so rotate it through
+`BETTER_AUTH_SECRETS` instead: see [Rotating secrets](/docs/self-hosting/operations#better_auth_secret).
 
 ## Web app (`apps/web`)
 
@@ -161,7 +177,12 @@ checkouts with the system browser. The server screen shows recent provisioning j
 left on [trial](/docs/free-trial) servers, an update hint when
 `agentOutdated` is set, the public status link, and, for owners, the game's plans
 in price order with the recommended plan marked. It ignores WebSocket frames it
-doesn't know (such as `backupRecord`).
+doesn't know.
+
+Since v7 the server screen has a [Backups](/docs/panel/backups#in-the-mobile-app)
+section (with the **Backups** permission; it refreshes on `backupRecord` frames
+and reads `features.offsiteBackups` from the catalog), a read-only crash summary
+from `lastCrash`, and a text filter over the console.
 
 Since v5 the app sends `X-Alchemy-Client-Capabilities: plans-v5` on REST calls and
 `?caps=plans-v5` on the WebSocket, so the API sends it new plan ids such as

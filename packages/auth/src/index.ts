@@ -40,8 +40,24 @@ import { bearer, twoFactor } from "better-auth/plugins";
 
 import { createPolarClient, type PolarServer } from "./lib/payments";
 
+/** v7 L3a: one entry of the versioned platform secret keyring. */
+export interface VersionedSecret {
+	value: string;
+	version: number;
+}
+
 export interface AuthConfig {
+	/**
+	 * Legacy single secret. With {@link AuthConfig.BETTER_AUTH_SECRETS} it
+	 * only decrypts payloads that predate the versioned envelope.
+	 */
 	BETTER_AUTH_SECRET: string;
+	/**
+	 * v7 L3a: versioned secrets (`BETTER_AUTH_SECRETS`), current first.
+	 * Better Auth encrypts with the first and decrypts with every entry;
+	 * session cookies are signed and verified with the first only.
+	 */
+	BETTER_AUTH_SECRETS?: readonly VersionedSecret[] | null;
 	BETTER_AUTH_URL: string;
 	CORS_ORIGIN: string;
 	/** When unset, the Polar plugin (portal, webhooks) is disabled. */
@@ -644,6 +660,9 @@ export function createAuth(
 			storage: "database",
 		},
 		secret: env.BETTER_AUTH_SECRET,
+		// v7 L3a: an explicit keyring (also stops Better Auth from reading
+		// BETTER_AUTH_SECRETS from process.env in its own format).
+		...authSecrets(env),
 		session: {
 			cookieCache: { enabled: true, maxAge: SESSION_COOKIE_CACHE_SECONDS },
 		},
@@ -651,6 +670,29 @@ export function createAuth(
 		user: { additionalFields: USER_CONSENT_FIELDS },
 	} satisfies BetterAuthOptions;
 	return betterAuth(config);
+}
+
+/**
+ * v7 L3a: `secrets` for Better Auth when a keyring is configured with more
+ * than one key or a current key other than the legacy secret; nothing
+ * otherwise (the single `secret` keeps today's behaviour byte for byte).
+ */
+export function authSecrets(
+	env: Pick<AuthConfig, "BETTER_AUTH_SECRET" | "BETTER_AUTH_SECRETS">
+): { secrets?: { value: string; version: number }[] } {
+	const keyring = env.BETTER_AUTH_SECRETS ?? [];
+	const single =
+		keyring.length === 0 ||
+		(keyring.length === 1 && keyring[0]?.value === env.BETTER_AUTH_SECRET);
+	if (single) {
+		return {};
+	}
+	return {
+		secrets: keyring.map((entry) => ({
+			value: entry.value,
+			version: entry.version,
+		})),
+	};
 }
 
 export type Auth = ReturnType<typeof createAuth>;

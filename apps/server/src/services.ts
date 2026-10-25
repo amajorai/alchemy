@@ -79,6 +79,8 @@ export async function createServices(
 	const auth = createAuth(
 		{
 			BETTER_AUTH_SECRET: config.betterAuthSecret,
+			// v7 L3a: versioned keyring (passed only when it is a real rotation).
+			BETTER_AUTH_SECRETS: config.platformSecrets,
 			BETTER_AUTH_URL: config.betterAuthUrl,
 			CORS_ORIGIN: config.corsOrigins[0] ?? config.betterAuthUrl,
 			POLAR_ACCESS_TOKEN: config.polarAccessToken,
@@ -115,7 +117,8 @@ export async function createServices(
 			getHub: () => hub as TunnelHub,
 			observers,
 			queue,
-			secret: config.betterAuthSecret,
+			// v7 L3a: generated fallbacks stay stable across a rotation.
+			secret: config.runtimeSecret,
 			store,
 		})
 	);
@@ -140,7 +143,7 @@ export async function createServices(
 			allowPrivateHosts: config.e2e.allowPrivateHosts,
 			email,
 			logEmailsWithoutTransport: config.nodeEnv === "development",
-			secret: config.betterAuthSecret,
+			secret: config.platformSecrets,
 			webUrl: config.publicWebUrl,
 		}),
 		queue,

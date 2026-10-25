@@ -40,6 +40,10 @@ export interface TestUser {
 }
 
 export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+	const betterAuthSecret = overrides.betterAuthSecret ?? "s".repeat(32);
+	const platformSecrets = overrides.platformSecrets ?? [
+		{ value: betterAuthSecret, version: 0 },
+	];
 	return {
 		adminEmails: new Set<string>(),
 		adminToken: null,
@@ -49,7 +53,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		alchemyState: { kind: "local", url: null },
 		authCookieSameSite: "lax",
 		backupS3: null,
-		betterAuthSecret: "s".repeat(32),
+		betterAuthSecret,
 		betterAuthUrl: "https://api.test",
 		billingMode: "disabled",
 		corsOrigins: ["https://app.test"],
@@ -63,6 +67,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		hcloudToken: null,
 		hetznerLimits: {},
 		hetznerRateLimitReserve: 300,
+		infraHostKeys: false,
 		legal: {},
 		localDataRoot: "/tmp/.alchemy-local",
 		logDrains: { kinds: [], missing: [], unknown: [] },
@@ -73,6 +78,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		nodeEnv: "production",
 		opsAlertWebhookUrl: null,
 		platformHcloudToken: null,
+		platformSecrets,
 		polarAccessToken: null,
 		polarProducts: {},
 		polarServer: "sandbox",
@@ -87,6 +93,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		publicWebUrl: "https://app.test",
 		repoRoot: "/tmp",
 		resendApiKey: null,
+		runtimeSecret: platformSecrets.at(-1)?.value ?? betterAuthSecret,
 		sshKeys: null,
 		stableIp: true,
 		support: { discordUrl: null, email: null, statusPageUrl: null },
@@ -95,6 +102,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		wakerLocations: [],
 		wakerServerIds: {},
 		wakerToken: null,
+		wakerTokenPrevious: null,
 		...overrides,
 	};
 }
@@ -219,7 +227,7 @@ export function createTestApp(options: TestAppOptions = {}) {
 				getHub: () => realHub as TunnelHub,
 				observers,
 				queue,
-				secret: config.betterAuthSecret,
+				secret: config.runtimeSecret,
 				store,
 			})
 		);

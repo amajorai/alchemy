@@ -287,6 +287,8 @@
       "devDependencies": {
         "@alchemy/config": "workspace:*",
         "@types/bun": "catalog:",
+        "@types/ssh2": "1.15.6",
+        "ssh2": "1.17.0",
         "typescript": "^6.0.3",
       },
     },

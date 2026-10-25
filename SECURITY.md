@@ -106,6 +106,23 @@ older commits and forks are not supported.
 | Mobile app | The latest store release |
 | Browser extension | The latest store release |
 
+## Host-key pinning (v7)
+
+The control plane deploys the game-server agent, the wakers and itself over
+SSH. Until v7 those sessions did not verify the VM's host key, so an attacker on
+the network path to a freshly created VM could receive the agent bundle and its
+per-server token. With `INFRA_HOST_KEYS=1` every VM boots with a host key
+derived from a per-stack seed and the deploy pins it (`StrictHostKeyChecking=yes`);
+a mismatch fails the deploy with `host_key_mismatch` and alerts the operators
+instead of retrying. The threat model, rollout (it replaces VMs) and the
+mismatch runbook are in the
+[game server stack docs](apps/fumadocs/content/docs/self-hosting/game-server-stack.mdx#host-key-pinning).
+Reports of a way around the pin are in scope.
+
+Platform secrets can be rotated without downtime since v7
+(`BETTER_AUTH_SECRETS`, `WAKER_TOKEN_PREVIOUS`); see
+[Rotating secrets](apps/fumadocs/content/docs/self-hosting/operations.mdx#rotating-secrets).
+
 ## Security design
 
 How the platform isolates tenants and protects accounts is documented in

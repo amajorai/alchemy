@@ -6,11 +6,11 @@ import {
 import { GAMES, type GameId } from "@alchemy/shared/games";
 import {
   SCHEDULE_TEMPLATES,
+  type ScheduleDraft,
   type ScheduleTemplate,
   type ScheduleTemplateContext,
   scheduleTemplatePermissions,
 } from "@alchemy/shared/schedule-templates";
-import type { ScheduleStep } from "@alchemy/shared/schedules";
 
 /**
  * Rows for the v7 docs tables (schedule templates, crash signatures),
@@ -37,8 +37,14 @@ function waitText(seconds: number): string {
   return `wait ${seconds} s`;
 }
 
+/** A template step as written (backup `nameTemplate` may be omitted). */
+type DraftStep = ScheduleDraft["steps"][number];
+
+/** Backup name used when a step omits `nameTemplate` (the schema default). */
+const DEFAULT_BACKUP_NAME = "Scheduled {date} {time}";
+
 /** One step as short prose: "`say …`", "wait 10 min", "restart". */
-export function stepText(step: ScheduleStep): string {
+export function stepText(step: DraftStep): string {
   switch (step.type) {
     case "command":
       return `\`${step.command}\``;
@@ -49,7 +55,7 @@ export function stepText(step: ScheduleStep): string {
     case "backup": {
       const keep = step.keepLast === undefined ? "" : `, keep ${step.keepLast}`;
       const copy = step.offsite ? ", offsite" : "";
-      return `backup "${step.nameTemplate}"${keep}${copy}`;
+      return `backup "${step.nameTemplate ?? DEFAULT_BACKUP_NAME}"${keep}${copy}`;
     }
     case "hibernate":
       return "hibernate";

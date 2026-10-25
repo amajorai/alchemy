@@ -22,6 +22,7 @@ import {
 import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
 
 import type { CoercedEnvSchema } from "./env";
+import type { PlatformSecret } from "./lib/secret-box";
 
 export type ProvisionerDriverName = "local" | "alchemy";
 export type BillingMode = "subscription" | "usage" | "disabled";
@@ -46,6 +47,7 @@ export interface AppConfig {
 	authCookieSameSite: "lax" | "none" | "strict";
 	/** v4 F2: offsite backup bucket; null disables offsite backups. */
 	backupS3: BackupS3Config | null;
+	/** Legacy single platform secret (BETTER_AUTH_SECRET); see `platformSecrets`. */
 	betterAuthSecret: string;
 	betterAuthUrl: string;
 	billingMode: BillingMode;
@@ -77,6 +79,8 @@ export interface AppConfig {
 	hetznerLimits: Partial<Record<CapacityResource, number>>;
 	/** v5 M3: see `provisionerMaxConcurrentJobs`. */
 	hetznerRateLimitReserve: number;
+	/** v7 L5: INFRA_HOST_KEYS=1, game stacks get GS_HOST_KEYS=1 (host-key pinning). */
+	infraHostKeys: boolean;
 	/** v5 B6: legal template placeholders (LEGAL_*). */
 	legal: LegalConfig;
 	/** v5: the local driver's data root (LOCAL_DATA_ROOT, default `<repoRoot>/.alchemy-local`). */
@@ -99,6 +103,12 @@ export interface AppConfig {
 	 * to `hcloudToken` (one project, already counted).
 	 */
 	platformHcloudToken: string | null;
+	/**
+	 * v7 L3a: the platform secret keyring (BETTER_AUTH_SECRETS, current
+	 * first, plus BETTER_AUTH_SECRET as version 0 when not listed). Unset =
+	 * `[{ version: 0, value: BETTER_AUTH_SECRET }]`.
+	 */
+	platformSecrets: PlatformSecret[];
 	polarAccessToken: string | null;
 	polarProducts: Record<string, string>;
 	polarServer: "sandbox" | "production";
@@ -123,6 +133,12 @@ export interface AppConfig {
 	repoRoot: string;
 	/** Resend API key for invitation emails; null = links are copied by hand. */
 	resendApiKey: string | null;
+	/**
+	 * v7 L3a: the secret generated runtime fallbacks (RCON passwords) derive
+	 * from: RUNTIME_SECRET_VERSION, else the oldest of `platformSecrets`, so
+	 * a rotation does not change them.
+	 */
+	runtimeSecret: string;
 	sshKeys: string | null;
 	/**
 	 * Platform-wide GS_STABLE_IP (process env passthrough): false disables
@@ -148,6 +164,80 @@ export interface AppConfig {
 	wakerServerIds: Partial<Record<LocationId, string>>;
 	/** Shared secret of the waker VMs; null disables the waker routes (503). */
 	wakerToken: string | null;
+	/** v7 L3b: the previous WAKER_TOKEN, accepted during a rotation; null = none. */
+	wakerTokenPrevious: string | null;
+}
+
+const SECRET_ENTRY = /^(\d{1,9}):(.+)$/;
+const MIN_PLATFORM_SECRET_CHARS = 32;
+
+/**
+ * v7 L3a: parse BETTER_AUTH_SECRETS (`"2:new,1:old"`, current first) into
+ * the keyring. BETTER_AUTH_SECRET is kept as version 0 when its value is
+ * not listed (it sealed everything before the first rotation); unset =
+ * that secret alone.
+ */
+export function parsePlatformSecrets(
+	raw: string | null | undefined,
+	legacy: string
+): PlatformSecret[] {
+	const text = (raw ?? "").trim();
+	if (text === "") {
+		return [{ value: legacy, version: 0 }];
+	}
+	const ring: PlatformSecret[] = [];
+	for (const entry of text.split(",")) {
+		const match = SECRET_ENTRY.exec(entry.trim());
+		if (!match) {
+			throw new Error(
+				'BETTER_AUTH_SECRETS entries must look like "<version>:<secret>" (comma-separated, current first)'
+			);
+		}
+		const version = Number(match[1]);
+		const value = (match[2] as string).trim();
+		if (value.length < MIN_PLATFORM_SECRET_CHARS) {
+			throw new Error(
+				`BETTER_AUTH_SECRETS version ${version} must be at least ${MIN_PLATFORM_SECRET_CHARS} characters`
+			);
+		}
+		if (ring.some((secret) => secret.version === version)) {
+			throw new Error(`BETTER_AUTH_SECRETS lists version ${version} twice`);
+		}
+		ring.push({ value, version });
+	}
+	if (!ring.some((secret) => secret.value === legacy)) {
+		if (ring.some((secret) => secret.version === 0)) {
+			throw new Error(
+				"BETTER_AUTH_SECRETS version 0 is reserved for BETTER_AUTH_SECRET (list it with its own value or use another version)"
+			);
+		}
+		ring.push({ value: legacy, version: 0 });
+	}
+	return ring;
+}
+
+/**
+ * v7 L3a: the secret of generated runtime fallbacks: `version` when given
+ * (must be configured), else the oldest (lowest version) of the keyring.
+ */
+export function runtimeSecretFor(
+	ring: readonly PlatformSecret[],
+	version: number | null | undefined
+): string {
+	if (version !== null && version !== undefined) {
+		const pinned = ring.find((secret) => secret.version === version);
+		if (!pinned) {
+			throw new Error(
+				`RUNTIME_SECRET_VERSION=${version} is not a configured platform secret version`
+			);
+		}
+		return pinned.value;
+	}
+	const [oldest] = [...ring].sort((a, b) => a.version - b.version);
+	if (!oldest) {
+		throw new Error("No platform secret configured");
+	}
+	return oldest.value;
 }
 
 /** apps/server/src -> repo root. */
@@ -292,6 +382,10 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 	const repoRoot = resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT);
 	const extraOrigins = splitList(env.CORS_EXTRA_ORIGINS);
 	const nativeAppOrigins = splitList(env.NATIVE_APP_ORIGINS);
+	const platformSecrets = parsePlatformSecrets(
+		env.BETTER_AUTH_SECRETS,
+		env.BETTER_AUTH_SECRET
+	);
 	const config: AppConfig = {
 		adminEmails: parseAdminEmails(env.ADMIN_EMAILS),
 		adminToken: blank(env.ADMIN_TOKEN),
@@ -330,6 +424,7 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		),
 		hetznerRateLimitReserve:
 			env.HETZNER_RATE_LIMIT_RESERVE ?? DEFAULT_HETZNER_RATE_LIMIT_RESERVE,
+		infraHostKeys: truthy(String(env.INFRA_HOST_KEYS)),
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
 		),
@@ -353,6 +448,7 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 			blank(env.PLATFORM_HCLOUD_TOKEN),
 			blank(env.HCLOUD_TOKEN)
 		),
+		platformSecrets,
 		polarAccessToken: blank(env.POLAR_ACCESS_TOKEN),
 		polarProducts: parsePolarProducts(env.POLAR_PRODUCTS),
 		polarServer: env.POLAR_SERVER,
@@ -377,6 +473,10 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		),
 		repoRoot,
 		resendApiKey: blank(env.RESEND_API_KEY),
+		runtimeSecret: runtimeSecretFor(
+			platformSecrets,
+			env.RUNTIME_SECRET_VERSION
+		),
 		sshKeys: blank(env.GS_SSH_KEYS),
 		stableIp: (process.env.GS_STABLE_IP ?? "").trim() !== "false",
 		support: {
@@ -392,6 +492,7 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		wakerLocations: splitList(env.WAKER_LOCATIONS),
 		wakerServerIds: parseWakerServerIds(env.WAKER_SERVER_IDS),
 		wakerToken: blank(env.WAKER_TOKEN),
+		wakerTokenPrevious: blank(env.WAKER_TOKEN_PREVIOUS),
 	};
 	if (config.provisionerDriver === "alchemy" && !config.hcloudToken) {
 		throw new Error(

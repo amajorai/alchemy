@@ -19,7 +19,7 @@ import type { Types } from "mongoose";
 import type { EmailTransport } from "../lib/email";
 import { createLogger, errorMessage } from "../lib/logger";
 import { assertPublicUrl, type HostResolver } from "../lib/public-host";
-import { SecretBox } from "../lib/secret-box";
+import { type PlatformSecret, SecretBox } from "../lib/secret-box";
 import { countFailedNotification } from "../observability/counters";
 import { type ActivityInput, onActivity } from "../services/activity";
 import { findUser } from "../services/users";
@@ -265,8 +265,12 @@ export interface NotifierOptions {
 	/** Development: email channels without a transport log instead of failing. */
 	logEmailsWithoutTransport?: boolean;
 	resolveHost?: HostResolver;
-	/** Platform secret (BETTER_AUTH_SECRET): derives the target encryption key. */
-	secret: string;
+	/**
+	 * Platform secret(s): derive the target encryption key. v7 L3a: the
+	 * keyring (`config.platformSecrets`, current first) so targets sealed
+	 * before a rotation still open and are re-sealed after a delivery.
+	 */
+	secret: string | readonly PlatformSecret[];
 	/** Public web URL (panel links in messages). */
 	webUrl: string;
 	/** Instance id holding delivery leases. */
@@ -632,7 +636,35 @@ export class Notifier {
 			{ _id: channel._id },
 			{ $set: { failCount: 0, lastDeliveredAt: now, lastError: null } }
 		).exec();
+		const resealed = this.resealedFields(channel);
+		if (Object.keys(resealed).length > 0) {
+			// Only when the owner did not change the channel meanwhile.
+			await NotificationChannel.updateOne(
+				{ _id: channel._id, secret: channel.secret, target: channel.target },
+				{ $set: resealed }
+			).exec();
+		}
 		return true;
+	}
+
+	/**
+	 * v7 L3a: target / signing secret re-sealed with the current platform
+	 * secret when a rotation left them on an older key (lazy, after a
+	 * successful delivery proved the values still open).
+	 */
+	resealedFields(
+		channel: Pick<ChannelLean, "secret" | "target">
+	): Partial<Pick<ChannelLean, "secret" | "target">> {
+		const fields: Partial<Pick<ChannelLean, "secret" | "target">> = {};
+		const target = this.box.reseal(channel.target);
+		if (target) {
+			fields.target = target;
+		}
+		const secret = channel.secret ? this.box.reseal(channel.secret) : null;
+		if (secret) {
+			fields.secret = secret;
+		}
+		return fields;
 	}
 
 	private async giveUp(id: Types.ObjectId, reason: string): Promise<void> {

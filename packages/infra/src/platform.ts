@@ -41,11 +41,20 @@ import {
 } from "alchemy/Hetzner";
 import type { Output } from "alchemy/Output";
 import { map as mapOutput } from "alchemy/Output";
-import { Effect } from "effect";
+import { RandomProvider } from "alchemy/Random";
+import { Effect, Layer } from "effect";
 
 import { controlPlaneUserData } from "./cloud-init";
 import { lookupZone, normalizeDomain } from "./dns";
 import { DOCS_PORT, DocsSite } from "./docs-site";
+import {
+	declareHostKeySeed,
+	firstBootUserData,
+	hostKeyFor,
+	hostKeyOutputs,
+	hostKeysEnabled,
+	hostPublicKeyOf,
+} from "./host-keys";
 import type { BackupConfig } from "./platform-backup";
 import { readBackupInputs } from "./platform-backup";
 import {
@@ -217,6 +226,11 @@ export interface PlatformInputs {
 	readonly docsHost: string | undefined;
 	readonly domain: string;
 	readonly gitToken: string | undefined;
+	/**
+	 * v7 L5 (`INFRA_HOST_KEYS=1`): the control VM and the wakers get pinned
+	 * SSH host keys. Turning it on (or off) replaces those VMs.
+	 */
+	readonly hostKeys: boolean;
 	readonly location: string;
 	readonly release: string;
 	readonly repoRef: string;
@@ -573,6 +587,7 @@ export const readPlatformInputs = (
 		docsHost,
 		domain,
 		gitToken: optional(env, "PLATFORM_GIT_TOKEN"),
+		hostKeys: hostKeysEnabled(env),
 		location: optional(env, "PLATFORM_LOCATION") ?? "nbg1",
 		release:
 			optional(env, "PLATFORM_RELEASE") ??
@@ -655,6 +670,11 @@ const declarePlatformDns = Effect.fn(function* (
 	}
 });
 
+/** Logical id of the control VM (also the input of its host key derivation). */
+export const CONTROL_VM_ID = "control";
+/** Comment of the control VM's host key. */
+export const CONTROL_HOST_KEY_COMMENT = "alchemy-control";
+
 const platformProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readPlatformInputs());
 	for (const warning of inputs.warnings) {
@@ -695,7 +715,14 @@ const platformProgram = Effect.gen(function* () {
 		);
 	}
 
-	const control = yield* Server("control", {
+	// v7 L5: one persisted seed per stack, one derived key per VM.
+	const hostKeySeed = inputs.hostKeys ? yield* declareHostKeySeed : undefined;
+	const controlHostKey = hostKeySeed
+		? hostKeyFor(hostKeySeed, CONTROL_VM_ID, CONTROL_HOST_KEY_COMMENT)
+		: undefined;
+	const pinControl = hostPublicKeyOf(controlHostKey);
+
+	const control = yield* Server(CONTROL_VM_ID, {
 		deleteProtection: true,
 		firewalls: [firewall],
 		image: "ubuntu-24.04",
@@ -703,7 +730,12 @@ const platformProgram = Effect.gen(function* () {
 		location: inputs.location,
 		serverType: inputs.serverType,
 		sshKeys,
-		userData: controlPlaneUserData(),
+		// Disabled: exactly the v6 script (no VM replacement).
+		userData: controlHostKey
+			? (mapOutput(controlHostKey, (key) =>
+					firstBootUserData(controlPlaneUserData(), key)
+				) as unknown as string)
+			: controlPlaneUserData(),
 	});
 
 	// Attached through the Volume's own `server` (and the supervisor's
@@ -726,11 +758,16 @@ const platformProgram = Effect.gen(function* () {
 		env: inputs.webEnv,
 		rootDir: "apps/web",
 		server: control,
+		...pinControl,
 	});
 
 	// v5 B8: the docs site next to the web app (Caddy serves docs.<domain>).
 	const docs = inputs.docsEnv
-		? yield* DocsSite("Docs", { env: inputs.docsEnv, server: control })
+		? yield* DocsSite("Docs", {
+				env: inputs.docsEnv,
+				server: control,
+				...pinControl,
+			})
 		: undefined;
 
 	// Values that depend on resource outputs are folded in lazily.
@@ -771,12 +808,13 @@ const platformProgram = Effect.gen(function* () {
 				PLATFORM_REPO_URL: inputs.repoUrl,
 				PLATFORM_STOP_TIMEOUT_SEC: String(inputs.stopTimeoutSec),
 			},
+			...pinControl,
 			server: control,
 			volume: stateVolume,
 		})
 	);
 
-	const wakers: Record<string, { ipv4: unknown; serverId: unknown }> = {};
+	const wakers: Record<string, Record<string, unknown>> = {};
 	const wakerToken = inputs.wakers.token;
 	if (wakerToken) {
 		for (const node of wakerNodes) {
@@ -785,6 +823,7 @@ const platformProgram = Effect.gen(function* () {
 				sshAllowedCidrs: inputs.sshAllowedCidrs,
 				sshKeys,
 				token: wakerToken,
+				...(hostKeySeed ? { hostKeySeed } : {}),
 			});
 		}
 	}
@@ -800,6 +839,8 @@ const platformProgram = Effect.gen(function* () {
 		/** v5 B8: the docs site, null when PLATFORM_DOCS_HOST is not set. */
 		docsUnit: docs?.service?.unitName ?? null,
 		docsUrl: inputs.docsHost ? `https://${inputs.docsHost}` : null,
+		/** v7 L5: the control VM's pinned host key; null without INFRA_HOST_KEYS. */
+		...hostKeyOutputs(controlHostKey),
 		stateVolumeId: stateVolume.id,
 		supervisorUnit: supervisor.unitName,
 		/** Waker VMs by location (wake-on-connect); empty when CustomerBase owns them. */
@@ -812,7 +853,8 @@ const platformProgram = Effect.gen(function* () {
 export default Stack(
 	PLATFORM_STACK_NAME,
 	{
-		providers: providers(),
+		// RandomProvider: the v7 L5 host key seed (`Random("HostKeySeed")`).
+		providers: Layer.mergeAll(providers(), RandomProvider()),
 		state: stateLayer(),
 	},
 	platformProgram

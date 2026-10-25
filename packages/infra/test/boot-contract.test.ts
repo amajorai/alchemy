@@ -27,14 +27,21 @@ import { GAME_LIST } from "@alchemy/shared/games";
 import { PLAN_LIST } from "@alchemy/shared/plans";
 import { AGENT_CONNECT_PATH } from "@alchemy/shared/protocol";
 import { renderEnvFile } from "alchemy/Hetzner/hosted";
-import { spawnSync } from "bun";
+import { composeUserData } from "alchemy/Hetzner/Server";
+import { spawnSync, YAML } from "bun";
 
 import { BUN_INSTALLER_PATH } from "../src/cloud-init";
 import {
+	GAME_HOST_KEY_COMMENT,
 	gameServerPlan,
 	gameServerVmUserData,
 	readGameServerInputs,
 } from "../src/game-server";
+import {
+	deriveHostKeySeed,
+	HOST_KEY_BOOT_SCRIPT_PATH,
+	hostKeyFromSeed,
+} from "../src/host-keys";
 
 const CONTROL_PLANE_URL = "https://api.example.com";
 const FLOATING_IPV4 = "203.0.113.7";
@@ -43,6 +50,11 @@ const MAX_USER_DATA_BYTES = 32 * 1024;
 /** One line of Alchemy's env file: `KEY='value'` (no quote or newline in value). */
 const ENV_FILE_LINE = /^([A-Z_][A-Z0-9_]*)='([^'\n\\]*)'$/;
 const DIGEST_PINNED = /@sha256:[0-9a-f]{64}$/;
+/** v7 L5: a fixed stack seed, so the host-key mode renders deterministically. */
+const HOST_KEY = hostKeyFromSeed(
+	deriveHostKeySeed("ab".repeat(32), "Vm"),
+	GAME_HOST_KEY_COMMENT
+);
 
 /** A server token like the provisioner's (`randomBytes(32).toString("base64url")`). */
 const agentTokenFor = (seed: string): string =>
@@ -140,8 +152,14 @@ const renderBoot = ({ gameId, planId, stableIp }: BootCase) => {
 	// The stack passes the Floating IP's address exactly when it declares one.
 	const floatingIpv4 = stagePlan.floatingIp ? FLOATING_IPV4 : undefined;
 	const userData = gameServerVmUserData(stagePlan.vm.host, floatingIpv4);
+	// v7 L5 (GS_HOST_KEYS=1): the same script inside the host-key cloud-config.
+	const pinnedUserData = gameServerVmUserData(
+		stagePlan.vm.host,
+		floatingIpv4,
+		HOST_KEY
+	);
 	const envFile = renderEnvFile(stagePlan.agentEnv);
-	return { envFile, inputs, stackEnv, stagePlan, userData };
+	return { envFile, inputs, pinnedUserData, stackEnv, stagePlan, userData };
 };
 
 describe("boot contract (v6 M11): cloud-init × game × plan → agent config", () => {
@@ -156,7 +174,7 @@ describe("boot contract (v6 M11): cloud-init × game × plan → agent config", 
 			bootCase,
 		])
 	)("%s", (_name, bootCase) => {
-		const { envFile, inputs, stackEnv, stagePlan, userData } =
+		const { envFile, inputs, pinnedUserData, stackEnv, stagePlan, userData } =
 			renderBoot(bootCase);
 
 		// The agent env file round-trips through systemd quoting unchanged.
@@ -219,6 +237,25 @@ describe("boot contract (v6 M11): cloud-init × game × plan → agent config", 
 		expect(egressEnv.ALCHEMY_ALLOW_SMTP).toBe("0");
 
 		expect(Buffer.byteLength(userData)).toBeLessThan(MAX_USER_DATA_BYTES);
+
+		// v7 L5 host-key mode: cloud-init writes exactly the same script and
+		// runs it from runcmd; the document Alchemy sends still fits.
+		const cloudConfig = YAML.parse(pinnedUserData) as {
+			runcmd: string[][];
+			ssh_keys: { ed25519_public: string };
+			write_files: { content: string; path: string; permissions: string }[];
+		};
+		expect(cloudConfig.write_files).toHaveLength(1);
+		expect(cloudConfig.write_files[0]?.content).toBe(userData);
+		expect(cloudConfig.write_files[0]?.path).toBe(HOST_KEY_BOOT_SCRIPT_PATH);
+		expect(cloudConfig.write_files[0]?.permissions).toBe("0700");
+		expect(cloudConfig.runcmd).toEqual([
+			["/bin/bash", HOST_KEY_BOOT_SCRIPT_PATH],
+		]);
+		expect(cloudConfig.ssh_keys.ed25519_public).toBe(HOST_KEY.publicLine);
+		expect(Buffer.byteLength(composeUserData(pinnedUserData))).toBeLessThan(
+			MAX_USER_DATA_BYTES
+		);
 	});
 
 	test("every distinct first-boot script is valid bash", () => {

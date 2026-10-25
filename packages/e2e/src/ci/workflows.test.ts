@@ -228,6 +228,40 @@ describe("v6 CI-1 / CI-6: e2e.yml matches the stack", () => {
 	});
 });
 
+describe("v7 M14 / M9 / M12: drift checks and the local coverage runner", () => {
+	test("lint runs the API reference, env docs and sleep budget checks after Biome", async () => {
+		const ci = await load("ci.yml");
+		const runs = (ci.jobs.lint?.steps ?? []).flatMap((step) =>
+			step.run ? [step.run] : []
+		);
+		const order = [
+			"bunx ultracite check",
+			"bun scripts/generate-api-reference.ts --check",
+			"bun scripts/check-env-docs.ts",
+			"bun test ./scripts/test-sleep-budget.test.ts",
+		].map((command) => runs.indexOf(command));
+		expect(order.every((index) => index >= 0)).toBe(true);
+		expect([...order].sort((a, b) => a - b)).toEqual(order);
+	});
+
+	test("the e2e-stack lane requires mongod (the dev seed test uses it)", async () => {
+		const ci = await load("ci.yml");
+		const lane = (ci.jobs.unit?.strategy?.matrix?.include ?? []).find(
+			(entry) => entry.name === "e2e-stack"
+		) as (MatrixEntry & { mongo?: boolean }) | undefined;
+		expect(lane?.mongo).toBe(true);
+	});
+
+	test("the coverage summary prints floors but never enforces them in CI", async () => {
+		const ci = await load("ci.yml");
+		const summary = (ci.jobs["coverage-summary"]?.steps ?? [])
+			.map((step) => step.run ?? "")
+			.join("\n");
+		expect(summary).toContain("coverage-summary.ts");
+		expect(summary).not.toContain("--enforce");
+	});
+});
+
 describe("v6 OPS-2: issue and PR templates", () => {
 	test("issue forms parse, blank issues are off and security goes to SECURITY.md", async () => {
 		const dir = join(GITHUB, "ISSUE_TEMPLATE");

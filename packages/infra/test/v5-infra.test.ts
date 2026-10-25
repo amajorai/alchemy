@@ -696,9 +696,8 @@ describe("B8: production wiring", () => {
 
 	test("the platform declares the docs site, its DNS record and the Caddy host", () => {
 		const program = source("platform.ts");
-		expect(program).toContain(
-			'DocsSite("Docs", { env: inputs.docsEnv, server: control })'
-		);
+		expect(program).toContain('DocsSite("Docs", {');
+		expect(program).toContain("env: inputs.docsEnv,");
 		expect(program).toContain('hosts.push(["DocsDns", inputs.docsHost])');
 		expect(program).toContain("PLATFORM_DOCS_HOST: inputs.docsHost");
 		expect(program).toContain("yield* checkGameDnsZone(inputs.apiEnv)");
@@ -940,8 +939,12 @@ describe("GS_NETWORK_ONLY: a network job never replaces the VM", () => {
 	});
 
 	test("the Floating IP is part of the VM userData (why the backstop exists)", () => {
+		// v7 L5: with or without a host key, the address reaches the script.
 		expect(source("game-server.ts")).toContain(
-			"gameServerVmUserData(hostOptions, ip)"
+			"gameServerVmUserData(host, address, key)"
+		);
+		expect(source("game-server.ts")).toContain(
+			"gameServerVmUserData(host, address)"
 		);
 		const { host } = gameServerVmProps(readGameServerInputs(javaEnv));
 		expect(gameServerVmUserData(host, "203.0.113.5")).not.toBe(

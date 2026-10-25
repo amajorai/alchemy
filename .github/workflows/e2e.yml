@@ -79,7 +79,7 @@ jobs:
           ALLOW_LOCAL_DOCS_URL: "1"
           # LEGAL_* stay unset on purpose: the suite asserts the template banner.
         run: bun run build
-      - name: Playwright (core + v5 + v6)
+      - name: Playwright (core + v5 + v6 + v7)
         working-directory: packages/e2e
         run: bun run e2e
       - name: Upload the report and stack logs

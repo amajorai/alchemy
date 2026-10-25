@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { FsSearchResultSchema } from "@alchemy/shared/file-search";
 import type {
 	AgentToControlMessage,
 	GameRuntimeConfig,
 } from "@alchemy/shared/protocol";
-import { FsSearchResultSchema } from "@alchemy/shared/file-search";
 import { AGENT_CONNECT_PATH } from "@alchemy/shared/protocol";
 import type { Server, ServerWebSocket, Subprocess } from "bun";
 import { Client } from "ssh2";
@@ -376,9 +376,7 @@ describe("agent integration (process runtime + fake game)", () => {
 		expect(found.matches).toContainEqual(
 			expect.objectContaining({ path: "/server.properties" })
 		);
-		expect(found.matches.every((match) => match.line !== undefined)).toBe(
-			true
-		);
+		expect(found.matches.every((match) => match.line !== undefined)).toBe(true);
 
 		const level = await cp.rpc("fs.stat", { path: "world/level.dat" });
 		expect((level.result as { editable: boolean }).editable).toBe(false);

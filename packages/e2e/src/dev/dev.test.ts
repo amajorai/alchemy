@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -42,6 +49,9 @@ import {
 	missingSecrets,
 	withDevAdmin,
 } from "./stack";
+
+/** Permission bits of a file mode, as octal text ("600"). */
+const permissionBits = (mode: number): string => mode.toString(8).slice(-3);
 
 const SCHEMA_KEYS = ["BETTER_AUTH_SECRET", "WAKER_TOKEN", "PORT"];
 
@@ -147,7 +157,10 @@ describe("setupEnvFiles", () => {
 
 	test("copies examples, generates the server secrets, keeps existing files", async () => {
 		let n = 0;
-		const secret = () => `${++n}`.padStart(64, "0");
+		const secret = () => {
+			n += 1;
+			return `${n}`.padStart(64, "0");
+		};
 		const reports = setupEnvFiles(root, { secret });
 		const server = reports.find((r) => r.app === "apps/server");
 		expect(server).toMatchObject({
@@ -159,9 +172,9 @@ describe("setupEnvFiles", () => {
 			"1".padStart(64, "0")
 		);
 		expect(envValues(text).get("WAKER_TOKEN")).toBe("2".padStart(64, "0"));
-		expect((await stat(join(root, "apps/server/.env"))).mode & 0o777).toBe(
-			0o600
-		);
+		expect(
+			permissionBits((await stat(join(root, "apps/server/.env"))).mode)
+		).toBe("600");
 		expect(reports.find((r) => r.app === "apps/web")?.copied).toBe(true);
 		expect(await readFile(join(root, "apps/native/.env"), "utf8")).toBe(
 			"EXPO_PUBLIC_SERVER_URL=http://192.168.1.9:3000\n"
@@ -256,7 +269,12 @@ interface FakeState {
 		status: string;
 		token: string;
 	}[];
-	members: { email: string; id: string; permissions: string[]; serverId: string }[];
+	members: {
+		email: string;
+		id: string;
+		permissions: string[];
+		serverId: string;
+	}[];
 	servers: GameServerDto[];
 	signIns: string[];
 	users: Map<string, string>;
@@ -273,90 +291,108 @@ function fakeServer(id: string, name: string): GameServerDto {
 	} as GameServerDto;
 }
 
+/** Resolve after the synchronous fake has applied its change. */
+const resolved = <T>(value: T): Promise<T> => Promise.resolve(value);
+const resolvedVoid = (): Promise<void> => Promise.resolve();
+
 function fakePorts(state: FakeState): SeedPorts {
 	let ids = 0;
+	const nextId = (prefix: string): string => {
+		ids += 1;
+		return `${prefix}${ids}`;
+	};
 	const session = (email: string): SeedSession => ({
-		async acceptInvite(token) {
+		acceptInvite(token) {
 			const invite = state.invites.find(
 				(i) => i.token === token && i.status === "pending"
 			);
 			if (!invite || invite.email !== email) {
-				throw new Error("invite not found");
+				return Promise.reject(new Error("invite not found"));
 			}
 			invite.status = "accepted";
 			state.members.push({
 				email,
-				id: `m${++ids}`,
+				id: nextId("m"),
 				permissions: invite.permissions,
 				serverId: invite.serverId,
 			});
+			return resolvedVoid();
 		},
-		channels: async (serverId) =>
-			state.channels
-				.filter((c) => c.serverId === serverId)
-				.map((c, index) => ({ id: String(index), name: c.name })),
-		async createEmailChannel(serverId) {
+		channels: (serverId) =>
+			resolved(
+				state.channels
+					.filter((c) => c.serverId === serverId)
+					.map((c, index) => ({ id: String(index), name: c.name }))
+			),
+		createEmailChannel(serverId) {
 			state.channels.push({ name: SEED_CHANNEL_NAME, serverId });
+			return resolvedVoid();
 		},
-		async createServer(name) {
-			const server = fakeServer(`s${++ids}`, name);
+		createServer(name) {
+			const server = fakeServer(nextId("s"), name);
 			state.servers.push(server);
-			return server;
+			return resolved(server);
 		},
-		async invite(serverId, inviteEmail, permissions) {
-			const token = `t${++ids}`;
+		invite(serverId, inviteEmail, permissions) {
+			const id = nextId("i");
+			const token = `t-${id}`;
 			state.invites.push({
 				email: inviteEmail,
-				id: `i${ids}`,
+				id,
 				permissions: [...permissions],
 				serverId,
 				status: "pending",
 				token,
 			});
-			return `${DEV_WEB_URL}/invite/${token}`;
+			return resolved(`${DEV_WEB_URL}/invite/${token}`);
 		},
-		members: async (serverId) => ({
-			invites: state.invites.filter((i) => i.serverId === serverId),
-			members: state.members.filter((m) => m.serverId === serverId),
-		}),
-		async power(serverId) {
+		members: (serverId) =>
+			resolved({
+				invites: state.invites.filter((i) => i.serverId === serverId),
+				members: state.members.filter((m) => m.serverId === serverId),
+			}),
+		power(serverId) {
 			const server = state.servers.find((s) => s.id === serverId);
 			if (server) {
 				server.powerState = "stopped";
 			}
+			return resolvedVoid();
 		},
-		async revokeInvite(_serverId, inviteId) {
+		revokeInvite(_serverId, inviteId) {
 			const invite = state.invites.find((i) => i.id === inviteId);
 			if (invite) {
 				invite.status = "revoked";
 			}
+			return resolvedVoid();
 		},
-		server: async (serverId) =>
-			state.servers.find((s) => s.id === serverId) ?? null,
-		servers: async () => state.servers,
-		async updateMember(_serverId, memberId, permissions) {
+		server: (serverId) =>
+			resolved(state.servers.find((s) => s.id === serverId) ?? null),
+		servers: () => resolved(state.servers),
+		updateMember(_serverId, memberId, permissions) {
 			const member = state.members.find((m) => m.id === memberId);
 			if (member) {
 				member.permissions = [...permissions];
 			}
+			return resolvedVoid();
 		},
 	});
 	return {
-		async createAccount(account, password) {
+		createAccount(account, password) {
 			state.users.set(account.email, password);
-			return session(account.email);
+			return resolved(session(account.email));
 		},
-		async joinWaitlist(input) {
+		joinWaitlist(input) {
 			state.waitlist.add(`${input.email}:${input.location}`);
+			return resolvedVoid();
 		},
-		async signIn(email, password) {
+		signIn(email, password) {
 			if (state.users.get(email) !== password) {
-				throw new Error("invalid password");
+				return Promise.reject(new Error("invalid password"));
 			}
 			state.signIns.push(email);
-			return session(email);
+			return resolved(session(email));
 		},
-		userExists: async (email) => state.users.has(email),
+		userExists: (email) => resolved(state.users.has(email)),
 		async waitFor(label, fn) {
 			if (!(await fn())) {
 				throw new Error(`fake ${label} never held`);
@@ -393,7 +429,10 @@ describe("seed", () => {
 		const state = emptyState();
 		const store = memoryStore();
 		let n = 0;
-		const first = await runSeed(fakePorts(state), store, () => `pw-${++n}`);
+		const first = await runSeed(fakePorts(state), store, () => {
+			n += 1;
+			return `pw-${n}`;
+		});
 		expect(first.created.map((c) => c.email)).toEqual([
 			DEV_ADMIN_EMAIL,
 			DEV_MEMBER_EMAIL,
@@ -434,7 +473,7 @@ describe("seed", () => {
 		const state = emptyState();
 		const store = memoryStore();
 		await runSeed(fakePorts(state), store);
-		const member = state.members[0];
+		const [member] = state.members;
 		if (!member) {
 			throw new Error("member not seeded");
 		}
@@ -463,7 +502,7 @@ describe("seed", () => {
 		const state = emptyState();
 		state.users.set(DEV_ADMIN_EMAIL, "unknown");
 		await expect(runSeed(fakePorts(state), memoryStore())).rejects.toThrow(
-			/Forgot password/
+			"Forgot password"
 		);
 	});
 
@@ -475,8 +514,8 @@ describe("seed", () => {
 			store.save({ [DEV_ADMIN_EMAIL]: "pw" });
 			expect(store.load()).toEqual({ [DEV_ADMIN_EMAIL]: "pw" });
 			expect(
-				(await stat(join(dir, "nested", "creds.json"))).mode & 0o777
-			).toBe(0o600);
+				permissionBits((await stat(join(dir, "nested", "creds.json"))).mode)
+			).toBe("600");
 		} finally {
 			await rm(dir, { force: true, recursive: true });
 		}

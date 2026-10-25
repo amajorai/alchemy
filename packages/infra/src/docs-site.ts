@@ -36,6 +36,8 @@ export const DOCS_ROOT_DIR = "apps/fumadocs";
 export interface DocsSiteProps {
 	/** Unit environment (Next.js inlines `NEXT_PUBLIC_*` at build time). */
 	readonly env: Record<string, string>;
+	/** v7 L5: the control VM's pinned SSH host public key (patched `ServiceProps.hostPublicKey`). */
+	readonly hostPublicKey?: string;
 	readonly port?: number;
 	readonly rootDir?: string;
 	readonly server: Server;
@@ -110,6 +112,9 @@ const docsSite = Effect.fn("DocsSite")(function* (props: DocsSiteProps) {
 		main: outputMap(paths, (out) => out.main) as unknown as string,
 		port,
 		server: props.server,
+		...(props.hostPublicKey === undefined
+			? {}
+			: { hostPublicKey: props.hostPublicKey }),
 	});
 	return { service, url: service.url };
 });

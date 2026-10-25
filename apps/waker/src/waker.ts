@@ -62,6 +62,16 @@ export interface WakerHealth {
 	running: boolean;
 }
 
+/** Counters of the UDP reply limiter and the wake debounce (tests, metrics). */
+export interface WakerStats {
+	/** UDP replies sent. */
+	udpReplies: number;
+	/** UDP replies dropped by the per-source or global rate limit. */
+	udpRepliesLimited: number;
+	/** Join attempts that did not POST a wake (already waking, debounced, blocked). */
+	wakesSuppressed: number;
+}
+
 export interface WakeEvent {
 	error?: string;
 	ip: string;
@@ -82,6 +92,8 @@ export interface WakerOptions {
 	control: ControlApi;
 	/** Catalog ports to serve (default: {@link wakerListenPorts}). */
 	listenPorts?: WakerPort[];
+	/** Clock of the UDP reply rate limiters (default `Date.now`; tests inject one). */
+	now?: () => number;
 	/** Observe wake attempts (tests, metrics). */
 	onWake?: (event: WakeEvent) => void;
 	/** Override the poll interval (seconds) the control plane suggests. */
@@ -143,7 +155,13 @@ const gamePort = (
 
 export class Waker {
 	readonly registry: AssignmentRegistry;
+	readonly stats: WakerStats = {
+		udpReplies: 0,
+		udpRepliesLimited: 0,
+		wakesSuppressed: 0,
+	};
 	private readonly options: WakerOptions;
+	private readonly now: () => number;
 	private readonly tcp: TcpListeners;
 	private readonly udp: UdpSockets;
 	private readonly challenges = new ChallengeStore();
@@ -170,6 +188,7 @@ export class Waker {
 
 	constructor(options: WakerOptions) {
 		this.options = options;
+		this.now = options.now ?? Date.now;
 		this.registry = options.registry ?? new AssignmentRegistry();
 		const ports = options.listenPorts ?? wakerListenPorts();
 		this.tcp = new TcpListeners({
@@ -404,9 +423,16 @@ export class Waker {
 	// ---- UDP -----------------------------------------------------------------
 
 	private allowReply(source: string): boolean {
-		return (
-			this.sourceLimiter.take(source) && this.globalLimiter.take(GLOBAL_BUCKET)
-		);
+		const now = this.now();
+		const allowed =
+			this.sourceLimiter.take(source, now) &&
+			this.globalLimiter.take(GLOBAL_BUCKET, now);
+		if (allowed) {
+			this.stats.udpReplies += 1;
+		} else {
+			this.stats.udpRepliesLimited += 1;
+		}
+		return allowed;
 	}
 
 	private serverGuid(ip: string): bigint {
@@ -492,7 +518,11 @@ export class Waker {
 		username?: string
 	): void {
 		const assignment = this.registry.byIp(ip);
-		if (!(assignment && this.registry.claimWake(ip))) {
+		if (!assignment) {
+			return;
+		}
+		if (!this.registry.claimWake(ip)) {
+			this.stats.wakesSuppressed += 1;
 			return;
 		}
 		const request: WakeRequest = {

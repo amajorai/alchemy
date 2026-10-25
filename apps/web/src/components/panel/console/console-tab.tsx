@@ -1,5 +1,6 @@
 "use client";
 
+import type { GameId } from "@alchemy/shared/games";
 import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
@@ -17,30 +18,56 @@ import {
 	Copy,
 	Download,
 	Eraser,
+	FileText,
+	History,
+	Loader2,
+	Search,
 	Send,
 } from "lucide-react";
+import type { Route } from "next";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
-import { stripAnsi } from "@/lib/panel/ansi";
 import {
 	appendPlainLog,
+	CONSOLE_HISTORY_LINES,
 	connectionAnnouncement,
+	consoleLogFileName,
+	consoleLogText,
 	consolePlaceholder,
+	isValidConsoleSearch,
 	loadScreenReaderMode,
 	type PlainLogLine,
 	saveScreenReaderMode,
 } from "@/lib/panel/console";
-import { type QuickCommand, quickCommands } from "@/lib/panel/game-helpers";
+import {
+	type ConsoleFilter,
+	type QuickCommand,
+	quickCommands,
+} from "@/lib/panel/game-helpers";
+import { filesHref } from "@/lib/panel/paths";
 import {
 	type ConsoleListener,
 	useServerSocket,
 } from "@/lib/panel/use-server-socket";
 
+import { CrashBanner } from "../crash-banner";
 import { usePanel } from "../panel-context";
 import { AgentGate } from "../state-screens";
+import {
+	ConsoleFilterSelect,
+	ConsoleSearchBar,
+	type ConsoleSearchState,
+	FilteredLog,
+} from "./console-tools";
+import type {
+	ConsoleSearchController,
+	ConsoleSearchResults,
+} from "./xterm-view";
 
 const XtermView = dynamic(() => import("./xterm-view"), {
 	loading: () => <Skeleton className="h-full w-full rounded-none" />,
@@ -51,6 +78,13 @@ const HISTORY_LIMIT = 100;
 /** How long a quick-command chip shows its check mark after sending. */
 const CHIP_SENT_MS = 1500;
 const ARG_PLACEHOLDER = "{arg}";
+/** Minecraft Java's current log, opened from the console toolbar. */
+const LATEST_LOG_PATH = "logs/latest.log";
+const EMPTY_SEARCH: ConsoleSearchState = {
+	caseSensitive: false,
+	regex: false,
+	term: "",
+};
 
 function historyKey(serverId: string) {
 	return `alchemy:console-history:${serverId}`;
@@ -179,8 +213,167 @@ function ScreenReaderLog({
 	);
 }
 
+type HistoryState = "idle" | "loading" | "loaded";
+
+/** "Load more history" (once): merges `GET …/console?lines=5000` into the buffer. */
+function useMoreHistory(
+	serverId: string,
+	loadConsoleHistory: (lines: string[]) => void
+) {
+	const [state, setState] = useState<HistoryState>("idle");
+	const load = useCallback(async () => {
+		setState("loading");
+		try {
+			const { lines } = await api.consoleHistory(
+				serverId,
+				CONSOLE_HISTORY_LINES
+			);
+			loadConsoleHistory(lines);
+			setState("loaded");
+			toast.success(`Loaded ${lines.length} lines of history`);
+		} catch (error) {
+			setState("idle");
+			toast.error(`Could not load history: ${errorMessage(error)}`);
+		}
+	}, [loadConsoleHistory, serverId]);
+	return { load, state };
+}
+
+/** State of the Ctrl/Cmd+F search bar, driving the xterm search addon. */
+function useConsoleSearch() {
+	const [open, setOpen] = useState(false);
+	const [state, setState] = useState<ConsoleSearchState>(EMPTY_SEARCH);
+	const [results, setResults] = useState<ConsoleSearchResults | null>(null);
+	const controllerRef = useRef<ConsoleSearchController | null>(null);
+	const unsubscribeRef = useRef<(() => void) | null>(null);
+
+	const onReady = useCallback((controller: ConsoleSearchController | null) => {
+		unsubscribeRef.current?.();
+		unsubscribeRef.current = controller
+			? controller.onResults((next) => setResults(next))
+			: null;
+		controllerRef.current = controller;
+	}, []);
+	const run = useCallback(
+		(
+			direction: "next" | "previous" | "incremental",
+			query: ConsoleSearchState
+		) => {
+			const controller = controllerRef.current;
+			if (!controller) {
+				return;
+			}
+			if (!(query.term && isValidConsoleSearch(query.term, query))) {
+				controller.clear();
+				setResults(null);
+				return;
+			}
+			if (direction === "previous") {
+				controller.findPrevious(query);
+			} else {
+				controller.findNext(query, direction === "incremental");
+			}
+		},
+		[]
+	);
+	const onChange = useCallback(
+		(next: ConsoleSearchState) => {
+			setState(next);
+			run("incremental", next);
+		},
+		[run]
+	);
+	const findNext = useCallback(() => run("next", state), [run, state]);
+	const findPrevious = useCallback(() => run("previous", state), [run, state]);
+	const close = useCallback(() => {
+		setOpen(false);
+		controllerRef.current?.clear();
+		setResults(null);
+	}, []);
+	const show = useCallback(() => setOpen(true), []);
+
+	// Ctrl/Cmd+F opens the console search instead of the browser's find.
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (
+				(event.metaKey || event.ctrlKey) &&
+				!event.altKey &&
+				event.key.toLowerCase() === "f"
+			) {
+				event.preventDefault();
+				setOpen(true);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown);
+			unsubscribeRef.current?.();
+		};
+	}, []);
+
+	return {
+		close,
+		findNext,
+		findPrevious,
+		onChange,
+		onReady,
+		open,
+		results,
+		show,
+		state,
+	};
+}
+
+/** xterm, the screen-reader log, or the filtered plain view (v7 P5). */
+function ConsoleOutput({
+	plainView,
+	screenReader,
+	filter,
+	gameId,
+	plainSearch,
+	subscribe,
+	getLines,
+	onCount,
+	onSearchReady,
+}: {
+	plainView: boolean;
+	screenReader: boolean;
+	filter: ConsoleFilter;
+	gameId: GameId;
+	plainSearch: ConsoleSearchState | null;
+	subscribe: (listener: ConsoleListener) => () => void;
+	getLines: () => string[];
+	onCount: (count: number) => void;
+	onSearchReady: (controller: ConsoleSearchController | null) => void;
+}) {
+	if (plainView) {
+		return (
+			<FilteredLog
+				filter={filter}
+				gameId={gameId}
+				getLines={getLines}
+				onCount={onCount}
+				search={plainSearch}
+				subscribe={subscribe}
+			/>
+		);
+	}
+	if (screenReader) {
+		return <ScreenReaderLog subscribe={subscribe} />;
+	}
+	return (
+		<div aria-label="Server console output" role="log">
+			<XtermView
+				className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-2 sm:p-3"
+				onSearchReady={onSearchReady}
+				subscribe={subscribe}
+			/>
+		</div>
+	);
+}
+
 function ConsolePanel() {
-	const { server, game, can } = usePanel();
+	const { server, game, can, basePath } = usePanel();
 	const socket = useServerSocket();
 	const {
 		subscribeConsole,
@@ -198,6 +391,17 @@ function ConsolePanel() {
 		setScreenReader(checked);
 		saveScreenReaderMode(checked);
 	}, []);
+	const consoleSearch = useConsoleSearch();
+	const [filter, setFilter] = useState<ConsoleFilter>("all");
+	const [plainCount, setPlainCount] = useState(0);
+	const moreHistory = useMoreHistory(server.id, socket.loadConsoleHistory);
+	const searchTerm = consoleSearch.open ? consoleSearch.state.term : "";
+	const plainView = filter !== "all" || (screenReader && searchTerm !== "");
+	const plainSearch =
+		searchTerm && isValidConsoleSearch(searchTerm, consoleSearch.state)
+			? consoleSearch.state
+			: null;
+
 	const powerState = socket.powerState ?? server.powerState;
 	const canWrite = can("console.write");
 	const running = powerState === "running" || powerState === "starting";
@@ -314,9 +518,7 @@ function ConsolePanel() {
 
 	const copyLog = useCallback(async () => {
 		try {
-			await navigator.clipboard.writeText(
-				getConsoleLines().map(stripAnsi).join("\n")
-			);
+			await navigator.clipboard.writeText(consoleLogText(getConsoleLines()));
 			toast.success("Console log copied");
 		} catch {
 			toast.error("Could not access the clipboard");
@@ -324,16 +526,23 @@ function ConsolePanel() {
 	}, [getConsoleLines]);
 
 	const downloadLog = useCallback(() => {
-		const text = getConsoleLines().map(stripAnsi).join("\n");
+		const text = consoleLogText(getConsoleLines());
 		const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
 		const a = document.createElement("a");
 		a.href = url;
-		a.download = `${server.slug}-console-${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
+		a.download = consoleLogFileName(server.slug, new Date());
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}, [getConsoleLines, server.slug]);
 
 	const chips = quickCommands(game.id);
+	const latestLogHref =
+		game.id === "minecraft-java" && can("files.read")
+			? filesHref(`${basePath}/files`, {
+					edit: LATEST_LOG_PATH,
+					path: "logs",
+				})
+			: null;
 
 	return (
 		<div className="flex flex-col overflow-hidden rounded-xl border">
@@ -371,27 +580,74 @@ function ConsolePanel() {
 							Screen reader mode
 						</Label>
 					</div>
+					<Button
+						aria-expanded={consoleSearch.open}
+						aria-keyshortcuts="Control+F Meta+F"
+						onClick={consoleSearch.show}
+						size="xs"
+						variant="ghost"
+					>
+						<Search /> Search
+					</Button>
+					<ConsoleFilterSelect onChange={setFilter} value={filter} />
+					{moreHistory.state === "loaded" ? null : (
+						<Button
+							disabled={moreHistory.state === "loading"}
+							onClick={moreHistory.load}
+							size="xs"
+							variant="ghost"
+						>
+							{moreHistory.state === "loading" ? (
+								<Loader2 className="animate-spin" />
+							) : (
+								<History />
+							)}
+							Load more history
+						</Button>
+					)}
+					{latestLogHref ? (
+						<Button
+							nativeButton={false}
+							render={<Link href={latestLogHref as Route} />}
+							size="xs"
+							variant="ghost"
+						>
+							<FileText /> Open logs/latest.log
+						</Button>
+					) : null}
 					<Button onClick={copyLog} size="xs" variant="ghost">
 						<Copy /> Copy
 					</Button>
 					<Button onClick={downloadLog} size="xs" variant="ghost">
-						<Download /> Download
+						<Download /> Download log
 					</Button>
 					<Button onClick={clearConsole} size="xs" variant="ghost">
 						<Eraser /> Clear
 					</Button>
 				</div>
 			</div>
-			{screenReader ? (
-				<ScreenReaderLog subscribe={subscribeConsole} />
-			) : (
-				<div aria-label="Server console output" role="log">
-					<XtermView
-						className="h-[55vh] min-h-72 w-full overflow-hidden bg-black p-2 sm:p-3"
-						subscribe={subscribeConsole}
-					/>
-				</div>
-			)}
+			{consoleSearch.open ? (
+				<ConsoleSearchBar
+					onChange={consoleSearch.onChange}
+					onClose={consoleSearch.close}
+					onNext={consoleSearch.findNext}
+					onPrevious={consoleSearch.findPrevious}
+					plainCount={plainView ? plainCount : null}
+					results={consoleSearch.results}
+					state={consoleSearch.state}
+				/>
+			) : null}
+			<ConsoleOutput
+				filter={filter}
+				gameId={game.id}
+				getLines={getConsoleLines}
+				onCount={setPlainCount}
+				onSearchReady={consoleSearch.onReady}
+				plainSearch={plainSearch}
+				plainView={plainView}
+				screenReader={screenReader}
+				subscribe={subscribeConsole}
+			/>
 			<div className="space-y-2 border-t p-3">
 				<div className="flex flex-wrap gap-1.5">
 					{chips.map((command) => (
@@ -443,8 +699,11 @@ function ConsolePanel() {
 
 export function ConsoleTab() {
 	return (
-		<AgentGate>
-			<ConsolePanel />
-		</AgentGate>
+		<div className="space-y-4">
+			<CrashBanner />
+			<AgentGate>
+				<ConsolePanel />
+			</AgentGate>
+		</div>
 	);
 }

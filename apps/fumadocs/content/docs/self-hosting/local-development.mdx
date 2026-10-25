@@ -10,61 +10,67 @@ power, hibernate and wake, and stats.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) **1.4.2** (the version in the root `package.json`; agents and the platform VMs run the same)
-- MongoDB, for example `docker run -d -p 27017:27017 mongo:8`, or a free Atlas cluster
+- [Bun](https://bun.sh) **1.4.2**, the `packageManager` version in the root
+  `package.json` (agents and the platform VMs run the same). `bun run setup`
+  refuses other versions.
+- Nothing else: the dev stack downloads its own MongoDB binary. Docker is
+  optional (see [Using your own MongoDB](#using-your-own-mongodb)).
 
-## Setup
-
-<Steps>
-<Step>
-
-### Install
+## Quick start
 
 ```bash
-bun install
+bun install && bun run setup
+bun run dev:stack          # keeps running; Ctrl+C stops everything
 ```
 
-`postinstall` runs `varlock codegen`, which generates the typed `env.ts` files.
-
-</Step>
-<Step>
-
-### Configure the API server
+Then, in a second terminal:
 
 ```bash
-cp apps/server/.env.example apps/server/.env
+bun run seed
 ```
 
-Fill in at least `BETTER_AUTH_SECRET` (32 or more random characters) and
-`DATABASE_URL`. The defaults already use `PROVISIONER_DRIVER=local` and
-`BILLING_MODE=disabled`.
+| Command | What it does |
+| --- | --- |
+| `bun run setup` | Checks the Bun version, copies `.env.example` to `.env` in `apps/server`, `apps/web` and `apps/native` (never replacing an existing `.env`), fills `BETTER_AUTH_SECRET` and `WAKER_TOKEN` with random values where they are unset, downloads the `mongod` binary and generates the typed `env.ts` files. `--dry-run` only reports |
+| `bun run dev:stack` | Starts MongoDB (data in `.dev/mongo`, kept across restarts), a mail sink, the API and the web app with hot reload. Game servers use the `local` driver, billing is off. Logs go to `.dev/logs/<name>.log` and to the terminal. `--with-native` also starts Expo |
+| `bun run seed` | Idempotent demo data: an operator `dev@alchemy.localhost` (in `ADMIN_EMAILS`), a member `member@alchemy.localhost`, a stopped Minecraft Java server shared with the member (**View console** and **Power**), an email notification channel and a waitlist entry. Passwords are printed once and kept in `.dev/seed-credentials.json` |
 
-</Step>
-<Step>
+| Service | URL |
+| --- | --- |
+| API (`apps/server`) | http://localhost:3000 |
+| Web (`apps/web`) | http://localhost:3001 |
+| Mail inbox (every email the API sends) | http://127.0.0.1:3999/ |
+| Docs (`apps/fumadocs`, `bun run dev -F fumadocs`) | http://localhost:4000 |
+| Expo (`apps/native`, with `--with-native`) | Metro on :8081 |
 
-### Run everything
+Sign in at http://localhost:3001 with a seeded account, or sign up: the
+verification email is in the mail inbox. Deploy any game; it becomes _Online_
+within seconds. Everything lives in `.dev/` (git-ignored); delete it to start
+over.
+
+### Using your own MongoDB
+
+Set `DEV_MONGO_URL` to use a running `mongod` instead of the downloaded
+binary, for example the one in `packages/e2e/docker-compose.dev.yml`:
+
+```bash
+docker compose -f packages/e2e/docker-compose.dev.yml up -d
+DEV_MONGO_URL=mongodb://127.0.0.1:27017/alchemy-dev bun run dev:stack
+```
+
+### Running the apps by hand
+
+The dev stack is a convenience over the normal scripts. You can still run the
+apps yourself against any MongoDB:
 
 ```bash
 PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
 ```
 
-| App | URL |
-| --- | --- |
-| API (`apps/server`) | http://localhost:3000 |
-| Web (`apps/web`) | http://localhost:3001 |
-| Docs (`apps/fumadocs`) | http://localhost:4000 |
-| Expo (`apps/native`) | Metro on :8081 |
-
-</Step>
-<Step>
-
-### Deploy a server
-
-Sign up at http://localhost:3001 and deploy any game. It becomes _Online_ within
-seconds.
-
-</Step>
-</Steps>
+with `DATABASE_URL` and `BETTER_AUTH_SECRET` set in `apps/server/.env`. The dev
+stack is not the e2e stack: the e2e stack (`bun run e2e`) uses a throwaway
+database, random ports and the test-only routes, which the dev stack keeps off.
+See `docs/testing.md`.
 
 ## How the local driver works
 
@@ -82,13 +88,16 @@ with this environment:
 | `AGENT_CONTROL_PLANE_URL` | `PUBLIC_API_URL` (http://localhost:3000) |
 | `AGENT_RUNTIME` | `process` (no Docker) |
 | `AGENT_PROCESS_COMMAND` | `bun <repo>/apps/agent/src/dev/fake-game.ts`, a simulated game console |
-| `AGENT_DATA_DIR` | `<repo>/.alchemy-local/<slug>/data` |
-| `AGENT_BACKUP_DIR` | `<repo>/.alchemy-local/<slug>/backups` |
-| `AGENT_STATE_DIR` | `<repo>/.alchemy-local/<slug>/state` |
+| `AGENT_DATA_DIR` | `<LOCAL_DATA_ROOT>/<slug>/data` |
+| `AGENT_BACKUP_DIR` | `<LOCAL_DATA_ROOT>/<slug>/backups` |
+| `AGENT_STATE_DIR` | `<LOCAL_DATA_ROOT>/<slug>/state` |
 
-- Hibernating kills the agent process but keeps `.alchemy-local/<slug>`. Waking
-  starts it again with the same data.
-- Deleting removes `.alchemy-local/<slug>`.
+`LOCAL_DATA_ROOT` defaults to `<repo>/.alchemy-local`; the dev stack uses
+`.dev/data`.
+
+- Hibernating kills the agent process but keeps `<LOCAL_DATA_ROOT>/<slug>`.
+  Waking starts it again with the same data.
+- Deleting removes `<LOCAL_DATA_ROOT>/<slug>`.
 - The connect address is `127.0.0.1:<game port>`.
 - When the API restarts, agents for running servers are started again automatically.
 
@@ -97,8 +106,15 @@ with this environment:
 <Tabs items={["Expo app", "Browser extension"]}>
 <Tab value="Expo app">
 
+`bun run setup` creates `apps/native/.env`. Point it at your machine and start
+Expo (or use `bun run dev:stack --with-native`):
+
 ```bash
-echo "EXPO_PUBLIC_SERVER_URL=http://<your-lan-ip>:3000" > apps/native/.env
+# apps/native/.env
+EXPO_PUBLIC_SERVER_URL=http://<your-lan-ip>:3000
+```
+
+```bash
 bun run dev:native
 ```
 

@@ -363,9 +363,7 @@ describe("sftp server", () => {
 		const idle = await Promise.all(
 			Array.from({ length: SFTP_MAX_PENDING_PER_IP }, () => idleSocket())
 		);
-		await waitFor(
-			() => server?.pendingConnections === SFTP_MAX_PENDING_PER_IP
-		);
+		await waitFor(() => server?.pendingConnections === SFTP_MAX_PENDING_PER_IP);
 		const extra = await idleSocket();
 		// The over-cap socket is closed right away.
 		await extra.closed;

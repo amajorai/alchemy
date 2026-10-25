@@ -196,9 +196,10 @@ describe("rejected wakes (v4 F10)", () => {
 		return { registry, requests, statuses, waker };
 	};
 
+	/** The fake control plane answers with resolved promises: drain microtasks only. */
 	const settle = async (statuses: string[]) => {
-		for (let i = 0; i < 50 && statuses.length === 0; i += 1) {
-			await Bun.sleep(5);
+		for (let i = 0; i < 100 && statuses.length === 0; i += 1) {
+			await Promise.resolve();
 		}
 	};
 

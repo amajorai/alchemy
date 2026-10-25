@@ -37,39 +37,43 @@ their address and **wake when a player joins**.
 
 ## Requirements
 
-- [Bun](https://bun.sh) **1.4.2** (`packageManager` in `package.json`)
-- MongoDB 7 or newer (local, Docker or Atlas)
-- For production: a Hetzner Cloud account with two projects, a Polar
-  organization, a Resend account, and a DNS zone
+- [Bun](https://bun.sh) **1.4.2** (`packageManager` in `package.json`; `bun run setup` checks it)
+- For local development nothing else: the dev stack downloads its own MongoDB
+- For production: MongoDB 7 or newer, a Hetzner Cloud account with two projects,
+  a Polar organization, a Resend account, and a DNS zone
 
 ## Quick start (local, no cloud)
 
 ```bash
-bun install
-# API: fill DATABASE_URL and BETTER_AUTH_SECRET (see apps/server/.env.schema)
-cp apps/server/.env.example apps/server/.env
-PROVISIONER_DRIVER=local BILLING_MODE=disabled bun run dev
+bun install && bun run setup   # .env files with generated secrets, mongod binary, typed env
+bun run dev:stack              # MongoDB, mail inbox, API and web app; keeps running
+bun run seed                   # in a second terminal: demo accounts, a server, a channel
 ```
 
 - Web app: http://localhost:3001
 - API: http://localhost:3000
-- Docs: http://localhost:4000
+- Mail inbox (every email the API sends): http://127.0.0.1:3999/
 
-The `local` provisioner driver runs the agent as a child process, so the whole panel
-works without Hetzner, Docker or Polar. For the mobile app, copy
-`apps/native/.env.example` to `apps/native/.env.local` and run `bun run dev:native`.
-See [Local development](apps/fumadocs/content/docs/self-hosting/local-development.mdx)
-for details.
+`bun run seed` prints the passwords of `dev@alchemy.localhost` (an operator) and
+`member@alchemy.localhost` once and keeps them in `.dev/seed-credentials.json`.
+All dev data lives in `.dev/`. The `local` provisioner driver runs each game
+server as a child process, so the whole panel works without Hetzner, Docker or
+Polar. Add `--with-native` to `dev:stack` to start the Expo app too. See
+[Local development](apps/fumadocs/content/docs/self-hosting/local-development.mdx)
+for details and running the apps by hand.
 
 ## Common commands
 
 | Command | What it does |
 | --- | --- |
+| `bun run setup` | Prepare a fresh clone: `.env` files, secrets, mongod binary, typed env |
+| `bun run dev:stack` / `bun run seed` | The local dev stack and its demo data |
 | `bun run dev` | Every app in development mode (Turborepo) |
 | `bun run build` | Build every app |
 | `bun run check-types` | Typecheck every package |
 | `bun run check` / `bun run fix` | Lint and format with Ultracite (Biome) |
 | `bun test` (in a package) | That package's tests |
+| `bun run coverage` | Every unit suite with coverage, compared with the committed floors (works offline) |
 | `bun scripts/generate-api-reference.ts` | Regenerate the docs' API reference after changing a route |
 | `HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts` | Compare plan prices with Hetzner's live prices; fails below a 10% margin |
 | `HCLOUD_TOKEN=… bun scripts/hetzner-preflight.ts` | Report sold-out plans per launch location |

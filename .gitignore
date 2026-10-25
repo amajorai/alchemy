@@ -62,3 +62,6 @@ temp
 .alchemy-local/
 .evlog/
 .e2e-screenshots/
+
+# One-command local dev state (v7 M17)
+.dev/

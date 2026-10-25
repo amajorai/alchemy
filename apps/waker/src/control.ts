@@ -14,6 +14,7 @@ import type {
 import {
 	WAKER_ASSIGNMENTS_PATH,
 	WAKER_HEADERS,
+	WAKER_TOKEN_STALE_HEADER,
 	WAKER_WAKE_PATH,
 	WakeResponseSchema,
 	WakerAssignmentSchema,
@@ -32,6 +33,25 @@ const HTTP_SERVER_ERROR = 500;
 const TRAILING_SLASHES = /\/+$/;
 
 const log = createLogger("control");
+
+/**
+ * v7 L3b: logged once per process when the control plane accepted this
+ * waker's token only as a `WAKER_TOKEN_PREVIOUS` derivation.
+ */
+export const STALE_TOKEN_WARNING =
+	"control plane is rotating WAKER_TOKEN; redeploy the platform stack";
+let staleTokenWarned = false;
+
+/** Warn (once per process) when a response carries {@link WAKER_TOKEN_STALE_HEADER}. */
+export const noteStaleToken = (response: Pick<Response, "headers">): void => {
+	if (staleTokenWarned || !response.headers.get(WAKER_TOKEN_STALE_HEADER)) {
+		return;
+	}
+	staleTokenWarned = true;
+	log.warn(STALE_TOKEN_WARNING, {
+		header: WAKER_TOKEN_STALE_HEADER,
+	});
+};
 
 const field = (item: unknown, key: string): unknown =>
 	typeof item === "object" && item !== null
@@ -190,6 +210,7 @@ export class ControlClient implements ControlApi {
 				true
 			);
 		}
+		noteStaleToken(response);
 		const text = await response.text();
 		let json: unknown;
 		try {

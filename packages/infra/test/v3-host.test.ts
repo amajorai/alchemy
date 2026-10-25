@@ -308,7 +308,7 @@ exit 0`
 			const keyring = join(home, `keyring-${pinned.slice(0, 4)}.gpg`);
 			const script = `${SHELL_HELPERS}
 curl() { local out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { out="$2"; shift; }; shift; done; cp ${JSON.stringify(key)} "$out"; }
-sleep() { :; }
+function sleep { :; } # retry backoff is a no-op here (no real waiting)
 add_apt_key https://example.invalid/key.asc ${pinned} ${JSON.stringify(keyring)}
 `;
 			const result = spawnSync(["bash", "-c", script], {

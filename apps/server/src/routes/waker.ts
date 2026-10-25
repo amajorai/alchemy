@@ -20,6 +20,7 @@ import {
 	WAKER_HEADERS,
 	WAKER_POLL_INTERVAL_SECONDS,
 	WAKER_STALE_AFTER_MS,
+	WAKER_TOKEN_STALE_HEADER,
 	type WakeDisabledReason,
 	type WakeRequest,
 	WakeRequestSchema,
@@ -33,6 +34,7 @@ import type { BillingService } from "../billing/service";
 import { clientIp } from "../lib/client-ip";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
+import { countWakerAuthPrevious } from "../observability/counters";
 import { logActivity } from "../services/activity";
 import { effectiveVariables } from "../services/mods";
 import { queueWake } from "../services/power";
@@ -93,6 +95,31 @@ export function wakerTokenMatches(
 	// Compare equal-length buffers even on a length mismatch (no early exit).
 	const same = a.length === b.length;
 	return timingSafeEqual(same ? a : b, b) && same;
+}
+
+/**
+ * v7 L3b: which master token the presented credential derives from:
+ * `current` (WAKER_TOKEN), `previous` (WAKER_TOKEN_PREVIOUS during a
+ * rotation) or null. Both comparisons always run (timing-safe).
+ */
+export function wakerTokenMatch(
+	presented: string | undefined,
+	current: string,
+	previous: string | null,
+	location: string,
+	serverId: string
+): "current" | "previous" | null {
+	const isCurrent = wakerTokenMatches(
+		presented,
+		wakerNodeToken(current, location, serverId)
+	);
+	const isPrevious =
+		previous !== null &&
+		wakerTokenMatches(presented, wakerNodeToken(previous, location, serverId));
+	if (isCurrent) {
+		return "current";
+	}
+	return isPrevious ? "previous" : null;
 }
 
 /** Max players shown by the waker: the server's variables, else the catalog default. */
@@ -481,8 +508,19 @@ export function createWakerRoutes(deps: AppDeps) {
 			);
 		}
 		const { location, serverId } = identity.data;
-		const expected = wakerNodeToken(config.wakerToken, location, serverId);
-		if (!wakerTokenMatches(token, expected)) {
+		const match = wakerTokenMatch(
+			token,
+			config.wakerToken,
+			config.wakerTokenPrevious,
+			location,
+			serverId
+		);
+		if (match === "previous") {
+			// v7 L3b: a rotation is in progress; never an auth failure.
+			c.header(WAKER_TOKEN_STALE_HEADER, "1");
+			countWakerAuthPrevious(location);
+		}
+		if (match === null) {
 			// v3 H10: failed authentications are limited per client IP.
 			if (ip) {
 				deps.limits.authFailures.take(ip);

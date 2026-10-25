@@ -74,12 +74,15 @@ const SERVER_READY_TIMEOUT_MS = 180_000;
 const MAIL_TIMEOUT_MS = 30_000;
 const POLL_MS = 500;
 const VERIFY_LINK = /https?:\/\/[^\s"<>]+\/api\/auth\/verify-email\?[^\s"<>]+/;
+const MAX_AGE_ZERO = /max-age=0/i;
 const INVITE_TOKEN = /\/invite\/([^/?#]+)/;
 
 /** A signed-in API session (one per account). */
 export interface SeedSession {
 	acceptInvite: (token: string) => Promise<void>;
-	channels: (serverId: string) => Promise<{ id: string; name: string | null }[]>;
+	channels: (
+		serverId: string
+	) => Promise<{ id: string; name: string | null }[]>;
 	createEmailChannel: (serverId: string, target: string) => Promise<void>;
 	createServer: (name: string) => Promise<GameServerDto>;
 	invite: (
@@ -105,7 +108,10 @@ export interface SeedSession {
 /** What the seed needs from the stack; faked in the tests. */
 export interface SeedPorts {
 	/** Sign up (with consent) and verify the address; returns the session. */
-	createAccount: (account: SeedAccount, password: string) => Promise<SeedSession>;
+	createAccount: (
+		account: SeedAccount,
+		password: string
+	) => Promise<SeedSession>;
 	joinWaitlist: (input: typeof SEED_WAITLIST) => Promise<void>;
 	signIn: (email: string, password: string) => Promise<SeedSession>;
 	userExists: (email: string) => Promise<boolean>;
@@ -177,7 +183,9 @@ async function ensureServer(
 ): Promise<string> {
 	const existing = (await admin.servers()).find(isLive);
 	if (existing) {
-		report.steps.push(`server ${SEED_SERVER_NAME}: exists (${existing.status})`);
+		report.steps.push(
+			`server ${SEED_SERVER_NAME}: exists (${existing.status})`
+		);
 		return existing.id;
 	}
 	const created = await admin.createServer(SEED_SERVER_NAME);
@@ -319,7 +327,7 @@ class CookieClient {
 			}
 			const name = pair.slice(0, eq).trim();
 			const value = pair.slice(eq + 1).trim();
-			if (value === "" || /max-age=0/i.test(header)) {
+			if (value === "" || MAX_AGE_ZERO.test(header)) {
 				this.cookies.delete(name);
 			} else {
 				this.cookies.set(name, value);
@@ -327,7 +335,7 @@ class CookieClient {
 		}
 	}
 
-	async fetch(url: string, init: RequestInit = {}): Promise<Response> {
+	async request(url: string, init: RequestInit = {}): Promise<Response> {
 		const headers = new Headers(init.headers);
 		headers.set("Origin", DEV_WEB_URL);
 		if (this.cookies.size > 0) {
@@ -347,7 +355,7 @@ class CookieClient {
 		path: string,
 		body?: unknown
 	): Promise<T> {
-		const response = await this.fetch(`${DEV_API_URL}${path}`, {
+		const response = await this.request(`${DEV_API_URL}${path}`, {
 			body: body === undefined ? undefined : JSON.stringify(body),
 			headers: body === undefined ? {} : { "Content-Type": "application/json" },
 			method,
@@ -520,7 +528,9 @@ export function httpPorts(databaseUrl: string): SeedPorts {
 				termsVersion: version,
 			});
 			// The link verifies the address and signs in (autoSignInAfterVerification).
-			const verify = await client.fetch(await verificationLink(account.email));
+			const verify = await client.request(
+				await verificationLink(account.email)
+			);
 			await verify.body?.cancel();
 			return httpSession(client);
 		},
@@ -581,9 +591,13 @@ async function main(): Promise<void> {
 		out(step);
 	}
 	for (const { email, password } of report.created) {
-		out(`password for ${email}: ${password}  (shown once; also in ${DEV_CREDENTIALS_PATH})`);
+		out(
+			`password for ${email}: ${password}  (shown once; also in ${DEV_CREDENTIALS_PATH})`
+		);
 	}
-	out(`sign in at ${DEV_WEB_URL}/login · server ${DEV_WEB_URL}/servers/${report.serverId}`);
+	out(
+		`sign in at ${DEV_WEB_URL}/login · server ${DEV_WEB_URL}/servers/${report.serverId}`
+	);
 }
 
 if (import.meta.main) {

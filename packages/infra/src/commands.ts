@@ -42,6 +42,10 @@ export const GAME_SERVER_OUTPUT_KEYS = [
 	"extrasFirewallId",
 	"firewallId",
 	"floatingIpId",
+	/** v7 L5: `SHA256:…` of the VM's pinned SSH host key; null without GS_HOST_KEYS. */
+	"hostKeyFingerprint",
+	/** v7 L5: the pinned `ssh-ed25519 <base64> <comment>` line; null without GS_HOST_KEYS. */
+	"hostKeyPublic",
 	"hostname",
 	"ipv4",
 	"ipv6",

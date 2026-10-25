@@ -41,11 +41,7 @@ import { type HookReceiver, startHookReceiver } from "./hook-receiver";
 import { type MailSink, startMailSink } from "./mail-sink";
 import { type RunningMongo, startMongo } from "./mongo";
 import { isListening, waitForHttp } from "./net";
-import {
-	type ManagedProcess,
-	resolveNextBin,
-	startProcess,
-} from "./processes";
+import { type ManagedProcess, resolveNextBin, startProcess } from "./processes";
 
 const DATA_ROOT_MODE = 0o755;
 const API_READY_TIMEOUT_MS = 120_000;

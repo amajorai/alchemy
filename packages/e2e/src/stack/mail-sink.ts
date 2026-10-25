@@ -32,9 +32,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_MESSAGES = 5000;
 const LINK = /https?:\/\/[^\s"<>]+/g;
 const HTML_ESCAPES: Record<string, string> = {
+	"'": "&#39;",
 	'"': "&quot;",
 	"&": "&amp;",
-	"'": "&#39;",
 	"<": "&lt;",
 	">": "&gt;",
 };

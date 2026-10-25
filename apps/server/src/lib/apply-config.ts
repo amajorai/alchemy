@@ -24,7 +24,7 @@ export async function applyRuntimeConfig(
 		await deps.hub.call(serverId, "config.apply", {
 			config: buildRuntimeConfig(server, {
 				features: deps.hub.featuresOf(serverId),
-				secret: deps.config.betterAuthSecret,
+				secret: deps.config.runtimeSecret,
 			}),
 			restart:
 				options.restart ??

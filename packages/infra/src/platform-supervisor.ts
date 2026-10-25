@@ -101,6 +101,11 @@ export const supervisorStopTimeoutSec = (drainMs: number): number =>
 
 export interface PlatformDeploymentShape {
 	readonly env: Record<string, unknown>;
+	/**
+	 * v7 L5: the control VM's expected SSH host public key line, pinned by
+	 * Alchemy's SSH (patched `ServiceProps.hostPublicKey`). Unset: not pinned.
+	 */
+	readonly hostPublicKey?: string;
 	readonly server: Server;
 	readonly volume: Volume;
 }
@@ -725,6 +730,10 @@ const supervisorProps = Effect.serviceOption(PlatformDeployment).pipe(
 			}),
 			onSome: (deployment) => ({
 				env: deployment.env,
+				// Only when pinned: a new prop would redeploy the unit.
+				...(deployment.hostPublicKey === undefined
+					? {}
+					: { hostPublicKey: deployment.hostPublicKey }),
 				main: import.meta.url,
 				server: deployment.server,
 			}),

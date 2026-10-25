@@ -18,6 +18,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { Glob } from "bun";
 import { z } from "zod";
 
 export interface CoverageTotals {
@@ -115,7 +116,7 @@ export function totalsWithout(
 	files: readonly FileCoverage[],
 	exclude: readonly string[]
 ): { excluded: string[]; totals: CoverageTotals } {
-	const globs = exclude.map((pattern) => new Bun.Glob(pattern));
+	const globs = exclude.map((pattern) => new Glob(pattern));
 	const totals = emptyTotals();
 	const excluded: string[] = [];
 	for (const { file, totals: counters } of files) {
@@ -221,7 +222,10 @@ export const CoverageFloorsSchema = z.object({
 });
 export type CoverageFloors = z.infer<typeof CoverageFloorsSchema>;
 
-export const DEFAULT_FLOORS_PATH = join(import.meta.dir, "coverage-floors.json");
+export const DEFAULT_FLOORS_PATH = join(
+	import.meta.dir,
+	"coverage-floors.json"
+);
 
 export function loadFloors(path = DEFAULT_FLOORS_PATH): CoverageFloors {
 	return CoverageFloorsSchema.parse(JSON.parse(readFileSync(path, "utf8")));
@@ -345,7 +349,10 @@ function argValue(args: readonly string[], name: string): string | undefined {
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
-	const root = args.find((arg, i) => !(arg.startsWith("--") || args[i - 1] === "--floors")) ?? "coverage";
+	const root =
+		args.find(
+			(arg, i) => !(arg.startsWith("--") || args[i - 1] === "--floors")
+		) ?? "coverage";
 	const result = summarize(root, {
 		enforce: args.includes("--enforce"),
 		floorsPath: argValue(args, "--floors"),

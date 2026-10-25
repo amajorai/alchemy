@@ -102,6 +102,8 @@ export const httpRequests = new LabeledCounter([
 export const jobsFinished = new LabeledCounter(["kind", "result"]);
 /** `alchemy_notifications_failed_total{kind}`. */
 export const notificationsFailed = new LabeledCounter(["kind"]);
+/** v7 L3b: `alchemy_waker_auth_previous_total{location}`. */
+export const wakerAuthPrevious = new LabeledCounter(["location"]);
 /** `alchemy_wake_to_ready_seconds{location, source}`. */
 export const wakeToReady = new LabeledHistogram(
 	["location", "source"],
@@ -129,6 +131,11 @@ export function countFailedNotification(kind: string): void {
 	notificationsFailed.inc({ kind });
 }
 
+/** v7 L3b: a waker authenticated with WAKER_TOKEN_PREVIOUS. */
+export function countWakerAuthPrevious(location: string): void {
+	wakerAuthPrevious.inc({ location });
+}
+
 export function observeWakeToReady(
 	location: string,
 	source: WakeSource,
@@ -143,4 +150,5 @@ export function resetCounters(): void {
 	jobsFinished.reset();
 	notificationsFailed.reset();
 	wakeToReady.reset();
+	wakerAuthPrevious.reset();
 }

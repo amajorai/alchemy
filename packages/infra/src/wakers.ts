@@ -46,11 +46,17 @@ import {
 } from "alchemy/Hetzner";
 import type { Output } from "alchemy/Output";
 import { map as mapOutput } from "alchemy/Output";
-import { Effect } from "effect";
+import { Effect, type Redacted } from "effect";
 
 import { wakerUserData } from "./cloud-init";
 import type { HetznerClientOptions } from "./hetzner-api";
 import { hetznerGet, hetznerList, labelSelector } from "./hetzner-api";
+import {
+	firstBootUserData,
+	hostKeyFor,
+	hostKeyOutputs,
+	hostPublicKeyOf,
+} from "./host-keys";
 import {
 	pickServerType,
 	WAKER_SERVER_TYPE_CANDIDATES,
@@ -365,12 +371,22 @@ export interface WakerShared {
 	 * fingerprint, so the platform's cannot be reused).
 	 */
 	readonly authorizedKeys?: readonly string[];
+	/**
+	 * v7 L5 (`INFRA_HOST_KEYS=1`): the stack's host key seed. Each waker VM
+	 * gets its own key derived from it (input: the Server's logical id),
+	 * pinned by the WakerService deploy. Unset: today's unpinned waker.
+	 */
+	readonly hostKeySeed?: Output<Redacted.Redacted<string>>;
 	/** Sources of tcp/22: must admit whatever deploys the WakerService (the CI runner). */
 	readonly sshAllowedCidrs: readonly string[];
 	/** Hetzner SSH keys (Platform stack only; keeps its existing wakers unchanged). */
 	readonly sshKeys?: SshKey[];
 	readonly token: string;
 }
+
+/** Comment of a waker VM's host key. */
+export const wakerHostKeyComment = (location: string): string =>
+	`alchemy-waker-${location}`;
 
 /** One waker VM + firewall + unit for a location. */
 export const deployWaker = (node: WakerNodeInputs, shared: WakerShared) =>
@@ -381,6 +397,16 @@ export const deployWaker = (node: WakerNodeInputs, shared: WakerShared) =>
 			labels,
 			rules: wakerFirewallRules(shared.sshAllowedCidrs),
 		});
+		const script = shared.authorizedKeys?.length
+			? wakerUserData({ authorizedKeys: shared.authorizedKeys })
+			: wakerUserData();
+		const hostKey = shared.hostKeySeed
+			? hostKeyFor(
+					shared.hostKeySeed,
+					ids.server,
+					wakerHostKeyComment(node.location)
+				)
+			: undefined;
 		const server = yield* Server(ids.server, {
 			firewalls: [firewall],
 			image: "ubuntu-24.04",
@@ -388,9 +414,12 @@ export const deployWaker = (node: WakerNodeInputs, shared: WakerShared) =>
 			location: node.location,
 			serverType: node.serverType,
 			...(shared.sshKeys ? { sshKeys: shared.sshKeys } : {}),
-			userData: shared.authorizedKeys?.length
-				? wakerUserData({ authorizedKeys: shared.authorizedKeys })
-				: wakerUserData(),
+			// Disabled: exactly the v6 script (no VM replacement).
+			userData: hostKey
+				? (mapOutput(hostKey, (key) =>
+						firstBootUserData(script, key)
+					) as unknown as string)
+				: script,
 		});
 		const bundleDir = yield* buildWakerBundle;
 		yield* wakerServiceFor(node.location).pipe(
@@ -411,10 +440,15 @@ export const deployWaker = (node: WakerNodeInputs, shared: WakerShared) =>
 						wakerNodeToken(shared.token, node.location, id)
 					),
 				},
+				...hostPublicKeyOf(hostKey),
 				server,
 			})
 		);
-		return { ipv4: server.ipv4, serverId: server.id };
+		return {
+			...hostKeyOutputs(hostKey),
+			ipv4: server.ipv4,
+			serverId: server.id,
+		};
 	});
 
 /**
