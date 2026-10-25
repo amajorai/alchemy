@@ -3,6 +3,7 @@ import type { GameRuntimeConfig } from "@alchemy/shared/protocol";
 
 import { type AgentSocket, CLOSE_REPLACED, TunnelHub } from "../src/tunnel/hub";
 import { RpcClient, RpcError } from "../src/tunnel/rpc";
+import { waitFor } from "./helpers/wait";
 
 class FakeSocket implements AgentSocket {
 	sent: Record<string, unknown>[] = [];
@@ -257,7 +258,12 @@ describe("TunnelHub", () => {
 		const conn = hub.attach("s4", socket, { usedNextToken: false });
 		await hub.handleMessage(conn, hello("s4"));
 		hub.start();
-		await Bun.sleep(80);
+		await waitFor(
+			() =>
+				socket.closed !== null &&
+				events.some((e) => e.startsWith("disconnect:s4")),
+			{ message: "the heartbeat to close the tunnel" }
+		);
 		hub.stop();
 		expect(socket.sent.some((m) => m.type === "ping")).toBe(true);
 		expect(socket.closed?.code).toBe(4001);

@@ -29,6 +29,8 @@ import { TunnelHub } from "../../src/tunnel/hub";
 import type { AppDeps } from "../../src/types";
 
 export const TEST_USER_HEADER = "x-test-user";
+/** v6: the fake session's id (default `s-<userId>`). */
+export const TEST_SESSION_HEADER = "x-test-session";
 
 export interface TestUser {
 	email: string;
@@ -177,7 +179,10 @@ export function createTestApp(options: TestAppOptions = {}) {
 				return Promise.resolve(
 					user
 						? {
-								session: { id: `s-${user.id}`, userId: user.id },
+								session: {
+									id: headers.get(TEST_SESSION_HEADER) ?? `s-${user.id}`,
+									userId: user.id,
+								},
 								user: {
 									...user,
 									createdAt: new Date(),
