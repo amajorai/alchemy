@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	realpath,
+	rm,
+	symlink,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import {
 	CRASH_REPORT_MAX_AGE_MS,
@@ -14,6 +22,7 @@ import { RpcMethods } from "@alchemy/shared/protocol";
 import { AGENT_ENV_KEYS } from "../src/config";
 import { findCrashReport } from "../src/crash-report";
 import { GameManager } from "../src/game";
+import { runFsRead, type SearchGrep, type SearchWalk } from "../src/owned";
 import { PlayerTracker } from "../src/players";
 import type { ParsedParams } from "../src/rpc";
 import type {
@@ -375,6 +384,52 @@ describe("fs.search (v7 P7)", () => {
 		expect(result.matches.map((m) => m.path)).toEqual(["/real.txt"]);
 		const named = await searchFiles(scope(), params({ name: "passwd" }));
 		expect(named.matches).toEqual([]);
+	});
+
+	test("grep never reads through an intermediate dir swapped for a symlink", async () => {
+		const outside = await tempDir();
+		try {
+			await writeFile(join(outside.dir, "x"), "needle outside\n");
+			await mkdir(join(dir, "cfg"));
+			await writeFile(join(dir, "cfg", "x"), "needle inside\n");
+			const root = await realpath(dir);
+			const grep = (files: string[]) =>
+				runFsRead<SearchGrep>(null, {
+					caseSensitive: false,
+					deadline: Date.now() + 5000,
+					files,
+					maxFileBytes: 1024,
+					maxMatches: 10,
+					maxMatchesPerFile: 5,
+					needle: "needle",
+					op: "searchGrep",
+					root,
+					sniffBytes: 512,
+					windowChars: 200,
+				});
+			const inside = await grep([join(root, "cfg", "x")]);
+			expect(inside.hits).toEqual([
+				{ file: 0, line: 1, text: "needle inside" },
+			]);
+			// The game swaps `cfg/` for a symlink between walk and grep.
+			await rm(join(dir, "cfg"), { recursive: true });
+			await symlink(outside.dir, join(dir, "cfg"));
+			const swapped = await grep([join(root, "cfg", "x")]);
+			expect(swapped).toEqual({ hits: [], truncated: false });
+			// The walk does not list the swapped-in directory either.
+			const walk = await runFsRead<SearchWalk>(null, {
+				deadline: Date.now() + 5000,
+				dir: join(root, "cfg"),
+				hide: [],
+				maxEntries: 100,
+				op: "searchWalk",
+				rel: "cfg",
+				skipDirs: [],
+			});
+			expect(walk.files).toEqual([]);
+		} finally {
+			await outside.cleanup();
+		}
 	});
 
 	test("root uses fs.list path rules", async () => {

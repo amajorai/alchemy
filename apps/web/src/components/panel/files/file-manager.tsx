@@ -59,6 +59,12 @@ import {
 	filesFromDataTransfer,
 	filesFromInput,
 } from "@/lib/panel/dropped-files";
+import {
+	editorReturnDir,
+	type RememberedFileSearch,
+	rememberFileSearch,
+	restoredFileSearch,
+} from "@/lib/panel/file-search";
 import { formatBytes } from "@/lib/panel/format";
 import {
 	dirname,
@@ -347,10 +353,15 @@ function FileBrowser({
 	dir,
 	base,
 	onOpenFile,
+	initialSearch,
+	onSearchChange,
 }: {
 	dir: string;
 	base: string;
 	onOpenFile: (path: string) => void;
+	/** Search restored when coming back from a result opened in the editor. */
+	initialSearch: FileSearchState;
+	onSearchChange: (state: FileSearchState) => void;
 }) {
 	const { server, can } = usePanel();
 	const canWrite = can("files.write");
@@ -367,8 +378,15 @@ function FileBrowser({
 		key: "name",
 	});
 	const [filter, setFilter] = useState("");
-	const [fileSearch, setFileSearch] =
-		useState<FileSearchState>(EMPTY_FILE_SEARCH);
+	const [fileSearch, setFileSearchState] =
+		useState<FileSearchState>(initialSearch);
+	const setFileSearch = useCallback(
+		(next: FileSearchState) => {
+			setFileSearchState(next);
+			onSearchChange(next);
+		},
+		[onSearchChange]
+	);
 	const searching = fileSearch.text.trim() !== "";
 	const [dialog, setDialog] = useState<FileDialogState | null>(null);
 	const [contextEntry, setContextEntry] = useState<FileEntry | null>(null);
@@ -377,13 +395,18 @@ function FileBrowser({
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const folderInputRef = useDirectoryInput();
 
-	// Reset selection and filter when navigating.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: dir change is the trigger.
+	// Reset selection, filter and search when navigating (not on mount, so a
+	// search restored after closing the editor survives).
+	const shownDir = useRef(dir);
 	useEffect(() => {
+		if (shownDir.current === dir) {
+			return;
+		}
+		shownDir.current = dir;
 		setSelectedSet(new Set());
 		setFilter("");
 		setFileSearch(EMPTY_FILE_SEARCH);
-	}, [dir]);
+	}, [dir, setFileSearch]);
 
 	const onUploadsSettled = useCallback(
 		(dirs: string[]) => refresh([dir, ...dirs, ...dirs.map(dirname)]),
@@ -805,13 +828,23 @@ export function FileManager() {
 			),
 		[base, router]
 	);
+	// FileManager stays mounted while `?edit` toggles, so the last search
+	// survives opening a result and comes back when the editor closes.
+	const [lastSearch, setLastSearch] =
+		useState<RememberedFileSearch<FileSearchState> | null>(null);
+	const onSearchChange = useCallback(
+		(state: FileSearchState) => setLastSearch(rememberFileSearch(dir, state)),
+		[dir]
+	);
 	const closeEditor = useCallback(
 		() =>
 			router.push(
-				filesHref(base, { path: editPath ? dirname(editPath) : dir }) as Route,
+				filesHref(base, {
+					path: editorReturnDir(lastSearch, editPath, dir),
+				}) as Route,
 				{ scroll: false }
 			),
-		[base, dir, editPath, router]
+		[base, dir, editPath, lastSearch, router]
 	);
 
 	if (editPath) {
@@ -827,5 +860,13 @@ export function FileManager() {
 			/>
 		);
 	}
-	return <FileBrowser base={base} dir={dir} onOpenFile={openFile} />;
+	return (
+		<FileBrowser
+			base={base}
+			dir={dir}
+			initialSearch={restoredFileSearch(lastSearch, dir, EMPTY_FILE_SEARCH)}
+			onOpenFile={openFile}
+			onSearchChange={onSearchChange}
+		/>
+	);
 }

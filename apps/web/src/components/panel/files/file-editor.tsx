@@ -40,6 +40,11 @@ import { panelKeys } from "@/lib/panel/queries";
 import { useUnsavedChangesGuard } from "../navigation-guard";
 import { usePanel } from "../panel-context";
 
+/** Whole-line highlight of an "open at line" target (packages/ui globals.css). */
+const TARGET_LINE_CLASS = "alchemy-target-line";
+/** How long the target line stays highlighted if the caret doesn't move. */
+const TARGET_LINE_CUE_MS = 2500;
+
 /** Pure-black dark theme (vs-dark base) and a clean white light theme. */
 const defineEditorThemes: BeforeMount = (monaco) => {
 	monaco.editor.defineTheme("alchemy-dark", {
@@ -242,13 +247,25 @@ function TextEditor({
 			});
 			const target = editorLine(line, editor.getModel()?.getLineCount() ?? 0);
 			if (target !== null) {
+				// A caret, not a selection: typing must not replace the line.
 				editor.revealLineInCenter(target);
 				editor.setPosition({ column: 1, lineNumber: target });
-				editor.setSelection({
-					endColumn: editor.getModel()?.getLineMaxColumn(target) ?? 1,
-					endLineNumber: target,
-					startColumn: 1,
-					startLineNumber: target,
+				const cue = editor.createDecorationsCollection([
+					{
+						options: { className: TARGET_LINE_CLASS, isWholeLine: true },
+						range: {
+							endColumn: 1,
+							endLineNumber: target,
+							startColumn: 1,
+							startLineNumber: target,
+						},
+					},
+				]);
+				const timer = window.setTimeout(() => cue.clear(), TARGET_LINE_CUE_MS);
+				const moved = editor.onDidChangeCursorPosition(() => {
+					window.clearTimeout(timer);
+					cue.clear();
+					moved.dispose();
 				});
 			}
 			editor.focus();

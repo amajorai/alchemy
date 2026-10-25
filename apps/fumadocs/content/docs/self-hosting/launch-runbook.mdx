@@ -59,6 +59,31 @@ Checks:
 - A sign-up email arrives.
 - The web app's Docs links open the docs site, not localhost.
 
+## Stage 1b: host-key pinning (staging first)
+
+[Host-key pinning](/docs/self-hosting/game-server-stack#rolling-it-out)
+(`INFRA_HOST_KEYS=1`) turns the user data into a `#cloud-config` whose `runcmd`
+runs `/var/lib/alchemy/boot.sh` after Alchemy's own bootstrap, and it replaces
+every VM it applies to, including the control VM (created with
+`deleteProtection`, holding the State volume). Rehearse it on staging before
+production:
+
+- Set `INFRA_HOST_KEYS=1` in the staging Platform deploy environment and run an
+  explicit Platform deploy. The control VM and the wakers are replaced. Confirm
+  that the State volume is reattached, that `/health/ready`, the app and the docs
+  serve valid TLS, and that the wakers re-register within 15 seconds.
+- On the first pinned VM of each kind (control, waker, and a game VM after
+  setting `PLATFORM_API_ENV_INFRA_HOST_KEYS=1` and doing a wake or a redeploy),
+  check that:
+  - `cloud-init status` reports `done`.
+  - `/var/log/cloud-init-output.log` shows Alchemy's part-001 bootstrap output
+    before the `… first-boot setup finished` line from `/var/lib/alchemy/boot.sh`
+    (`control plane …` or `waker …` on those VMs).
+  - `ssh-keyscan -t ed25519 <ip> | ssh-keygen -lf -` matches the stack's
+    `hostKeyFingerprint` output and, for game VMs, the fingerprint shown in
+    `/admin`.
+- Only then repeat it on production, in a maintenance window.
+
 ## Stage 2: one waker
 
 - Set `PLATFORM_WAKER_LOCATIONS=nbg1` and `WAKER_TOKEN`, then redeploy.
@@ -144,6 +169,7 @@ All of these must be true:
 - [ ] `platform-scheduled.yml` has run once by hand and is green.
 - [ ] Support email and Discord are staffed (`SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`).
 - [ ] Existing Inferno/Titan customers have had 30 days' notice of the new lineup.
+- [ ] Host-key pinning has been rehearsed on staging ([Stage 1b](#stage-1b-host-key-pinning-staging-first)).
 - [ ] Nightly CI has been green for 7 days.
 - [ ] `check-unit-economics` passes against live prices on launch day.
 

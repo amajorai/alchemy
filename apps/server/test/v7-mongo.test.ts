@@ -255,6 +255,40 @@ describe("v7 P1: crash incidents", () => {
 	);
 
 	itMongo(
+		"crash_loop only when four crashes fall inside one window",
+		async () => {
+			const owner = await createUser("owner");
+			const slow = await createGameServer(owner.id);
+			const start = Date.UTC(2026, 9, 1);
+			const minute = 60_000;
+			for (let index = 0; index < 4; index += 1) {
+				await recordCrashIncident({
+					consoleLines: ["boom"],
+					now: new Date(start + index * 9 * minute),
+					server: slow,
+				});
+			}
+			const chained = await CrashIncident.find({ serverId: slow._id }).lean();
+			expect(chained).toHaveLength(1);
+			expect(chained[0]?.occurrences).toBe(4);
+			expect(chained[0]?.state).toBe("crashed");
+			expect(chained[0]?.recentAts?.length).toBeLessThan(4);
+
+			const fast = await createGameServer(owner.id);
+			for (let index = 0; index < 4; index += 1) {
+				await recordCrashIncident({
+					consoleLines: ["boom"],
+					now: new Date(start + index * minute),
+					server: fast,
+				});
+			}
+			const looped = await CrashIncident.find({ serverId: fast._id }).lean();
+			expect(looped).toHaveLength(1);
+			expect(looped[0]?.state).toBe("crash_loop");
+		}
+	);
+
+	itMongo(
 		"keeps at most MAX_CRASH_INCIDENTS_PER_SERVER per server",
 		async () => {
 			const owner = await createUser("owner");

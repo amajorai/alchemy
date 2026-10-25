@@ -3,7 +3,7 @@ import type { PowerState } from "@alchemy/shared/protocol";
 import { Ionicons } from "@expo/vector-icons";
 import { openBrowserAsync } from "expo-web-browser";
 import { Button, cn, useThemeColor, useToast } from "heroui-native";
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { errorMessage } from "@/lib/api";
@@ -18,6 +18,18 @@ import {
 import { addressNotice, eulaNotice, serverPanelUrl } from "@/lib/v5";
 
 import { ENV } from "../src/env";
+
+const CLOCK_TICK_MS = 60_000;
+
+/** `Date.now()`, refreshed once a minute so relative ages stay current. */
+function useMinuteClock(): number {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
+		return () => clearInterval(timer);
+	}, []);
+	return now;
+}
 
 /** Free-trial banner (v4 F10): hours left, low hours, used up or pending deletion. */
 export function TrialBanner({ trial }: { trial: TrialInfo }) {
@@ -65,10 +77,27 @@ export function CrashNotice({
 	server,
 }: {
 	powerState: PowerState | null;
-	server: Pick<GameServerDto, "lastCrash">;
+	server: Pick<GameServerDto, "id" | "lastCrash">;
 }) {
+	const { toast } = useToast();
 	const danger = useThemeColor("danger");
-	const view = crashSummaryView(server, powerState);
+	const now = useMinuteClock();
+	const panelUrl = serverPanelUrl(server, ENV.EXPO_PUBLIC_WEB_URL);
+	const openPanel = useCallback(async () => {
+		if (!panelUrl) {
+			return;
+		}
+		try {
+			await openBrowserAsync(panelUrl);
+		} catch (error) {
+			toast.show({
+				description: errorMessage(error),
+				label: "Couldn't open the web panel",
+				variant: "danger",
+			});
+		}
+	}, [panelUrl, toast]);
+	const view = crashSummaryView(server, powerState, now);
 	if (!view) {
 		return null;
 	}
@@ -76,13 +105,22 @@ export function CrashNotice({
 		<View
 			accessibilityLabel={view.accessibilityLabel}
 			accessibilityRole="alert"
-			className="flex-row gap-3 rounded-md border border-danger/40 p-3"
+			className="gap-2 rounded-md border border-danger/40 p-3"
 		>
-			<Ionicons color={danger} name="warning-outline" size={18} />
-			<View className="flex-1 gap-0.5">
-				<Text className="font-medium text-danger text-sm">{view.title}</Text>
-				<Text className="text-muted text-xs">{view.detail}</Text>
+			<View className="flex-row gap-3">
+				<Ionicons color={danger} name="warning-outline" size={18} />
+				<View className="flex-1 gap-0.5">
+					<Text className="font-medium text-danger text-sm">{view.title}</Text>
+					<Text className="text-muted text-xs">{view.detail}</Text>
+				</View>
 			</View>
+			{panelUrl ? (
+				<View className="flex-row flex-wrap gap-2">
+					<Button onPress={openPanel} size="sm" variant="secondary">
+						<Button.Label>Open in web panel</Button.Label>
+					</Button>
+				</View>
+			) : null}
 		</View>
 	);
 }

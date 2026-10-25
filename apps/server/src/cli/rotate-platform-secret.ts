@@ -1,15 +1,19 @@
 /**
  * v7 L3a: platform secret rotation helper.
  *
- *   bun apps/server/src/cli/rotate-platform-secret.ts            # print the next BETTER_AUTH_SECRETS
- *   bun apps/server/src/cli/rotate-platform-secret.ts --dry-run  # + count sealed values per key version
- *   bun apps/server/src/cli/rotate-platform-secret.ts --reseal   # re-seal every value with the current key
+ *   bun apps/server/src/cli/rotate-platform-secret.ts            # print the next BETTER_AUTH_SECRETS (contains secrets)
+ *   bun apps/server/src/cli/rotate-platform-secret.ts --dry-run  # count sealed values per key version (no secrets printed)
+ *   bun apps/server/src/cli/rotate-platform-secret.ts --reseal   # re-seal every value with the current key (no secrets printed)
  *
  * Runs with the API server's environment (DATABASE_URL, BETTER_AUTH_SECRET,
  * BETTER_AUTH_SECRETS). Rotation steps: set the printed BETTER_AUTH_SECRETS
  * (new secret first), restart the API, run `--reseal` (or let the notifier
  * re-seal lazily after deliveries), confirm with `--dry-run` that no value
- * is left on the old version, then drop the old entry.
+ * is left on the old version, then drop the old entry and set
+ * BETTER_AUTH_SECRET to the new secret in the same deploy (it must be one
+ * of the BETTER_AUTH_SECRETS entries). Dropping the oldest version changes
+ * generated RCON fallbacks: after a leak, regenerate RCON passwords or set
+ * RUNTIME_SECRET_VERSION to the new version.
  */
 import { randomBytes } from "node:crypto";
 
@@ -113,39 +117,70 @@ function formatReport(report: ResealReport, dryRun: boolean): string {
 	].join("\n");
 }
 
-async function main(argv: readonly string[]): Promise<void> {
-	const dryRun = argv.includes("--dry-run");
-	const reseal = argv.includes("--reseal");
+export interface RotateFlags {
+	dryRun: boolean;
+	reseal: boolean;
+}
+
+/**
+ * Lines the CLI prints. Only the no-flag mode prints the next
+ * BETTER_AUTH_SECRETS (it holds every platform secret); `--dry-run` and
+ * `--reseal` print versions and counts only, so they are safe to log.
+ */
+export function formatOutput(
+	ring: readonly PlatformSecret[],
+	flags: RotateFlags,
+	report?: ResealReport,
+	newSecret?: string
+): string[] {
+	const lines = [
+		`Configured platform secret versions (current first): ${ring.map((secret) => secret.version).join(", ")}`,
+	];
+	if (flags.dryRun || flags.reseal) {
+		if (report) {
+			lines.push(formatReport(report, !flags.reseal));
+		}
+		return lines;
+	}
+	lines.push(
+		"",
+		"Next value to rotate to (new secret first; keep the old ones until re-sealed).",
+		"It contains every platform secret: do not paste it into logs or tickets.",
+		`BETTER_AUTH_SECRETS=${nextSecretsValue(ring, newSecret)}`,
+		"Session cookies are signed with the current secret only: users sign in again after the switch.",
+		"When you later drop the old entry, also set BETTER_AUTH_SECRET to the new secret (it must be one of the BETTER_AUTH_SECRETS entries).",
+		"Dropping the oldest version changes generated RCON passwords: after a leak, regenerate them or set RUNTIME_SECRET_VERSION to the new version."
+	);
+	return lines;
+}
+
+export async function main(
+	argv: readonly string[],
+	out: (line: string) => void = (line) => process.stdout.write(`${line}\n`)
+): Promise<void> {
+	const flags: RotateFlags = {
+		dryRun: argv.includes("--dry-run"),
+		reseal: argv.includes("--reseal"),
+	};
 	const { ENV } = await import("../env.server");
 	const { loadConfig } = await import("../config");
 	const config = loadConfig(ENV);
 	const ring = config.platformSecrets;
-	const out = (line: string) => process.stdout.write(`${line}\n`);
-	out(
-		`Configured platform secret versions (current first): ${ring.map((secret) => secret.version).join(", ")}`
-	);
-	if (dryRun || reseal) {
+	let report: ResealReport | undefined;
+	if (flags.dryRun || flags.reseal) {
 		const { closeDb, createDb } = await import("@alchemy/db");
 		await createDb({ DATABASE_URL: config.databaseUrl });
 		try {
-			out(
-				formatReport(
-					await resealNotificationChannels(ring, { dryRun: !reseal }),
-					!reseal
-				)
-			);
+			report = await resealNotificationChannels(ring, {
+				dryRun: !flags.reseal,
+			});
 		} finally {
 			await closeDb();
 		}
 	}
-	out("");
-	out(
-		"Next value to rotate to (new secret first; keep the old ones until re-sealed):"
-	);
-	out(`BETTER_AUTH_SECRETS=${nextSecretsValue(ring)}`);
-	out(
-		"Session cookies are signed with the current secret only: users sign in again after the switch."
-	);
+	for (const line of formatOutput(ring, flags, report)) {
+		out(line);
+	}
 }
 
 if (import.meta.main) {

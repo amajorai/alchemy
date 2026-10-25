@@ -8,7 +8,7 @@ import {
 import { TURNSTILE_ACTIONS } from "@alchemy/shared/turnstile";
 import { Hono } from "hono";
 
-import { clientIp } from "../lib/client-ip";
+import { clientIp, rateLimitKey } from "../lib/client-ip";
 import { tooManyRequests } from "../lib/errors";
 import { readJson } from "../lib/validate";
 import { joinWaitlist, validateWaitlistInput } from "../services/waitlist";
@@ -30,7 +30,7 @@ export function createPlatformRoutes(
 
 	app.post("/api/waitlist", async (c) => {
 		const ip = clientIp(c);
-		const wait = deps.limits.waitlist.take(ip || "unknown");
+		const wait = deps.limits.waitlist.take(rateLimitKey(ip));
 		if (wait > 0) {
 			throw tooManyRequests(wait);
 		}

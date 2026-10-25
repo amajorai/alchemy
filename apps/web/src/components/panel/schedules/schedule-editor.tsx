@@ -44,6 +44,9 @@ import {
 	createButtonLabel,
 	type EditorDraft,
 	editorDraftsFromTemplate,
+	PartialSaveError,
+	remainingDrafts,
+	saveSequentially,
 	type TemplateOption,
 } from "@/lib/panel/schedule-templates";
 
@@ -248,34 +251,40 @@ export function ScheduleEditor({
 	);
 	const mutation = useMutation({
 		mutationFn: async () => {
-			const saved: ScheduleDto[] = [];
-			for (const item of drafts) {
-				const input = {
-					cron: item.cron.trim(),
-					enabled: item.enabled,
-					name: item.name.trim(),
-					onlyWhenEmpty: item.onlyWhenEmpty,
-					steps: item.steps.map((step): ScheduleStep => step.step),
-					timezone: item.timezone,
-				};
-				try {
-					// One at a time, so a failure reports exactly what was saved.
-					saved.push(
-						schedule
-							? // biome-ignore lint/performance/noAwaitInLoops: sequential on purpose.
-								await api.schedules.update(server.id, schedule.id, input)
-							: await api.schedules.create(server.id, input)
-					);
-				} catch (saveError) {
-					mergeSaved(saved);
-					throw saved.length > 0
-						? new Error(
-								`Saved ${saved.map((s) => `"${s.name}"`).join(", ")}, but "${input.name}" failed: ${errorMessage(saveError)}`
-							)
-						: saveError;
+			try {
+				return await saveSequentially(
+					drafts,
+					(item) => {
+						const input = {
+							cron: item.cron.trim(),
+							enabled: item.enabled,
+							name: item.name.trim(),
+							onlyWhenEmpty: item.onlyWhenEmpty,
+							steps: item.steps.map((step): ScheduleStep => step.step),
+							timezone: item.timezone,
+						};
+						return schedule
+							? api.schedules.update(server.id, schedule.id, input)
+							: api.schedules.create(server.id, input);
+					},
+					(saved, failed, cause) =>
+						saved.length > 0
+							? `Saved ${saved.map((s) => `"${s.name}"`).join(", ")}, but "${failed.name.trim()}" failed: ${errorMessage(cause)}`
+							: errorMessage(cause)
+				);
+			} catch (saveError) {
+				if (!(saveError instanceof PartialSaveError)) {
+					throw saveError;
 				}
+				const saved: readonly ScheduleDto[] = saveError.saved;
+				mergeSaved(saved);
+				if (!schedule && saved.length > 0) {
+					// Drop what was created, so a retry only creates what is missing.
+					setDrafts(remainingDrafts(drafts, saved.length));
+					setActive(0);
+				}
+				throw saved.length > 0 ? saveError : (saveError.cause ?? saveError);
 			}
-			return saved;
 		},
 		onError: (mutationError) =>
 			toast.error(`Could not save: ${errorMessage(mutationError)}`),

@@ -49,8 +49,12 @@ export function CrashBanner() {
 	const features = useFeatures();
 	const now = useNow();
 	const [dismissed, setDismissed] = useState<string[]>([]);
+	// Server whose stored dismissals are loaded. Nothing renders until it
+	// matches, so a dismissed banner never flashes on mount (hydration-safe).
+	const [loadedFor, setLoadedFor] = useState<string | null>(null);
 	useEffect(() => {
 		setDismissed(loadDismissedCrashes(server.id));
+		setLoadedFor(server.id);
 	}, [server.id]);
 	const dismissedSet = useMemo(() => new Set(dismissed), [dismissed]);
 	const view = crashBannerView({
@@ -61,19 +65,19 @@ export function CrashBanner() {
 		now,
 		powerState: socket.powerState ?? server.powerState,
 	});
-	const incidentId = view?.incidentId;
+	const dismissKey = view?.dismissKey;
 	const dismiss = useCallback(() => {
-		if (!incidentId) {
+		if (!dismissKey) {
 			return;
 		}
 		setDismissed((prev) => {
-			const next = addDismissed(prev, incidentId);
+			const next = addDismissed(prev, dismissKey);
 			saveDismissedCrashes(server.id, next);
 			return next;
 		});
-	}, [incidentId, server.id]);
+	}, [dismissKey, server.id]);
 
-	if (!(view && can("console.read"))) {
+	if (!(view && loadedFor === server.id && can("console.read"))) {
 		return null;
 	}
 	const action =
@@ -81,7 +85,11 @@ export function CrashBanner() {
 	return (
 		<Alert role="status" variant="destructive">
 			<ServerCrash />
-			<AlertTitle>{view.title}</AlertTitle>
+			<AlertTitle>
+				{/* The relative time ticks; keep it out of the live region. */}
+				<span aria-hidden="true">{view.title}</span>
+				<span className="sr-only">{view.srTitle}</span>
+			</AlertTitle>
 			<AlertDescription className="flex flex-wrap items-center gap-2 pt-1">
 				{action ? (
 					<Button

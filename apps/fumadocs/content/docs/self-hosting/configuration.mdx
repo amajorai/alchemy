@@ -126,8 +126,8 @@ and [Host-key pinning](/docs/self-hosting/game-server-stack#host-key-pinning).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `BETTER_AUTH_SECRETS` | – | Sensitive. Versioned platform secrets, newest first: `"2:<new>,1:<old>"`. The first entry signs sessions and seals new notification secrets; older entries still open what they sealed. Unset: `BETTER_AUTH_SECRET` is used as version `0` |
-| `RUNTIME_SECRET_VERSION` | oldest configured | Which secret version derives generated runtime fallbacks (such as RCON passwords), so they do not change when you rotate |
+| `BETTER_AUTH_SECRETS` | – | Sensitive. Versioned platform secrets, newest first: `"2:<new>,1:<old>"`. The first entry signs sessions and seals new notification secrets; older entries still open what they sealed. Unset: `BETTER_AUTH_SECRET` is used as version `0`. Set: the keyring is exactly what is listed, and `BETTER_AUTH_SECRET` must equal one entry or the API refuses to start, so retiring version `0` means changing `BETTER_AUTH_SECRET` too ([rotation](/docs/self-hosting/operations#better_auth_secret)) |
+| `RUNTIME_SECRET_VERSION` | oldest configured | Which secret version derives generated runtime fallbacks (such as RCON passwords), so they do not change when you rotate. Must be a configured version. Removing that version (for example a leaked version `0`) changes every generated RCON password: set explicit RCON passwords or pin a version that has not leaked first |
 | `WAKER_TOKEN_PREVIOUS` | – | Sensitive. The previous `WAKER_TOKEN`, still accepted during a [waker token rotation](/docs/self-hosting/operations#waker_token). Wakers using it get the `x-waker-token-stale` response header and are counted in `alchemy_waker_auth_previous_total`. Unset it once that counter stops growing |
 | `INFRA_HOST_KEYS` | `0` | `1` gives every new VM a deterministic SSH host key through cloud-config and makes Alchemy pin it. On the API it makes the provisioner pass `GS_HOST_KEYS=1` to game stacks; on the Platform stack it covers the wakers, the control plane and the docs VM. Turning it on replaces VMs when they are next deployed |
 

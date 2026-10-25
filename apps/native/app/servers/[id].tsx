@@ -35,6 +35,7 @@ import { PlayersView } from "@/components/players-view";
 import {
 	AddressNotice,
 	AgentUpdateHint,
+	CrashNotice,
 	EulaNotice,
 	PublicStatusLink,
 	TrialBanner,
@@ -296,6 +297,7 @@ function Overview({
 				{server.statusMessage ? (
 					<Text className="text-muted text-sm">{server.statusMessage}</Text>
 				) : null}
+				<CrashNotice powerState={powerState} server={server} />
 				{server.trial ? <TrialBanner trial={server.trial} /> : null}
 				<EulaNotice server={server} />
 				{can(server, "power") ? <AgentUpdateHint server={server} /> : null}

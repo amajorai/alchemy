@@ -682,13 +682,19 @@ export const CONTROL_VM_ID = "control";
 /** Comment of the control VM's host key. */
 export const CONTROL_HOST_KEY_COMMENT = "alchemy-control";
 
-/** v7 L5: one persisted seed per stack, one derived key per VM (none when off). */
+/**
+ * v7 L5: one persisted seed per stack, one derived key per VM (none when
+ * off). The seed is declared even when off, so turning INFRA_HOST_KEYS on
+ * later finds it in state: the wrapped userData then resolves at plan time
+ * and the VMs are replaced (not updated in place with cloud-init's random
+ * keys still on them). An unused seed changes nothing the VMs see.
+ */
 const declarePlatformHostKeys = (enabled: boolean) =>
 	Effect.gen(function* () {
+		const hostKeySeed = yield* declareHostKeySeed;
 		if (!enabled) {
 			return { controlHostKey: undefined, hostKeySeed: undefined };
 		}
-		const hostKeySeed = yield* declareHostKeySeed;
 		return {
 			controlHostKey: hostKeyFor(
 				hostKeySeed,

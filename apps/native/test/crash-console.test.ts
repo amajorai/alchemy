@@ -1,5 +1,6 @@
 /// <reference types="bun" />
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import { GameServerDtoSchema } from "@alchemy/shared/api";
 import { CRASH_BANNER_WINDOW_MS } from "@alchemy/shared/crashes";
@@ -13,6 +14,8 @@ import { crashAge, crashSummaryView } from "../lib/crashes";
 
 const NOW = Date.parse("2026-10-25T12:00:00.000Z");
 const MINUTE_MS = 60_000;
+const CRASH_NOTICE_IMPORT =
+	/import \{[^}]*\bCrashNotice\b[^}]*\} from "@\/components\/server-notices"/;
 
 function iso(offsetMs: number): string {
 	return new Date(NOW - offsetMs).toISOString();
@@ -137,5 +140,18 @@ describe("console filter", () => {
 	test("normalizes and caps the query", () => {
 		expect(normalizeConsoleFilter("  Hello ")).toBe("hello");
 		expect(normalizeConsoleFilter("a".repeat(500))).toHaveLength(200);
+	});
+});
+
+describe("server screen wiring", () => {
+	test("the overview renders the crash notice", () => {
+		const screen = readFileSync(
+			new URL("../app/servers/[id].tsx", import.meta.url),
+			"utf8"
+		);
+		expect(screen).toMatch(CRASH_NOTICE_IMPORT);
+		expect(screen).toContain(
+			"<CrashNotice powerState={powerState} server={server} />"
+		);
 	});
 });

@@ -20,7 +20,7 @@ import {
 import { TURNSTILE_ACTIONS } from "@alchemy/shared/turnstile";
 import { type Context, Hono } from "hono";
 
-import { clientIp } from "../lib/client-ip";
+import { clientIp, rateLimitKey } from "../lib/client-ip";
 import { ApiHttpError, notFound, tooManyRequests } from "../lib/errors";
 import { LruCache } from "../lib/lru-cache";
 import { TokenBucketLimiter } from "../lib/rate-limit";
@@ -113,7 +113,7 @@ export function createPublicRoutes(deps: AppDeps) {
 
 	const limit = (c: Context, limiter: TokenBucketLimiter) => {
 		const ip = clientIp(c) || "unknown";
-		const wait = limiter.take(ip);
+		const wait = limiter.take(rateLimitKey(ip));
 		if (wait > 0) {
 			throw tooManyRequests(wait);
 		}

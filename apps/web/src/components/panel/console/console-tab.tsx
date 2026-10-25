@@ -35,13 +35,17 @@ import { errorMessage } from "@/lib/errors";
 import {
 	appendPlainLog,
 	CONSOLE_HISTORY_LINES,
+	type ConsoleHistoryState,
 	connectionAnnouncement,
 	consoleLogFileName,
 	consoleLogText,
 	consolePlaceholder,
+	historyButtonLabel,
+	isConsoleFindShortcut,
 	isValidConsoleSearch,
 	loadScreenReaderMode,
 	type PlainLogLine,
+	reapplyConsoleSearch,
 	saveScreenReaderMode,
 } from "@/lib/panel/console";
 import {
@@ -75,6 +79,8 @@ const XtermView = dynamic(() => import("./xterm-view"), {
 });
 
 const HISTORY_LIMIT = 100;
+/** How long the screen-reader log stays silent after a reset rebuilds it. */
+const QUIET_RESET_MS = 250;
 /** How long a quick-command chip shows its check mark after sending. */
 const CHIP_SENT_MS = 1500;
 const ARG_PLACEHOLDER = "{arg}";
@@ -171,11 +177,24 @@ function ScreenReaderLog({
 	subscribe: (listener: ConsoleListener) => () => void;
 }) {
 	const [lines, setLines] = useState<PlainLogLine[]>([]);
+	// A reset (history load, reconnect, Clear) rebuilds every line; announcing
+	// them would queue hundreds of lines, so the log is quiet until they render.
+	const [quiet, setQuiet] = useState(false);
 	const nextIdRef = useRef(0);
 	const endRef = useRef<HTMLLIElement>(null);
+	useEffect(() => {
+		if (!quiet) {
+			return;
+		}
+		const timer = window.setTimeout(() => setQuiet(false), QUIET_RESET_MS);
+		return () => window.clearTimeout(timer);
+	}, [quiet]);
 	useEffect(
 		() =>
 			subscribe((event) => {
+				if (event.type === "reset") {
+					setQuiet(true);
+				}
 				setLines((prev) => {
 					const base = event.type === "reset" ? [] : prev;
 					const result = appendPlainLog(base, event.lines, nextIdRef.current);
@@ -192,7 +211,7 @@ function ScreenReaderLog({
 	return (
 		<ol
 			aria-label="Server console output"
-			aria-live="polite"
+			aria-live={quiet ? "off" : "polite"}
 			aria-relevant="additions"
 			className="h-[55vh] min-h-72 w-full overflow-y-auto bg-black p-3 font-mono text-[13px] text-neutral-200 leading-relaxed"
 			role="log"
@@ -213,14 +232,12 @@ function ScreenReaderLog({
 	);
 }
 
-type HistoryState = "idle" | "loading" | "loaded";
-
 /** "Load more history" (once): merges `GET …/console?lines=5000` into the buffer. */
 function useMoreHistory(
 	serverId: string,
 	loadConsoleHistory: (lines: string[]) => void
 ) {
-	const [state, setState] = useState<HistoryState>("idle");
+	const [state, setState] = useState<ConsoleHistoryState>("idle");
 	const load = useCallback(async () => {
 		setState("loading");
 		try {
@@ -236,7 +253,8 @@ function useMoreHistory(
 			toast.error(`Could not load history: ${errorMessage(error)}`);
 		}
 	}, [loadConsoleHistory, serverId]);
-	return { load, state };
+	const reset = useCallback(() => setState("idle"), []);
+	return { load, reset, state };
 }
 
 /** State of the Ctrl/Cmd+F search bar, driving the xterm search addon. */
@@ -244,8 +262,17 @@ function useConsoleSearch() {
 	const [open, setOpen] = useState(false);
 	const [state, setState] = useState<ConsoleSearchState>(EMPTY_SEARCH);
 	const [results, setResults] = useState<ConsoleSearchResults | null>(null);
+	const [focusRequest, setFocusRequest] = useState(0);
 	const controllerRef = useRef<ConsoleSearchController | null>(null);
 	const unsubscribeRef = useRef<(() => void) | null>(null);
+	/** The toolbar's Search button; focus returns here when the bar closes. */
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const openRef = useRef(open);
+	const stateRef = useRef(state);
+	useEffect(() => {
+		openRef.current = open;
+		stateRef.current = state;
+	}, [open, state]);
 
 	const onReady = useCallback((controller: ConsoleSearchController | null) => {
 		unsubscribeRef.current?.();
@@ -253,6 +280,10 @@ function useConsoleSearch() {
 			? controller.onResults((next) => setResults(next))
 			: null;
 		controllerRef.current = controller;
+		// Results belong to the previous terminal; a remounted xterm (filter
+		// back to "All") re-runs the open search so highlights and count match.
+		setResults(null);
+		reapplyConsoleSearch(controller, openRef.current, stateRef.current);
 	}, []);
 	const run = useCallback(
 		(
@@ -289,21 +320,22 @@ function useConsoleSearch() {
 		setOpen(false);
 		controllerRef.current?.clear();
 		setResults(null);
+		// The bar held focus and unmounts; keep keyboard users in place.
+		triggerRef.current?.focus();
 	}, []);
-	const show = useCallback(() => setOpen(true), []);
+	const show = useCallback(() => {
+		setOpen(true);
+		setFocusRequest((count) => count + 1);
+	}, []);
 
 	// Ctrl/Cmd+F opens the console search instead of the browser's find.
 	// Capture phase: xterm handles keydown on its focused textarea and stops
 	// it there, so a bubbling listener never sees the shortcut.
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (
-				(event.metaKey || event.ctrlKey) &&
-				!event.altKey &&
-				event.key.toLowerCase() === "f"
-			) {
+			if (isConsoleFindShortcut(event, navigator.platform)) {
 				event.preventDefault();
-				setOpen(true);
+				show();
 			}
 		};
 		window.addEventListener("keydown", onKeyDown, true);
@@ -311,18 +343,20 @@ function useConsoleSearch() {
 			window.removeEventListener("keydown", onKeyDown, true);
 			unsubscribeRef.current?.();
 		};
-	}, []);
+	}, [show]);
 
 	return {
 		close,
 		findNext,
 		findPrevious,
+		focusRequest,
 		onChange,
 		onReady,
 		open,
 		results,
 		show,
 		state,
+		triggerRef,
 	};
 }
 
@@ -537,6 +571,13 @@ function ConsolePanel() {
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}, [getConsoleLines, server.slug]);
 
+	const resetMoreHistory = moreHistory.reset;
+	const onClear = useCallback(() => {
+		clearConsole();
+		// History can be loaded again after a Clear.
+		resetMoreHistory();
+	}, [clearConsole, resetMoreHistory]);
+
 	const chips = quickCommands(game.id);
 	const latestLogHref =
 		game.id === "minecraft-java" && can("files.read")
@@ -586,27 +627,31 @@ function ConsolePanel() {
 						aria-expanded={consoleSearch.open}
 						aria-keyshortcuts="Control+F Meta+F"
 						onClick={consoleSearch.show}
+						ref={consoleSearch.triggerRef}
 						size="xs"
 						variant="ghost"
 					>
 						<Search /> Search
 					</Button>
 					<ConsoleFilterSelect onChange={setFilter} value={filter} />
-					{moreHistory.state === "loaded" ? null : (
-						<Button
-							disabled={moreHistory.state === "loading"}
-							onClick={moreHistory.load}
-							size="xs"
-							variant="ghost"
-						>
-							{moreHistory.state === "loading" ? (
-								<Loader2 className="animate-spin" />
-							) : (
-								<History />
-							)}
-							Load more history
-						</Button>
-					)}
+					{/* Stays mounted and focusable (aria-disabled) so focus survives loading. */}
+					<Button
+						aria-busy={moreHistory.state === "loading"}
+						aria-disabled={moreHistory.state !== "idle"}
+						className="aria-disabled:opacity-50"
+						onClick={
+							moreHistory.state === "idle" ? moreHistory.load : undefined
+						}
+						size="xs"
+						variant="ghost"
+					>
+						{moreHistory.state === "loading" ? (
+							<Loader2 className="animate-spin" />
+						) : (
+							<History />
+						)}
+						{historyButtonLabel(moreHistory.state)}
+					</Button>
 					{latestLogHref ? (
 						<Button
 							nativeButton={false}
@@ -623,13 +668,14 @@ function ConsolePanel() {
 					<Button onClick={downloadLog} size="xs" variant="ghost">
 						<Download /> Download log
 					</Button>
-					<Button onClick={clearConsole} size="xs" variant="ghost">
+					<Button onClick={onClear} size="xs" variant="ghost">
 						<Eraser /> Clear
 					</Button>
 				</div>
 			</div>
 			{consoleSearch.open ? (
 				<ConsoleSearchBar
+					focusRequest={consoleSearch.focusRequest}
 					onChange={consoleSearch.onChange}
 					onClose={consoleSearch.close}
 					onNext={consoleSearch.findNext}

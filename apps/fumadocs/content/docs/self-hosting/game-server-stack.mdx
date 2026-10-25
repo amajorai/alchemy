@@ -173,7 +173,8 @@ Plan the rollout:
 - **Wakers and the control plane:** set `INFRA_HOST_KEYS=1` in the Platform
   deploy environment and run an explicit Platform deploy. Wakers are replaced
   one by one; the control-plane VM is replaced too, so do it in a maintenance
-  window (see the [launch runbook](/docs/self-hosting/launch-runbook)).
+  window after rehearsing it on staging (see
+  [Stage 1b of the launch runbook](/docs/self-hosting/launch-runbook#stage-1b-host-key-pinning-staging-first)).
 - Turning it off again (`0`) restores the previous user data byte for byte, which
   is also a replace.
 

@@ -135,3 +135,8 @@
 		@apply font-sans;
 	}
 }
+
+/* Monaco: transient whole-line cue for "open at line" (no selection). */
+.alchemy-target-line {
+	background-color: color-mix(in oklch, var(--foreground) 8%, transparent);
+}

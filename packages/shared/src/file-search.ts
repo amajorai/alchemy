@@ -149,25 +149,50 @@ export const FileSearchQuerySchema = z
 	});
 export type FileSearchQuery = z.input<typeof FileSearchQuerySchema>;
 
-const GLOB_SPECIAL = /[.+^${}()|[\]\\]/g;
 const GLOB_CHARS = /[*?]/;
+const STAR_RUNS = /\*+/g;
 
 /**
  * Base-name matcher shared by the agent and clients: a glob (`*`, `?`)
  * anchored to the whole name when the pattern contains one, else a
- * substring match. Case-insensitive.
+ * substring match. Case-insensitive. Globs use a linear matcher, never a
+ * regex, so no pattern can backtrack catastrophically.
  */
 export function fileNameMatcher(pattern: string): (name: string) => boolean {
 	const needle = pattern.trim().toLowerCase();
 	if (!GLOB_CHARS.test(needle)) {
 		return (name) => name.toLowerCase().includes(needle);
 	}
-	const source = needle
-		.replace(GLOB_SPECIAL, String.raw`\$&`)
-		.replaceAll("*", ".*")
-		.replaceAll("?", ".");
-	const regex = new RegExp(`^${source}$`, "i");
-	return (name) => regex.test(name);
+	const glob = needle.replace(STAR_RUNS, "*");
+	return (name) => globMatch(glob, name.toLowerCase());
+}
+
+/** Iterative `*`/`?` match with backtrack-to-last-star: O(pattern * name), no regex. */
+function globMatch(glob: string, text: string): boolean {
+	let g = 0;
+	let t = 0;
+	let star = -1;
+	let mark = 0;
+	while (t < text.length) {
+		if (g < glob.length && (glob[g] === "?" || glob[g] === text[t])) {
+			g += 1;
+			t += 1;
+		} else if (g < glob.length && glob[g] === "*") {
+			star = g;
+			mark = t;
+			g += 1;
+		} else if (star === -1) {
+			return false;
+		} else {
+			g = star + 1;
+			mark += 1;
+			t = mark;
+		}
+	}
+	while (g < glob.length && glob[g] === "*") {
+		g += 1;
+	}
+	return g === glob.length;
 }
 
 /** Whether content search skips a file by extension ({@link FILE_SEARCH_SKIP_EXTENSIONS}). */

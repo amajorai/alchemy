@@ -6,6 +6,10 @@ import {
 	OBSOLETE_ACTIVITY_LOG_INDEXES,
 } from "./models/activity-log.model";
 import {
+	CrashIncident,
+	OBSOLETE_CRASH_INCIDENT_INDEXES,
+} from "./models/crash-incident.model";
+import {
 	GameServer,
 	OBSOLETE_GAME_SERVER_INDEXES,
 } from "./models/game-server.model";
@@ -16,7 +20,6 @@ import {
 // v4/v5 models: imported so `syncIndexes` builds their indexes.
 import "./models/account-deletion.model";
 import "./models/backup-record.model";
-import "./models/crash-incident.model";
 import "./models/fleet-rollout.model";
 import "./models/platform-status-sample.model";
 import "./models/provisioner-slot.model";
@@ -55,6 +58,7 @@ export const OBSOLETE_INDEXES: readonly {
 	model: Model<any>;
 }[] = [
 	{ indexes: OBSOLETE_ACTIVITY_LOG_INDEXES, model: ActivityLog },
+	{ indexes: OBSOLETE_CRASH_INCIDENT_INDEXES, model: CrashIncident },
 	{ indexes: OBSOLETE_GAME_SERVER_INDEXES, model: GameServer },
 	{ indexes: OBSOLETE_INSTALLED_MOD_INDEXES, model: InstalledModRecord },
 	{ indexes: OBSOLETE_PROVISION_JOB_INDEXES, model: ProvisionJob },

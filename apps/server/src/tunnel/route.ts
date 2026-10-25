@@ -4,7 +4,7 @@ import { AGENT_CONNECT_PATH } from "@alchemy/shared/protocol";
 import { Hono } from "hono";
 import { upgradeWebSocket } from "hono/bun";
 
-import { clientIp, ipMatches } from "../lib/client-ip";
+import { clientIp, ipMatches, rateLimitKey } from "../lib/client-ip";
 import { errorBody } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import type { TokenBucketLimiter } from "../lib/rate-limit";
@@ -116,7 +116,9 @@ export function createTunnelRoutes(
 				);
 			}
 			const ip = clientIp(c);
-			const blocked = ip ? (options.authFailures?.peek(ip) ?? 0) : 0;
+			const blocked = ip
+				? (options.authFailures?.peek(rateLimitKey(ip)) ?? 0)
+				: 0;
 			if (blocked > 0) {
 				c.header("Retry-After", String(blocked));
 				return c.json(
@@ -130,7 +132,7 @@ export function createTunnelRoutes(
 			const auth = await authenticateAgent(c.req.raw.headers);
 			if (!auth) {
 				if (ip) {
-					options.authFailures?.take(ip);
+					options.authFailures?.take(rateLimitKey(ip));
 				}
 				log.warn("rejected agent connection", {
 					ip: ip || null,

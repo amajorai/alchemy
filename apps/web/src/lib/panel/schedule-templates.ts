@@ -98,12 +98,30 @@ export interface EditorDraft {
 	timezone: string;
 }
 
+function hibernates(draft: Pick<ScheduleDraft, "steps">): boolean {
+	return draft.steps.some((step) => step.type === "hibernate");
+}
+
+/**
+ * Drafts in save order: schedules that hibernate go last (stable otherwise).
+ * Templates save one schedule at a time, and a wake saved without its
+ * hibernate is harmless while the reverse leaves a server asleep for good.
+ */
+export function hibernateLast<T extends Pick<ScheduleDraft, "steps">>(
+	drafts: readonly T[]
+): T[] {
+	return [
+		...drafts.filter((draft) => !hibernates(draft)),
+		...drafts.filter(hibernates),
+	];
+}
+
 /** Editor drafts for a template's schedules (fresh step keys from `newKey`). */
 export function editorDraftsFromTemplate(
 	drafts: readonly ScheduleDraft[],
 	newKey: () => string
 ): EditorDraft[] {
-	return drafts.map((draft) => ({
+	return hibernateLast(drafts).map((draft) => ({
 		cron: draft.cron,
 		enabled: draft.enabled,
 		name: draft.name,
@@ -120,4 +138,52 @@ export function editorDraftsFromTemplate(
 /** Submit button text of the editor ("Create schedule" / "Create 2 schedules"). */
 export function createButtonLabel(count: number): string {
 	return count > 1 ? `Create ${count} schedules` : "Create schedule";
+}
+
+/** A sequential save stopped part way; `saved` were created before `cause`. */
+export class PartialSaveError<R> extends Error {
+	readonly saved: readonly R[];
+
+	constructor(
+		message: string,
+		options: { cause: unknown; saved: readonly R[] }
+	) {
+		super(message, { cause: options.cause });
+		this.name = "PartialSaveError";
+		this.saved = options.saved;
+	}
+}
+
+/**
+ * Save `items` one at a time, in order. On a failure, throws a
+ * {@link PartialSaveError} carrying what was saved, so the caller can drop
+ * those drafts (`items.slice(saved.length)`) and a retry only creates what
+ * is missing.
+ */
+export async function saveSequentially<T, R>(
+	items: readonly T[],
+	save: (item: T) => Promise<R>,
+	describe: (saved: readonly R[], failed: T, cause: unknown) => string
+): Promise<R[]> {
+	const saved: R[] = [];
+	for (const item of items) {
+		try {
+			// biome-ignore lint/performance/noAwaitInLoops: sequential on purpose.
+			saved.push(await save(item));
+		} catch (cause) {
+			throw new PartialSaveError(describe(saved, item, cause), {
+				cause,
+				saved,
+			});
+		}
+	}
+	return saved;
+}
+
+/** Drafts still to create after the first `savedCount` were created in order. */
+export function remainingDrafts<T>(
+	drafts: readonly T[],
+	savedCount: number
+): T[] {
+	return drafts.slice(savedCount);
 }

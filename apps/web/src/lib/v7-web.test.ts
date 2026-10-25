@@ -18,14 +18,19 @@ import {
 
 import { ApiRequestError } from "./api";
 import {
+	advanceConsoleTotal,
 	consoleLogFileName,
 	consoleLogText,
 	consoleSearchMatcher,
+	filterConsoleEntries,
 	filterConsoleLines,
 	formatLocalEcho,
+	historyButtonLabel,
+	isConsoleFindShortcut,
 	isLocalEcho,
 	isValidConsoleSearch,
 	mergeConsoleHistory,
+	reapplyConsoleSearch,
 	searchStatusText,
 } from "./panel/console";
 import {
@@ -33,17 +38,22 @@ import {
 	assistantAvailable,
 	crashActionTarget,
 	crashBannerView,
+	crashDismissKey,
 	crashOccurrencesLabel,
 	explainCrashHref,
 	parseDismissed,
 } from "./panel/crashes";
 import {
 	editorLine,
+	editorReturnDir,
 	FILE_SEARCH_OUTDATED_MESSAGE,
+	type FileSearchMode,
 	fileSearchErrorMessage,
 	fileSearchRequest,
 	groupSearchMatches,
 	highlightSegments,
+	rememberFileSearch,
+	restoredFileSearch,
 	searchResultHref,
 } from "./panel/file-search";
 import { consoleLineMatches, quickCommands } from "./panel/game-helpers";
@@ -51,7 +61,11 @@ import { filesHref, parseLineParam } from "./panel/paths";
 import {
 	createButtonLabel,
 	editorDraftsFromTemplate,
+	hibernateLast,
 	missingPermissionsReason,
+	PartialSaveError,
+	remainingDrafts,
+	saveSequentially,
 	templateContext,
 	templateOptions,
 } from "./panel/schedule-templates";
@@ -132,6 +146,35 @@ describe("crash banner view model", () => {
 		expect(
 			banner(crash({ id: "inc2" }), { dismissed: new Set(["inc1"]) })
 		).not.toBeNull();
+	});
+
+	test("a dismissed crash re-shows when it escalates to a crash loop", () => {
+		const loop = crash({ state: "crash_loop" });
+		const shown = banner(loop, { dismissed: new Set(["inc1"]) });
+		expect(shown).not.toBeNull();
+		expect(shown?.loop).toBe(true);
+		expect(shown?.dismissKey).toBe("inc1:loop");
+		expect(shown?.incidentId).toBe("inc1");
+		expect(banner(loop, { dismissed: new Set(["inc1:loop"]) })).toBeNull();
+		// Plain crashes keep the bare id, so stored dismissals keep working.
+		expect(banner(crash(), { dismissed: new Set(["inc1"]) })).toBeNull();
+		expect(crashDismissKey({ id: "inc1", state: "crashed" })).toBe("inc1");
+	});
+
+	test("a lastAt ahead of the client clock never reads as the future", () => {
+		const ahead = crash({ lastAt: new Date(NOW + 5000).toISOString() });
+		const title = banner(ahead)?.title ?? "";
+		expect(title).toStartWith("Crashed now");
+		expect(title).not.toContain(" in ");
+	});
+
+	test("screen-reader title has no ticking relative time", () => {
+		const first = banner(crash());
+		const later = banner(crash(), { now: NOW + 5 * 60_000 });
+		expect(first?.srTitle).toBe("Crashed: Out of memory");
+		expect(later?.srTitle).toBe(first?.srTitle);
+		expect(later?.title).not.toBe(first?.title);
+		expect(banner(crash({ titles: [] }))?.srTitle).toBe("Crashed");
 	});
 
 	test("dismissed ids parse defensively and stay capped", () => {
@@ -280,6 +323,56 @@ describe("schedule template picker", () => {
 		expect(createButtonLabel(1)).toBe("Create schedule");
 	});
 
+	test("sleep overnight saves the wake before the hibernate", () => {
+		const option = templateOptions(ctx, all, 5).find(
+			(o) => o.template.id === "sleep-overnight"
+		);
+		const drafts = editorDraftsFromTemplate(option?.drafts ?? [], () => "k");
+		const types = drafts.map((draft) => draft.steps.map((s) => s.step.type));
+		const firstHibernate = types.findIndex((t) => t.includes("hibernate"));
+		const firstWake = types.findIndex((t) => t.includes("wake"));
+		expect(firstWake).toBeGreaterThanOrEqual(0);
+		expect(firstHibernate).toBeGreaterThan(firstWake);
+		expect(
+			hibernateLast([
+				{ id: "a", steps: [{ type: "hibernate" as const }] },
+				{ id: "b", steps: [{ type: "wake" as const }] },
+				{ id: "c", steps: [{ seconds: 5, type: "wait" as const }] },
+			]).map((d) => d.id)
+		).toEqual(["b", "c", "a"]);
+	});
+
+	test("a failing second create leaves only the unsaved draft", async () => {
+		const drafts = ["wake", "sleep"];
+		const created: string[] = [];
+		const run = saveSequentially(
+			drafts,
+			(name) => {
+				if (name === "sleep") {
+					return Promise.reject(new Error("409 slot limit"));
+				}
+				created.push(name);
+				return Promise.resolve({ name });
+			},
+			(saved, failed, cause) =>
+				`saved ${saved.length}, ${failed} failed: ${(cause as Error).message}`
+		);
+		const error = await run.catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(PartialSaveError);
+		const partial = error as PartialSaveError<{ name: string }>;
+		expect(partial.saved).toEqual([{ name: "wake" }]);
+		expect(partial.message).toBe("saved 1, sleep failed: 409 slot limit");
+		expect(remainingDrafts(drafts, partial.saved.length)).toEqual(["sleep"]);
+		expect(created).toEqual(["wake"]);
+		expect(
+			await saveSequentially(
+				drafts,
+				(n) => Promise.resolve(n),
+				() => ""
+			)
+		).toEqual(drafts);
+	});
+
 	test("trials don't get the sleep template", () => {
 		const trial = templateContext({
 			gameId: "minecraft-java",
@@ -399,6 +492,103 @@ describe("console filter, search and download", () => {
 				"[12:00:01] [Server thread/INFO]: <Steve> warn me",
 			]
 		);
+	});
+
+	test("filtered entries keep their ids when a full buffer evicts", () => {
+		const CAPACITY = 5000;
+		const buffer = Array.from(
+			{ length: CAPACITY },
+			(_, i) =>
+				`[12:00:00] [Server thread/${i % 2 ? "INFO" : "ERROR"}]: line ${i}`
+		);
+		let total = advanceConsoleTotal(0, { lines: buffer, type: "reset" });
+		const before = filterConsoleEntries(
+			buffer,
+			"minecraft-java",
+			"problems",
+			null,
+			total - buffer.length
+		);
+		const added = "[12:00:01] [Server thread/ERROR]: new failure";
+		total = advanceConsoleTotal(total, { lines: [added], type: "append" });
+		const next = [...buffer.slice(1), added];
+		const base = total - next.length;
+		const after = filterConsoleEntries(
+			next,
+			"minecraft-java",
+			"problems",
+			null,
+			base
+		);
+		// Same filtered length: one matching line evicted, one appended.
+		expect(after).toHaveLength(before.length);
+		const beforeIds = new Map(before.map((e) => [e.id, e.text]));
+		for (const entry of after.slice(0, -1)) {
+			expect(beforeIds.get(entry.id)).toBe(entry.text);
+		}
+		expect(after.at(-1)).toEqual({ id: CAPACITY, text: added });
+		expect(after.at(-1)?.id).toBe(base + next.length - 1);
+		expect(before[0]?.id).toBe(0);
+		expect(after[0]?.id).toBe(2);
+	});
+
+	test("Ctrl+F on Windows/Linux, Cmd+F only on Apple platforms", () => {
+		const key = (overrides: Partial<KeyboardEvent>) => ({
+			altKey: false,
+			ctrlKey: false,
+			key: "f",
+			metaKey: false,
+			...overrides,
+		});
+		expect(isConsoleFindShortcut(key({ ctrlKey: true }), "Win32")).toBe(true);
+		expect(isConsoleFindShortcut(key({ ctrlKey: true }), "Linux x86_64")).toBe(
+			true
+		);
+		expect(isConsoleFindShortcut(key({ metaKey: true }), "MacIntel")).toBe(
+			true
+		);
+		// Ctrl+F stays emacs "cursor forward" on macOS.
+		expect(isConsoleFindShortcut(key({ ctrlKey: true }), "MacIntel")).toBe(
+			false
+		);
+		expect(
+			isConsoleFindShortcut(key({ altKey: true, ctrlKey: true }), "Win32")
+		).toBe(false);
+		expect(
+			isConsoleFindShortcut(key({ ctrlKey: true, key: "g" }), "Win32")
+		).toBe(false);
+	});
+
+	test("a remounted terminal re-runs the open search", () => {
+		const calls: unknown[][] = [];
+		const controller = {
+			findNext: (...args: unknown[]) => {
+				calls.push(args);
+				return true;
+			},
+		};
+		const query = { caseSensitive: false, regex: false, term: "WARN" };
+		expect(reapplyConsoleSearch(null, true, query)).toBe(false);
+		expect(reapplyConsoleSearch(controller, true, query)).toBe(true);
+		expect(calls).toEqual([[query, true]]);
+		expect(reapplyConsoleSearch(controller, false, query)).toBe(false);
+		expect(reapplyConsoleSearch(controller, true, { ...query, term: "" })).toBe(
+			false
+		);
+		expect(
+			reapplyConsoleSearch(controller, true, {
+				...query,
+				regex: true,
+				term: "(",
+			})
+		).toBe(false);
+		expect(calls).toHaveLength(1);
+	});
+
+	test("history button stays labelled after loading", () => {
+		expect(historyButtonLabel("idle")).toBe("Load more history");
+		expect(historyButtonLabel("loading")).toBe("Load more history");
+		expect(historyButtonLabel("loaded")).toBe("History loaded");
 	});
 
 	test("search matcher: literal, case, regex, invalid", () => {
@@ -566,5 +756,41 @@ describe("file search", () => {
 		expect(highlightSegments("abc", "")).toEqual([
 			{ match: false, text: "abc" },
 		]);
+	});
+});
+
+describe("file search survives opening a result", () => {
+	interface State {
+		caseSensitive: boolean;
+		mode: FileSearchMode;
+		text: string;
+	}
+	const EMPTY: State = { caseSensitive: false, mode: "name", text: "" };
+	const search: State = {
+		caseSensitive: false,
+		mode: "content",
+		text: "max-players",
+	};
+
+	test("a search round-trips through the editor", () => {
+		const last = rememberFileSearch("", search);
+		expect(last).toEqual({ dir: "", state: search });
+		// Opening config/server.properties at line 12 from the results, then
+		// closing: back to the searched folder, with the search restored.
+		const back = editorReturnDir(last, "config/server.properties", "config");
+		expect(back).toBe("");
+		expect(restoredFileSearch(last, back, EMPTY)).toBe(search);
+	});
+
+	test("a cleared search or another folder starts empty", () => {
+		expect(rememberFileSearch("", { ...search, text: "  " })).toBeNull();
+		const last = rememberFileSearch("plugins", search);
+		expect(restoredFileSearch(last, "config", EMPTY)).toBe(EMPTY);
+		expect(restoredFileSearch(null, "plugins", EMPTY)).toBe(EMPTY);
+		// Without a search, the editor returns to the file's own folder.
+		expect(editorReturnDir(null, "config/server.properties", "x")).toBe(
+			"config"
+		);
+		expect(editorReturnDir(null, null, "x")).toBe("x");
 	});
 });

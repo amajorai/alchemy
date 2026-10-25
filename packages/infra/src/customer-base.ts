@@ -313,10 +313,11 @@ const customerBaseProgram = Effect.gen(function* () {
 				"CustomerBase: SSH (tcp/22) on the waker Firewalls is open to anywhere. Set PLATFORM_SSH_ALLOWED_CIDRS (it must include the CI runner that deploys the waker unit)."
 			);
 		}
-		// v7 L5: INFRA_HOST_KEYS=1 pins each waker's SSH host key.
-		const hostKeySeed = hostKeysEnabled(process.env)
-			? yield* declareHostKeySeed
-			: undefined;
+		// v7 L5: INFRA_HOST_KEYS=1 pins each waker's SSH host key. The seed
+		// is declared even when off, so turning the flag on later replaces
+		// the wakers instead of updating them in place (see platform.ts).
+		const declaredSeed = yield* declareHostKeySeed;
+		const hostKeySeed = hostKeysEnabled(process.env) ? declaredSeed : undefined;
 		for (const node of nodes) {
 			wakers[node.location] = yield* deployWaker(node, {
 				apiHost: wakerInputs.apiHost,

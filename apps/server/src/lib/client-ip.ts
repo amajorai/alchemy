@@ -86,3 +86,17 @@ export function ipMatches(
 		return prefix !== null && ipv6Prefix64(value) === prefix;
 	});
 }
+
+/**
+ * Rate-limit key for a client address: its /64 for IPv6 (one allocation can
+ * rotate through 2^64 source addresses), the normalised address otherwise,
+ * and "unknown" for an empty one.
+ */
+export function rateLimitKey(ip: string): string {
+	const normalized = normalizeIp(ip);
+	if (!normalized) {
+		return "unknown";
+	}
+	const prefix = ipv6Prefix64(normalized);
+	return prefix === null ? normalized : `${prefix}::/64`;
+}

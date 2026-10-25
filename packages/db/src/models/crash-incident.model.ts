@@ -12,7 +12,9 @@ const { Schema } = mongoose;
  * incident). Built by the control plane from the console scrollback and
  * the agent's crash report; signature ids reference
  * `CRASH_SIGNATURES` of `@alchemy/shared/crashes`. Expires after
- * {@link CRASH_INCIDENT_TTL_DAYS} (TTL on `at`); the control plane also
+ * {@link CRASH_INCIDENT_TTL_DAYS} after its latest crash (TTL on
+ * `lastAt`, so a long-running incident is not deleted while it still
+ * crashes); the control plane also
  * keeps at most `MAX_CRASH_INCIDENTS_PER_SERVER` per server.
  */
 export interface CrashIncidentFields {
@@ -28,6 +30,11 @@ export interface CrashIncidentFields {
 	/** Latest crash folded into this incident. */
 	lastAt: Date;
 	occurrences: number;
+	/**
+	 * Latest crashes of the incident inside the crash-loop window (at most
+	 * `CRASH_LOOP_OCCURRENCES`); older documents lack it.
+	 */
+	recentAts?: Date[];
 	serverId: Types.ObjectId;
 	signatureIds: string[];
 	state: CrashIncidentState;
@@ -52,6 +59,7 @@ const crashIncidentSchema = new Schema<CrashIncidentFields>(
 		crashReportPath: { default: null, type: String },
 		lastAt: { required: true, type: Date },
 		occurrences: { default: 1, min: 1, type: Number },
+		recentAts: { default: [], type: [Date] },
 		serverId: { required: true, type: Schema.Types.ObjectId },
 		signatureIds: { default: [], type: [String] },
 		state: {
@@ -65,9 +73,15 @@ const crashIncidentSchema = new Schema<CrashIncidentFields>(
 
 crashIncidentSchema.index({ serverId: 1, at: -1 }, { name: "serverId_at" });
 crashIncidentSchema.index(
-	{ at: 1 },
-	{ expireAfterSeconds: CRASH_INCIDENT_TTL_DAYS * 24 * 60 * 60, name: "at_ttl" }
+	{ lastAt: 1 },
+	{
+		expireAfterSeconds: CRASH_INCIDENT_TTL_DAYS * 24 * 60 * 60,
+		name: "lastAt_ttl",
+	}
 );
+
+/** The TTL on the first crash (`at`), replaced by `lastAt_ttl`; dropped by `syncIndexes`. */
+export const OBSOLETE_CRASH_INCIDENT_INDEXES = ["at_ttl"];
 
 export const CrashIncident: Model<CrashIncidentFields> =
 	(mongoose.models.CrashIncident as Model<CrashIncidentFields> | undefined) ??

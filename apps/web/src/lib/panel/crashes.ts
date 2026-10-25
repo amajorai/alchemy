@@ -86,9 +86,16 @@ export interface CrashBannerView {
 	action: CrashActionTarget | null;
 	/** Link to the Crashes list ("View details"). */
 	detailsHref: string;
+	/** Key stored on dismiss ({@link crashDismissKey}). */
+	dismissKey: string;
 	incidentId: string;
 	/** The incident is a crash loop (the agent gave up restarting). */
 	loop: boolean;
+	/**
+	 * Screen-reader title without the relative time ("Crashed: Out of
+	 * memory"), so the status live region does not re-announce every tick.
+	 */
+	srTitle: string;
 	/** "Crashed 2 minutes ago: Out of memory" (no cause suffix when unknown). */
 	title: string;
 }
@@ -117,6 +124,17 @@ export function crashBannerActive(
 	return Number.isFinite(lastAt) && now - lastAt <= CRASH_BANNER_WINDOW_MS;
 }
 
+/**
+ * Dismissal key of an incident. Escalating to a crash loop re-shows an
+ * incident dismissed while it was a single crash; the plain id stays the key
+ * for `crashed` so ids stored before this keep working.
+ */
+export function crashDismissKey(
+	crash: Pick<CrashSummaryDto, "id" | "state">
+): string {
+	return crash.state === "crash_loop" ? `${crash.id}:loop` : crash.id;
+}
+
 /** The banner for `GameServerDto.lastCrash`, or null when hidden. */
 export function crashBannerView(
 	input: CrashBannerInput
@@ -124,13 +142,20 @@ export function crashBannerView(
 	const { lastCrash } = input;
 	if (
 		!lastCrash ||
-		input.dismissed.has(lastCrash.id) ||
+		input.dismissed.has(crashDismissKey(lastCrash)) ||
 		!crashBannerActive(lastCrash, input.powerState, input.now)
 	) {
 		return null;
 	}
 	const verb = lastCrash.state === "crash_loop" ? "Crash loop" : "Crashed";
-	const ago = formatAgo(lastCrash.lastAt, input.now);
+	// A client clock behind the server must not read "Crashed in 5 seconds".
+	const lastAtMs = Date.parse(lastCrash.lastAt);
+	const ago = formatAgo(
+		Number.isFinite(lastAtMs)
+			? Math.min(lastAtMs, input.now)
+			: lastCrash.lastAt,
+		input.now
+	);
 	const cause = lastCrash.titles.join(", ");
 	return {
 		action:
@@ -138,8 +163,10 @@ export function crashBannerView(
 				? crashActionTarget(lastCrash.action, input.basePath, input.gameId)
 				: null,
 		detailsHref: `${input.basePath}/activity#${CRASHES_ANCHOR}`,
+		dismissKey: crashDismissKey(lastCrash),
 		incidentId: lastCrash.id,
 		loop: lastCrash.state === "crash_loop",
+		srTitle: cause ? `${verb}: ${cause}` : verb,
 		title: cause ? `${verb} ${ago}: ${cause}` : `${verb} ${ago}`,
 	};
 }

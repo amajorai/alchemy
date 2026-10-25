@@ -21,9 +21,10 @@ import {
 } from "react";
 
 import {
+	advanceConsoleTotal,
 	type ConsoleSearchOptions,
 	consoleSearchMatcher,
-	filterConsoleLines,
+	filterConsoleEntries,
 	isValidConsoleSearch,
 	searchStatusText,
 } from "@/lib/panel/console";
@@ -96,7 +97,10 @@ export function ConsoleSearchBar({
 	onClose,
 	results,
 	plainCount,
+	focusRequest,
 }: {
+	/** Bumped on every Ctrl/Cmd+F or Search click: focuses and selects the term. */
+	focusRequest: number;
 	state: ConsoleSearchState;
 	onChange: (state: ConsoleSearchState) => void;
 	onNext: () => void;
@@ -108,10 +112,11 @@ export function ConsoleSearchBar({
 }) {
 	const inputRef = useRef<HTMLInputElement>(null);
 	const statusId = useId();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-focus on each request.
 	useEffect(() => {
 		inputRef.current?.focus();
 		inputRef.current?.select();
-	}, []);
+	}, [focusRequest]);
 	const valid = isValidConsoleSearch(state.term, state);
 	const onInput = useCallback(
 		(event: React.ChangeEvent<HTMLInputElement>) =>
@@ -228,30 +233,49 @@ export function ConsoleSearchBar({
 	);
 }
 
+interface ConsoleSnapshot {
+	/** Absolute stream position of `lines[0]` (see {@link advanceConsoleTotal}). */
+	base: number;
+	lines: string[];
+}
+
 /** Batches console events into one snapshot per animation frame. */
 function useConsoleSnapshot(
 	subscribe: (listener: ConsoleListener) => () => void,
 	getLines: () => string[]
-): string[] {
-	const [lines, setLines] = useState<string[]>([]);
+): ConsoleSnapshot {
+	const [snapshot, setSnapshot] = useState<ConsoleSnapshot>({
+		base: 0,
+		lines: [],
+	});
 	useEffect(() => {
 		let frame = 0;
-		const unsubscribe = subscribe(() => {
+		let total = 0;
+		const take = () => {
+			const buffer = getLines();
+			setSnapshot({
+				base: Math.max(0, total - buffer.length),
+				lines: [...buffer],
+			});
+		};
+		const unsubscribe = subscribe((event) => {
+			total = advanceConsoleTotal(total, event);
 			if (frame) {
 				return;
 			}
 			frame = window.requestAnimationFrame(() => {
 				frame = 0;
-				setLines([...getLines()]);
+				take();
 			});
 		});
-		setLines([...getLines()]);
+		total = Math.max(total, getLines().length);
+		take();
 		return () => {
 			window.cancelAnimationFrame(frame);
 			unsubscribe();
 		};
 	}, [getLines, subscribe]);
-	return lines;
+	return snapshot;
 }
 
 /**
@@ -273,14 +297,14 @@ export function FilteredLog({
 	getLines: () => string[];
 	onCount: (count: number) => void;
 }) {
-	const lines = useConsoleSnapshot(subscribe, getLines);
+	const { base, lines } = useConsoleSnapshot(subscribe, getLines);
 	const matcher = useMemo(
 		() => (search ? consoleSearchMatcher(search.term, search) : null),
 		[search]
 	);
 	const visible = useMemo(
-		() => filterConsoleLines(lines, gameId, filter, matcher),
-		[filter, gameId, lines, matcher]
+		() => filterConsoleEntries(lines, gameId, filter, matcher, base),
+		[base, filter, gameId, lines, matcher]
 	);
 	useEffect(() => {
 		onCount(visible.length);
@@ -301,15 +325,15 @@ export function FilteredLog({
 			{visible.length === 0 ? (
 				<li className="text-neutral-500">No matching console lines.</li>
 			) : null}
-			{visible.map((line, index) => (
+			{visible.map((entry, index) => (
 				<li
 					className="whitespace-pre-wrap break-words"
-					// Lines repeat; the position in the filtered snapshot is the identity.
-					// biome-ignore lint/suspicious/noArrayIndexKey: see above.
-					key={index}
+					// Absolute stream position: an evicted line's node leaves at the
+					// head and a new one is added at the tail (announced as an addition).
+					key={entry.id}
 					ref={index === visible.length - 1 ? endRef : undefined}
 				>
-					{line}
+					{entry.text}
 				</li>
 			))}
 		</ol>

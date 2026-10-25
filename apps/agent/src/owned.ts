@@ -101,11 +101,13 @@ export type FsOp =
 	  }
 	/**
 	 * v7 P7: literal line search in `files` (regular files only, never
-	 * through a symlink), skipping files over `maxFileBytes` and files with a
-	 * NUL in the first `sniffBytes`. Stops at `maxMatches` or `deadline`.
+	 * through a symlink, and only when the opened file really lies inside
+	 * `root`), skipping files over `maxFileBytes` and files with a NUL in
+	 * the first `sniffBytes`. Stops at `maxMatches` or `deadline`.
 	 */
 	| {
 			op: "searchGrep";
+			root: string;
 			files: string[];
 			needle: string;
 			caseSensitive: boolean;
@@ -600,14 +602,37 @@ function fsWorker(
 		next: WalkDir[];
 		scanned: number;
 	}
-	/** Sorted entries of a directory; empty when unreadable for the game uid. */
-	const direntsOrEmpty = (dir: string): import("node:fs").Dirent[] => {
+	/**
+	 * Sorted entries of a directory; empty when unreadable for the game uid,
+	 * or when the path no longer resolves inside `root` (an intermediate
+	 * directory swapped for a symlink mid-walk). The listing is read through
+	 * the checked fd so a later swap cannot redirect it.
+	 */
+	const direntsOrEmpty = (
+		dir: string,
+		root: string
+	): import("node:fs").Dirent[] => {
+		let fd: number | null = null;
 		try {
+			fd = fs.openSync(
+				dir,
+				readFlags + fs.constants.O_DIRECTORY + fs.constants.O_NOFOLLOW
+			);
+			if (!fdWithin(fd, root)) {
+				return [];
+			}
+			const viaFd = `/proc/self/fd/${fd}`;
 			return fs
-				.readdirSync(dir, { withFileTypes: true })
+				.readdirSync(fs.existsSync(viaFd) ? viaFd : dir, {
+					withFileTypes: true,
+				})
 				.sort((a, b) => (a.name < b.name ? -1 : 1));
 		} catch {
 			return [];
+		} finally {
+			if (fd !== null) {
+				fs.closeSync(fd);
+			}
 		}
 	};
 	/** Record one entry. Dirent types are lstat types: symlinks are never entered. */
@@ -643,7 +668,7 @@ function fsWorker(
 		while (queue.length > 0) {
 			state.next = [];
 			for (const dir of queue) {
-				for (const entry of direntsOrEmpty(dir.abs)) {
+				for (const entry of direntsOrEmpty(dir.abs, op.dir)) {
 					if (state.scanned >= op.maxEntries || Date.now() >= op.deadline) {
 						return {
 							files: state.files,
@@ -743,7 +768,13 @@ function fsWorker(
 		try {
 			fd = fs.openSync(file, readFlags + fs.constants.O_NOFOLLOW);
 			const st = fs.fstatSync(fd);
-			if (!st.isFile() || st.size > op.maxFileBytes) {
+			// O_NOFOLLOW guards only the last component: an intermediate
+			// directory swapped for a symlink since the walk must not let the
+			// read escape the root.
+			if (
+				!(st.isFile() && fdWithin(fd, op.root)) ||
+				st.size > op.maxFileBytes
+			) {
 				return null;
 			}
 			return grepOpenFile(fd, op, {

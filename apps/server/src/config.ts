@@ -173,9 +173,10 @@ const MIN_PLATFORM_SECRET_CHARS = 32;
 
 /**
  * v7 L3a: parse BETTER_AUTH_SECRETS (`"2:new,1:old"`, current first) into
- * the keyring. BETTER_AUTH_SECRET is kept as version 0 when its value is
- * not listed (it sealed everything before the first rotation); unset =
- * that secret alone.
+ * the keyring; unset = BETTER_AUTH_SECRET alone as version 0. When set,
+ * BETTER_AUTH_SECRET must be one of the listed values: the keyring is
+ * exactly what is listed, so dropping an entry retires it everywhere
+ * (SecretBox, Better Auth, runtime fallbacks).
  */
 export function parsePlatformSecrets(
 	raw: string | null | undefined,
@@ -205,13 +206,13 @@ export function parsePlatformSecrets(
 		}
 		ring.push({ value, version });
 	}
+	// v7 review: never keep BETTER_AUTH_SECRET implicitly. It is Better
+	// Auth's legacy key and would otherwise stay in the keyring (and derive
+	// the runtime fallbacks) after the operator dropped it, e.g. after a leak.
 	if (!ring.some((secret) => secret.value === legacy)) {
-		if (ring.some((secret) => secret.version === 0)) {
-			throw new Error(
-				"BETTER_AUTH_SECRETS version 0 is reserved for BETTER_AUTH_SECRET (list it with its own value or use another version)"
-			);
-		}
-		ring.push({ value: legacy, version: 0 });
+		throw new Error(
+			"BETTER_AUTH_SECRET must equal one BETTER_AUTH_SECRETS entry (list the old secret as 0:<old> while rotating; after dropping it, set BETTER_AUTH_SECRET to the current secret)"
+		);
 	}
 	return ring;
 }

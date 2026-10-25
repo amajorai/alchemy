@@ -31,7 +31,7 @@ import { wakerNodeToken } from "@alchemy/shared/waker-token";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { BillingService } from "../billing/service";
-import { clientIp } from "../lib/client-ip";
+import { clientIp, rateLimitKey } from "../lib/client-ip";
 import { errorBody, toApiHttpError } from "../lib/errors";
 import { createLogger, errorMessage } from "../lib/logger";
 import { countWakerAuthPrevious } from "../observability/counters";
@@ -512,7 +512,7 @@ export function createWakerRoutes(deps: AppDeps) {
 			);
 		}
 		const ip = clientIp(c);
-		const blocked = ip ? deps.limits.authFailures.peek(ip) : 0;
+		const blocked = ip ? deps.limits.authFailures.peek(rateLimitKey(ip)) : 0;
 		if (blocked > 0) {
 			c.header("Retry-After", String(blocked));
 			return c.json(
@@ -535,7 +535,7 @@ export function createWakerRoutes(deps: AppDeps) {
 		if (match === null) {
 			// v3 H10: failed authentications are limited per client IP.
 			if (ip) {
-				deps.limits.authFailures.take(ip);
+				deps.limits.authFailures.take(rateLimitKey(ip));
 			}
 			return c.json(errorBody("unauthorized", "Invalid waker token"), 401);
 		}

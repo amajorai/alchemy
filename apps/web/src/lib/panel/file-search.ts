@@ -160,3 +160,41 @@ export function editorLine(
 	}
 	return Math.min(Math.max(1, Math.floor(line)), lineCount);
 }
+
+/** The last search of a folder, kept while a result is open in the editor. */
+export interface RememberedFileSearch<S> {
+	dir: string;
+	state: S;
+}
+
+/** What to remember after a search change in `dir` (null once cleared). */
+export function rememberFileSearch<S extends { text: string }>(
+	dir: string,
+	state: S
+): RememberedFileSearch<S> | null {
+	return state.text.trim() ? { dir, state } : null;
+}
+
+/** The search a remounted browser of `dir` starts with. */
+export function restoredFileSearch<S>(
+	last: RememberedFileSearch<S> | null,
+	dir: string,
+	empty: S
+): S {
+	return last?.dir === dir ? last.state : empty;
+}
+
+/**
+ * Folder the editor returns to on close: the searched folder when the file
+ * was opened from search results (so they come back), else its own folder.
+ */
+export function editorReturnDir(
+	last: RememberedFileSearch<unknown> | null,
+	editPath: string | null,
+	dir: string
+): string {
+	if (last) {
+		return last.dir;
+	}
+	return editPath ? dirname(editPath) : dir;
+}

@@ -188,10 +188,11 @@ function ResultGroup({
 					{group.lines.map((item) => (
 						<li key={item.line}>
 							<Link
-								aria-label={`${group.path} line ${item.line}`}
 								className="flex gap-3 rounded-md px-2 py-1 font-mono text-xs hover:bg-foreground/[0.05]"
 								href={searchResultHref(base, group.path, item.line) as Route}
 							>
+								{/* Name = "<path>, line <N> <preview>": the preview tells matches apart. */}
+								<span className="sr-only">{`${group.path}, line `}</span>
 								<span className="w-10 shrink-0 text-right text-muted-foreground tabular-nums">
 									{item.line}
 								</span>

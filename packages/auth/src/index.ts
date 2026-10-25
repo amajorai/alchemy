@@ -49,7 +49,8 @@ export interface VersionedSecret {
 export interface AuthConfig {
 	/**
 	 * Legacy single secret. With {@link AuthConfig.BETTER_AUTH_SECRETS} it
-	 * only decrypts payloads that predate the versioned envelope.
+	 * only decrypts payloads that predate the versioned envelope, and must
+	 * equal one of the keyring's entries (createAuth throws otherwise).
 	 */
 	BETTER_AUTH_SECRET: string;
 	/**
@@ -681,6 +682,17 @@ export function authSecrets(
 	env: Pick<AuthConfig, "BETTER_AUTH_SECRET" | "BETTER_AUTH_SECRETS">
 ): { secrets?: { value: string; version: number }[] } {
 	const keyring = env.BETTER_AUTH_SECRETS ?? [];
+	// v7 review: BETTER_AUTH_SECRET is Better Auth's legacy key (bare-hex
+	// payloads from before the keyring); outside the keyring it would keep a
+	// dropped (e.g. leaked) secret alive.
+	if (
+		keyring.length > 0 &&
+		!keyring.some((entry) => entry.value === env.BETTER_AUTH_SECRET)
+	) {
+		throw new Error(
+			"BETTER_AUTH_SECRET must equal one BETTER_AUTH_SECRETS entry"
+		);
+	}
 	const single =
 		keyring.length === 0 ||
 		(keyring.length === 1 && keyring[0]?.value === env.BETTER_AUTH_SECRET);

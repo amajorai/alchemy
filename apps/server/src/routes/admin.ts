@@ -7,7 +7,7 @@ import {
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 
-import { clientIp } from "../lib/client-ip";
+import { clientIp, rateLimitKey } from "../lib/client-ip";
 import { notFound, tooManyRequests } from "../lib/errors";
 import { createLogger } from "../lib/logger";
 import { readJson, readQuery } from "../lib/validate";
@@ -145,14 +145,14 @@ export function createInternalAdminRoutes(deps: AppDeps) {
 		next
 	) => {
 		const ip = clientIp(c);
-		const blocked = ip ? deps.limits.authFailures.peek(ip) : 0;
+		const blocked = ip ? deps.limits.authFailures.peek(rateLimitKey(ip)) : 0;
 		if (blocked > 0) {
 			throw tooManyRequests(blocked);
 		}
 		const token = BEARER.exec(c.req.header("authorization") ?? "")?.[1]?.trim();
 		if (!tokenMatches(token, adminToken)) {
 			if (ip) {
-				deps.limits.authFailures.take(ip);
+				deps.limits.authFailures.take(rateLimitKey(ip));
 			}
 			return c.json(
 				{ error: { code: "unauthorized", message: "Invalid admin token" } },

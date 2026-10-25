@@ -565,3 +565,77 @@ diff --git a/src/Hetzner/Website/FrameworkSite.ts b/src/Hetzner/Website/Framewor
    });
  
    if (props.domain !== undefined && props.zone !== undefined) {
+diff --git a/lib/Hetzner/Server.js b/lib/Hetzner/Server.js
+--- a/lib/Hetzner/Server.js
++++ b/lib/Hetzner/Server.js
+@@ -514,8 +514,17 @@
+         return items.map(toAttrs);
+     }),
+     diff: Effect.fn(function* ({ news, olds, output }) {
+-        if (!isResolved(news))
++        if (!isResolved(news)) {
++            // alchemy-game-cloud patch (v7 L5): cloud-init runs once, so a live
++            // Server whose userData is still unknown at plan time (it depends on
++            // a host key seed or Floating IP created in this deploy) or changed
++            // must be replaced; an update would keep the old init script.
++            if (output !== undefined &&
++                (!isResolved(news.userData) || news.userData !== olds?.userData)) {
++                return { action: "replace" };
++            }
+             return undefined;
++        }
+         if (output !== undefined) {
+             // Cloud-init runs once, on first boot — a changed init script can
+             // only take effect on a freshly provisioned Server.
+diff --git a/lib/Random.js b/lib/Random.js
+--- a/lib/Random.js
++++ b/lib/Random.js
+@@ -11,6 +11,10 @@
+  */
+ export const Random = Resource("Alchemy.Random");
+ export const RandomProvider = () => Provider.succeed(Random, {
++    // alchemy-game-cloud patch (v7 L5): the value never changes once minted,
++    // so `--force` keeps it known at plan time (consumers such as a host key
++    // derived userData must not look unresolved and replace a live Server).
++    stables: ["text"],
+     reconcile: ({ news = {}, output }) => Effect.sync(() => {
+         // Observe — there is no remote state. The cached `output.text` is
+         // the authoritative current value; once minted it is preserved
+diff --git a/src/Hetzner/Server.ts b/src/Hetzner/Server.ts
+--- a/src/Hetzner/Server.ts
++++ b/src/Hetzner/Server.ts
+@@ -867,7 +867,19 @@
+       return items.map(toAttrs);
+     }),
+     diff: Effect.fn(function* ({ news, olds, output }) {
+-      if (!isResolved(news)) return undefined;
++      if (!isResolved(news)) {
++        // alchemy-game-cloud patch (v7 L5): cloud-init runs once, so a live
++        // Server whose userData is still unknown at plan time (it depends on
++        // a host key seed or Floating IP created in this deploy) or changed
++        // must be replaced; an update would keep the old init script.
++        if (
++          output !== undefined &&
++          (!isResolved(news.userData) || news.userData !== olds?.userData)
++        ) {
++          return { action: "replace" } as const;
++        }
++        return undefined;
++      }
+       if (output !== undefined) {
+         // Cloud-init runs once, on first boot — a changed init script can
+         // only take effect on a freshly provisioned Server.
+diff --git a/src/Random.ts b/src/Random.ts
+--- a/src/Random.ts
++++ b/src/Random.ts
+@@ -32,6 +32,10 @@
+ 
+ export const RandomProvider = () =>
+   Provider.succeed(Random, {
++    // alchemy-game-cloud patch (v7 L5): the value never changes once minted,
++    // so `--force` keeps it known at plan time (consumers such as a host key
++    // derived userData must not look unresolved and replace a live Server).
++    stables: ["text"],
+     reconcile: ({ news = {}, output }) =>
+       Effect.sync(() => {
+         // Observe — there is no remote state. The cached `output.text` is

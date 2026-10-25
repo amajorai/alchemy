@@ -140,6 +140,7 @@ export async function searchFiles(
 			maxMatchesPerFile: FILE_SEARCH_MAX_MATCHES_PER_FILE,
 			needle: content,
 			op: "searchGrep",
+			root: root.abs,
 			sniffBytes: FILE_SEARCH_BINARY_SNIFF_BYTES,
 			windowChars: HIT_WINDOW_CHARS,
 		});

@@ -107,6 +107,22 @@ function sameSignatures(a: readonly string[], b: readonly string[]): boolean {
 	return [...a].sort().every((id, index) => id === sortedB[index]);
 }
 
+/**
+ * The incident's latest crashes plus `now` that fall inside one
+ * {@link CRASH_DEDUP_WINDOW_MS} sliding window ending at `now`, newest
+ * last, at most {@link CRASH_LOOP_OCCURRENCES}. It is a crash loop when
+ * the window is full: the agent gives up restarting, and the notifier
+ * sends `server.crash_loop`, on the same rule.
+ */
+export function crashLoopWindow(
+	previous: readonly (Date | string)[],
+	now: Date
+): Date[] {
+	return [...previous.map((at) => new Date(at)), now]
+		.filter((at) => now.getTime() - at.getTime() < CRASH_DEDUP_WINDOW_MS)
+		.slice(-CRASH_LOOP_OCCURRENCES);
+}
+
 export interface CrashInput {
 	/** Console lines before the crash (oldest first). */
 	consoleLines: readonly string[];
@@ -128,7 +144,8 @@ export interface RecordedCrash {
  * v7 P1: store a crash as an incident. A crash within
  * {@link CRASH_DEDUP_WINDOW_MS} of the previous incident's last crash with
  * the same signature set is folded into it (`occurrences` + 1; a
- * `crash_loop` from {@link CRASH_LOOP_OCCURRENCES}). Console tail and
+ * `crash_loop` once {@link CRASH_LOOP_OCCURRENCES} crashes fall inside one
+ * window, see {@link crashLoopWindow}). Console tail and
  * crash report are redacted before they are stored. Keeps at most
  * `MAX_CRASH_INCIDENTS_PER_SERVER` per server and refreshes
  * `GameServer.lastCrash`.
@@ -178,9 +195,13 @@ export async function recordCrashIncident(
 			CRASH_DEDUP_WINDOW_MS &&
 		sameSignatures(previous.signatureIds, signatureIds)
 	) {
-		const occurrences = previous.occurrences + 1;
+		const recentAts = crashLoopWindow(
+			previous.recentAts?.length ? previous.recentAts : [previous.lastAt],
+			now
+		);
 		const state: CrashIncidentState =
-			previous.state === "crash_loop" || occurrences >= CRASH_LOOP_OCCURRENCES
+			previous.state === "crash_loop" ||
+			recentAts.length >= CRASH_LOOP_OCCURRENCES
 				? "crash_loop"
 				: "crashed";
 		incident = await CrashIncident.findOneAndUpdate(
@@ -190,6 +211,7 @@ export async function recordCrashIncident(
 				$set: {
 					consoleTail,
 					lastAt: now,
+					recentAts,
 					state,
 					...(crashReport ? { crashReport } : {}),
 					...(crashReportPath ? { crashReportPath } : {}),
@@ -209,6 +231,7 @@ export async function recordCrashIncident(
 			crashReportPath,
 			lastAt: now,
 			occurrences: 1,
+			recentAts: [now],
 			serverId,
 			signatureIds,
 			state: "crashed",

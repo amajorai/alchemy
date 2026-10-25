@@ -273,6 +273,10 @@ webhook signing secrets, two-factor secrets and other stored secrets. Since v7
 it is a **keyring**: `BETTER_AUTH_SECRETS` lists versioned secrets, newest first.
 The first one signs and seals; the others only open what they sealed earlier.
 Without `BETTER_AUTH_SECRETS`, `BETTER_AUTH_SECRET` acts as version `0`.
+With `BETTER_AUTH_SECRETS` set, the keyring is exactly what it lists:
+`BETTER_AUTH_SECRET` is never added implicitly, and its value must equal one of
+the listed entries or the API refuses to start. So to retire version `0`,
+`BETTER_AUTH_SECRET` itself has to change.
 
 1. Generate the new secret: `openssl rand -hex 32`.
 2. Set the keyring with the new secret first and keep the old one:
@@ -281,11 +285,11 @@ Without `BETTER_AUTH_SECRETS`, `BETTER_AUTH_SECRET` acts as version `0`.
    export PLATFORM_API_ENV_BETTER_AUTH_SECRETS="1:<new>,0:<old BETTER_AUTH_SECRET>"
    ```
 
-   Keep `BETTER_AUTH_SECRET` as it is: it stays the fallback for data sealed
-   before v7. Deploy.
+   Keep `BETTER_AUTH_SECRET` as it is for now: it stays the fallback for data
+   sealed before v7. Deploy.
 3. Check how much data is still sealed with the old key, then re-seal it with
-   the current one (the command prints the counts per key version and the next
-   value for `BETTER_AUTH_SECRETS`):
+   the current one (both commands print versions and counts only, so they are
+   safe to run in CI logs):
 
    ```bash
    bun apps/server/src/cli/rotate-platform-secret.ts --dry-run
@@ -294,20 +298,51 @@ Without `BETTER_AUTH_SECRETS`, `BETTER_AUTH_SECRET` acts as version `0`.
 
    Notification channels are also re-sealed lazily after each successful
    delivery.
-4. When the dry run reports nothing left on the old version, drop it from the
-   keyring and deploy again. Remove a leaked key as soon as the re-seal is done.
+4. When the dry run reports nothing left on `v0` or `legacy`, set
+   `BETTER_AUTH_SECRET` to the current (newest) secret and drop the `0:` entry
+   from `BETTER_AUTH_SECRETS` (for example `BETTER_AUTH_SECRETS="1:<new>"`).
+   Change both in the same deploy: if `BETTER_AUTH_SECRET` still holds the old
+   value, it is no longer listed and the API refuses to start. Deploy again.
+   Data Better Auth sealed before v7 (two-factor secrets) opens only with
+   `BETTER_AUTH_SECRET`, and `--reseal` does not cover it, so after this change
+   the affected users set up two-factor authentication again.
+   When the old key leaked, do this as soon as the re-seal is done, after
+   reading the RCON note below.
 
-Generated runtime fallbacks, such as RCON passwords the platform derived for a
-server, come from the **oldest** configured secret (or `RUNTIME_SECRET_VERSION`),
-so they don't change during a rotation. Keep that version in the keyring for as
-long as servers use those fallbacks, or set explicit values for them first.
+The rotation CLI runs with the API server's environment (`DATABASE_URL`,
+`BETTER_AUTH_SECRET`, `BETTER_AUTH_SECRETS`). It always prints the configured
+versions, current first:
+
+| Flag | What it does |
+| --- | --- |
+| none | Only prints the next `BETTER_AUTH_SECRETS`, with a new secret prepended. It does not read or change the database. The value holds every platform secret: don't paste it into logs or tickets. |
+| `--dry-run` | Counts the sealed notification values per key, and how many would be re-sealed. Nothing is written and no secret is printed. |
+| `--reseal` | Re-seals every value on an older key with the current one, then prints the same counts. No secret is printed. |
+
+The counts use these labels:
+
+| Label | Meaning |
+| --- | --- |
+| `v<N>` | Sealed with keyring version `N` and still opens. |
+| `legacy` | Sealed in the pre-v7 format; it opens with a configured key and is re-sealed by `--reseal`. |
+| `unreadable` | No configured key opens the value. It is left alone; that notification channel needs a new target. |
+
+`RUNTIME_SECRET_VERSION` pins the version that derives generated RCON
+passwords and other runtime fallbacks the platform derived for a server. The
+default is the lowest configured version, usually `0`, so a normal rotation
+does not change them. Retiring that version, for example after a leak, changes
+every generated RCON password (and the leaked key could derive them until you
+do). Before you remove it, set explicit RCON passwords on the affected servers,
+or set `RUNTIME_SECRET_VERSION` to a version that has not leaked and accept the
+new passwords. `RUNTIME_SECRET_VERSION` must name a configured version, or the
+API refuses to start.
 
 <Callout type="warn" title="Rotation signs everyone out">
   Better Auth 1.7 verifies session cookies only with the current secret (the
   older entries are used to decrypt, not to verify signatures). After the
   deploy, every web, mobile and extension session is invalid and users have to
-  sign in again; their accounts, two-factor settings and API keys are not
-  affected. Rotate at a quiet time and post a short note on the
+  sign in again; their accounts and API keys are not affected (two-factor
+  settings only as described in step 4). Rotate at a quiet time and post a short note on the
   [status page](/docs/status) if you rotate without a leak.
 </Callout>
 

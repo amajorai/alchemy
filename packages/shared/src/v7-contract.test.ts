@@ -338,6 +338,22 @@ describe("v7 file search (P7)", () => {
 		expect(fileNameMatcher("a+(b)*")("aab")).toBe(false);
 	});
 
+	test("name matcher: globs match in linear time (no regex backtracking)", () => {
+		const evil = fileNameMatcher(`${"*a".repeat(12)}*b`);
+		const started = performance.now();
+		expect(evil("a".repeat(255))).toBe(false);
+		expect(evil(`${"a".repeat(254)}b`)).toBe(true);
+		expect(performance.now() - started).toBeLessThan(50);
+		// Runs of `*` behave like one `*`.
+		expect(fileNameMatcher("**.yml")("config.yml")).toBe(true);
+		expect(fileNameMatcher("a**b")("ab")).toBe(true);
+		expect(fileNameMatcher("a**b")("axyzb")).toBe(true);
+		expect(fileNameMatcher("a**b")("axyzc")).toBe(false);
+		expect(fileNameMatcher("*")("")).toBe(true);
+		expect(fileNameMatcher("?")("")).toBe(false);
+		expect(fileNameMatcher("*a?")("xxab")).toBe(true);
+	});
+
 	test("binary-ish extensions are skipped for content", () => {
 		expect(isContentSearchSkipped("fabric-api.JAR")).toBe(true);
 		expect(isContentSearchSkipped("r.0.0.mca")).toBe(true);

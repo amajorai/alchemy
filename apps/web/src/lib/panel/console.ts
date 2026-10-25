@@ -153,6 +153,54 @@ export function isValidConsoleSearch(
 	return query === "" || consoleSearchMatcher(query, options) !== null;
 }
 
+/** A console line with its absolute position in the session's stream. */
+export interface ConsoleEntry {
+	/** Stable across buffer evictions: `base` + index in the buffer. */
+	id: number;
+	text: string;
+}
+
+/**
+ * Lines the console stream has delivered so far, after `event`: a reset
+ * starts over at its length, an append adds to it. `total - buffer.length`
+ * is then the absolute position of the buffer's first line, which stays
+ * right when the buffer evicts its oldest lines.
+ */
+export function advanceConsoleTotal(
+	total: number,
+	event: { type: "reset" | "append"; lines: readonly string[] }
+): number {
+	return event.type === "reset"
+		? event.lines.length
+		: total + event.lines.length;
+}
+
+/**
+ * Stripped lines matching the level `filter` (and the search `matcher`
+ * when given), oldest first, keyed by absolute position (`base` is the
+ * position of `lines[0]`).
+ */
+export function filterConsoleEntries(
+	lines: readonly string[],
+	gameId: GameId,
+	filter: ConsoleFilter,
+	matcher: ((line: string) => boolean) | null = null,
+	base = 0
+): ConsoleEntry[] {
+	const result: ConsoleEntry[] = [];
+	for (const [index, raw] of lines.entries()) {
+		const line = stripAnsi(raw).trimEnd();
+		if (
+			line &&
+			consoleLineMatches(gameId, filter, line) &&
+			(matcher === null || matcher(line))
+		) {
+			result.push({ id: base + index, text: line });
+		}
+	}
+	return result;
+}
+
 /**
  * Stripped lines matching the level `filter` (and the search `matcher`
  * when given), oldest first.
@@ -163,18 +211,9 @@ export function filterConsoleLines(
 	filter: ConsoleFilter,
 	matcher: ((line: string) => boolean) | null = null
 ): string[] {
-	const result: string[] = [];
-	for (const raw of lines) {
-		const line = stripAnsi(raw).trimEnd();
-		if (
-			line &&
-			consoleLineMatches(gameId, filter, line) &&
-			(matcher === null || matcher(line))
-		) {
-			result.push(line);
-		}
-	}
-	return result;
+	return filterConsoleEntries(lines, gameId, filter, matcher).map(
+		(entry) => entry.text
+	);
 }
 
 function alignsAt(
@@ -245,4 +284,54 @@ export function searchStatusText(
 	return position > 0
 		? `${position} of ${results.count}`
 		: `${results.count} matches`;
+}
+
+/** A console search: the term and its options. */
+export interface ConsoleSearchTerm extends ConsoleSearchOptions {
+	term: string;
+}
+
+const APPLE_PLATFORM = /Mac|iP(hone|ad|od)/;
+
+/**
+ * Ctrl+F (Cmd+F on Apple platforms) opens the console search. On macOS
+ * Ctrl+F stays the emacs "cursor forward" binding of text inputs.
+ */
+export function isConsoleFindShortcut(
+	event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "key" | "metaKey">,
+	platform: string
+): boolean {
+	const modifier = APPLE_PLATFORM.test(platform)
+		? event.metaKey
+		: event.ctrlKey;
+	return modifier && !event.altKey && event.key.toLowerCase() === "f";
+}
+
+/**
+ * Re-run an open search on a newly mounted terminal (e.g. after switching
+ * the filter back to "All"), so its highlights and count match the bar.
+ * Returns whether a search was started.
+ */
+export function reapplyConsoleSearch(
+	controller: {
+		findNext: (query: ConsoleSearchTerm, incremental?: boolean) => unknown;
+	} | null,
+	open: boolean,
+	query: ConsoleSearchTerm
+): boolean {
+	if (!(controller && open && query.term)) {
+		return false;
+	}
+	if (!isValidConsoleSearch(query.term, query)) {
+		return false;
+	}
+	controller.findNext(query, true);
+	return true;
+}
+
+/** "Load more history" button state: loads once until the console is cleared. */
+export type ConsoleHistoryState = "idle" | "loading" | "loaded";
+
+export function historyButtonLabel(state: ConsoleHistoryState): string {
+	return state === "loaded" ? "History loaded" : "Load more history";
 }

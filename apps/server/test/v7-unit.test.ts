@@ -11,8 +11,13 @@ import { accessFor, OWNER_ACCESS } from "@alchemy/shared/permissions";
 import { WAKER_TOKEN_STALE_HEADER } from "@alchemy/shared/waker";
 import { wakerNodeToken } from "@alchemy/shared/waker-token";
 import mongoose from "mongoose";
-import { keyLabel, nextSecretsValue } from "../src/cli/rotate-platform-secret";
+import {
+	formatOutput,
+	keyLabel,
+	nextSecretsValue,
+} from "../src/cli/rotate-platform-secret";
 import { parsePlatformSecrets, runtimeSecretFor } from "../src/config";
+import { rateLimitKey } from "../src/lib/client-ip";
 import { MAX_KEYS, TokenBucketLimiter } from "../src/lib/rate-limit";
 import { generatedSecretFallback } from "../src/lib/runtime-config";
 import { SecretBox, sealedKeyVersion } from "../src/lib/secret-box";
@@ -41,7 +46,10 @@ import { crashPrompt } from "../src/routes/ai";
 import { fileSearchParams } from "../src/routes/files";
 import { filterFrame } from "../src/routes/socket";
 import { flagPreviousToken, wakerTokenMatch } from "../src/routes/waker";
-import { relativeCrashReportPath } from "../src/services/crash-incidents";
+import {
+	crashLoopWindow,
+	relativeCrashReportPath,
+} from "../src/services/crash-incidents";
 import {
 	type MaintenanceChore,
 	MaintenanceLoop,
@@ -260,14 +268,21 @@ describe("v7 L3a: platform secrets config", () => {
 		]);
 	});
 
-	test("keyring order, legacy appended, validation", () => {
+	test("keyring order, legacy must be listed, validation", () => {
 		expect(parsePlatformSecrets(`2:${NEW},1:${OLD}`, OLD)).toEqual([
 			{ value: NEW, version: 2 },
 			{ value: OLD, version: 1 },
 		]);
-		expect(parsePlatformSecrets(`1:${NEW}`, OLD)).toEqual([
+		expect(parsePlatformSecrets(`1:${NEW},0:${OLD}`, OLD)).toEqual([
 			{ value: NEW, version: 1 },
 			{ value: OLD, version: 0 },
+		]);
+		// A dropped (e.g. leaked) BETTER_AUTH_SECRET is never kept implicitly.
+		expect(() => parsePlatformSecrets(`1:${NEW}`, OLD)).toThrow(
+			"BETTER_AUTH_SECRET must equal one BETTER_AUTH_SECRETS entry"
+		);
+		expect(parsePlatformSecrets(`1:${NEW}`, NEW)).toEqual([
+			{ value: NEW, version: 1 },
 		]);
 		expect(() => parsePlatformSecrets("nope", OLD)).toThrow(
 			"<version>:<secret>"
@@ -276,12 +291,14 @@ describe("v7 L3a: platform secrets config", () => {
 		expect(() => parsePlatformSecrets(`1:${NEW},1:${OLD}`, OLD)).toThrow(
 			"twice"
 		);
-		expect(() => parsePlatformSecrets(`0:${NEW}`, OLD)).toThrow("reserved");
+		expect(() => parsePlatformSecrets(`0:${NEW}`, OLD)).toThrow(
+			"BETTER_AUTH_SECRET must equal"
+		);
 	});
 
 	test("generated fallbacks are stable across a rotation", () => {
 		const before = parsePlatformSecrets(undefined, OLD);
-		const after = parsePlatformSecrets(`1:${NEW}`, OLD);
+		const after = parsePlatformSecrets(`1:${NEW},0:${OLD}`, OLD);
 		const fallback = (secret: string) =>
 			generatedSecretFallback(secret, "server-1", "RCON_PASSWORD");
 		expect(fallback(runtimeSecretFor(after, undefined))).toBe(
@@ -292,6 +309,12 @@ describe("v7 L3a: platform secrets config", () => {
 			"RUNTIME_SECRET_VERSION=7"
 		);
 		expect(() => runtimeSecretFor([], undefined)).toThrow("No platform secret");
+		// Once the old version is dropped it no longer derives anything.
+		const retired = parsePlatformSecrets(`1:${NEW}`, NEW);
+		expect(runtimeSecretFor(retired, undefined)).toBe(NEW);
+		expect(() => runtimeSecretFor(retired, 0)).toThrow(
+			"RUNTIME_SECRET_VERSION=0"
+		);
 	});
 
 	test("Better Auth gets `secrets` only for a real keyring", async () => {
@@ -302,7 +325,7 @@ describe("v7 L3a: platform secrets config", () => {
 				BETTER_AUTH_SECRETS: [{ value: OLD, version: 0 }],
 			})
 		).toEqual({});
-		const ring = parsePlatformSecrets(`1:${NEW}`, OLD);
+		const ring = parsePlatformSecrets(`1:${NEW},0:${OLD}`, OLD);
 		expect(
 			authSecrets({ BETTER_AUTH_SECRET: OLD, BETTER_AUTH_SECRETS: ring })
 		).toEqual({
@@ -334,6 +357,68 @@ describe("v7 L3a: platform secrets config", () => {
 		expect(context.secretConfig.currentVersion).toBe(1);
 		expect([...context.secretConfig.keys.keys()]).toEqual([1, 0]);
 		await client.close();
+	});
+
+	test("a dropped secret leaves Better Auth entirely", async () => {
+		const retired = [{ value: NEW, version: 1 }];
+		expect(() =>
+			authSecrets({ BETTER_AUTH_SECRET: OLD, BETTER_AUTH_SECRETS: retired })
+		).toThrow("BETTER_AUTH_SECRET must equal one BETTER_AUTH_SECRETS entry");
+		const client = new mongoose.mongo.MongoClient(
+			"mongodb://127.0.0.1:9/never-connected"
+		);
+		const auth = createAuth(
+			{
+				BETTER_AUTH_SECRET: NEW,
+				BETTER_AUTH_SECRETS: retired,
+				BETTER_AUTH_URL: "https://api.test",
+				CORS_ORIGIN: "https://app.test",
+				POLAR_SUCCESS_URL: "https://app.test/success",
+			},
+			client.db(),
+			{ nodeEnv: "test" }
+		);
+		const context = (await auth.$context) as unknown as {
+			options: unknown;
+			secret: string;
+			secretConfig: unknown;
+		};
+		expect(context.secret).toBe(NEW);
+		const keyMaterial = JSON.stringify(context.secretConfig, (_key, value) =>
+			value instanceof Map ? [...value.entries()] : value
+		);
+		expect(keyMaterial).not.toContain(OLD);
+		await client.close();
+	});
+
+	test("rotation CLI: --dry-run / --reseal never print secrets", () => {
+		const ring = [
+			{ value: "s1-current-secret", version: 1 },
+			{ value: "s0-legacy-secret", version: 0 },
+		];
+		const report = { byKey: { v0: 2, v1: 3 }, channels: 4, resealed: 2 };
+		for (const flags of [
+			{ dryRun: true, reseal: false },
+			{ dryRun: false, reseal: true },
+		]) {
+			const text = formatOutput(ring, flags, report).join("\n");
+			expect(text).toContain("versions (current first): 1, 0");
+			expect(text).toContain("v0: 2");
+			expect(text).not.toContain("s0-legacy-secret");
+			expect(text).not.toContain("s1-current-secret");
+			expect(text).not.toContain("BETTER_AUTH_SECRETS=");
+		}
+		const printed = formatOutput(
+			ring,
+			{ dryRun: false, reseal: false },
+			undefined,
+			"fresh"
+		).join("\n");
+		expect(printed).toContain(
+			"BETTER_AUTH_SECRETS=2:fresh,1:s1-current-secret,0:s0-legacy-secret"
+		);
+		expect(printed).toContain("do not paste it into logs");
+		expect(printed).toContain("also set BETTER_AUTH_SECRET to the new secret");
 	});
 
 	test("rotation CLI: next BETTER_AUTH_SECRETS value", () => {
@@ -655,5 +740,47 @@ describe("v7 M12: MaintenanceLoop", () => {
 		expect(ran).toEqual(["first", "broken", "last"]);
 		expect(loop.lastTickAt).toBeInstanceOf(Date);
 		expect(loop.intervalMs).toBe(10 * 60_000);
+	});
+});
+
+describe("v7 review: per-IP rate-limit keys", () => {
+	test("IPv6 clients share their /64", () => {
+		const key = rateLimitKey("2001:db8:1:2::1");
+		expect(rateLimitKey("2001:db8:1:2:ffff::9")).toBe(key);
+		expect(rateLimitKey("2001:DB8:1:2:0:0:0:abcd")).toBe(key);
+		expect(rateLimitKey("2001:db8:1:3::1")).not.toBe(key);
+		expect(rateLimitKey("::ffff:1.2.3.4")).toBe("1.2.3.4");
+		expect(rateLimitKey("1.2.3.4")).toBe("1.2.3.4");
+		expect(rateLimitKey("")).toBe("unknown");
+	});
+
+	test("a /64 gets one bucket", () => {
+		const limiter = new TokenBucketLimiter({
+			capacity: 1,
+			refillPerSecond: 1 / 60,
+		});
+		expect(limiter.take(rateLimitKey("2001:db8:1:2::1"))).toBe(0);
+		expect(limiter.take(rateLimitKey("2001:db8:1:2::2"))).toBeGreaterThan(0);
+		expect(limiter.take(rateLimitKey("2001:db8:1:3::1"))).toBe(0);
+	});
+});
+
+describe("v7 review: crash-loop window", () => {
+	const minute = 60_000;
+	const at = (minutes: number) =>
+		new Date(Date.UTC(2026, 9, 1) + minutes * minute);
+
+	test("only crashes inside one 10-minute window count", () => {
+		expect(crashLoopWindow([at(0), at(1), at(2)], at(3))).toHaveLength(4);
+		expect(crashLoopWindow([at(0), at(9), at(18)], at(27))).toEqual([
+			at(18),
+			at(27),
+		]);
+		expect(
+			crashLoopWindow([at(0), at(1), at(2), at(3)], at(4)).map((d) =>
+				d.getTime()
+			)
+		).toEqual([at(1), at(2), at(3), at(4)].map((d) => d.getTime()));
+		expect(crashLoopWindow([at(0).toISOString()], at(10))).toEqual([at(10)]);
 	});
 });

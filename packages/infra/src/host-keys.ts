@@ -14,7 +14,10 @@
  *
  * The seed is stable across deploys, so the user data (and therefore the
  * VM) stays deterministic; a replaced or re-woken VM gets the same key.
- * Disabled, nothing here runs and the user data keeps today's bytes.
+ * Disabled, the user data keeps today's bytes. The seed itself is declared
+ * either way, so turning the switch on for a running VM resolves the
+ * wrapped user data at plan time and replaces the VM (it never updates in
+ * place, keeping cloud-init's random keys while the deploy pins ours).
  */
 import {
 	createHash,

@@ -108,6 +108,8 @@ const ANY_IPV6 = "::/0";
  *                             not; it is part of the VM's userData, a change
  *                             replaces the VM live) fails at plan time
  *                             instead ({@link networkOnlyStableIpError}).
+ *                             The same holds for the host key setting
+ *                             ({@link networkOnlyHostKeysError}).
  */
 export interface GameServerStackOptions {
 	readonly dnsZoneId: string | undefined;
@@ -504,7 +506,77 @@ const lookupDeployedFloatingIp = (serverId: string) =>
 		},
 	}).pipe(Effect.orDie);
 
-/** Fail a network job that would replace the running VM (see {@link networkOnlyStableIpError}). */
+/**
+ * v7 L5: label of a game VM deployed with a pinned host key
+ * (`GS_HOST_KEYS=1`). It records the VM's host key mode on Hetzner, so a
+ * network job can tell whether its declared mode matches the running VM
+ * ({@link networkOnlyHostKeysError}).
+ */
+export const HOST_KEYS_LABEL = `${LABEL_PREFIX}/host-keys`;
+
+/** The game VM's labels: the stage labels plus {@link HOST_KEYS_LABEL} with host keys on. */
+export const gameServerVmLabels = (
+	labels: Record<string, string>,
+	hostKeys: boolean
+): Record<string, string> =>
+	hostKeys ? { ...labels, [HOST_KEYS_LABEL]: "1" } : labels;
+
+/**
+ * `GS_NETWORK_ONLY` backstop: a network job of a running server whose
+ * declared host key setting (`GS_HOST_KEYS`) differs from the running VM's
+ * ({@link HOST_KEYS_LABEL} present or not) would change the VM's userData
+ * (the `#cloud-config` wrapper) and replace it live. `deployed` is null
+ * when no VM of this server is found (nothing to protect). Returns the
+ * error message, or null when the job is safe.
+ */
+export const networkOnlyHostKeysError = (input: {
+	readonly declared: boolean;
+	readonly deployed: boolean | null;
+	readonly networkOnly: boolean;
+	readonly running: boolean;
+}): string | null => {
+	if (!(input.networkOnly && input.running) || input.deployed === null) {
+		return null;
+	}
+	if (input.declared === input.deployed) {
+		return null;
+	}
+	return `GS_NETWORK_ONLY: GS_HOST_KEYS=${input.declared ? "1" : "0"} but the running VM was deployed ${input.deployed ? "with" : "without"} a pinned host key; a network job must not replace the VM. Apply the host key change with a hibernate + wake (or the next restart or redeploy).`;
+};
+
+/** Whether the server's running VM carries {@link HOST_KEYS_LABEL}; null when there is no VM. */
+const lookupDeployedHostKeys = (serverId: string) =>
+	Effect.tryPromise({
+		catch: (cause) =>
+			new Error(
+				`GS_NETWORK_ONLY: looking up the server's VM failed: ${cause instanceof Error ? cause.message : String(cause)}`
+			),
+		try: async () => {
+			const token = process.env.HCLOUD_TOKEN?.trim();
+			if (!token) {
+				throw new Error("HCLOUD_TOKEN is not set");
+			}
+			const servers = await hetznerList<{ labels?: Record<string, string> }>(
+				"/servers",
+				"servers",
+				{ token },
+				{
+					label_selector: labelSelector({
+						[`${LABEL_PREFIX}/server-id`]: toLabelValue(serverId),
+					}),
+				}
+			);
+			if (servers.length === 0) {
+				return null;
+			}
+			return servers.some((vm) => vm.labels?.[HOST_KEYS_LABEL] === "1");
+		},
+	}).pipe(Effect.orDie);
+
+/**
+ * Fail a network job that would replace the running VM (see
+ * {@link networkOnlyStableIpError} and {@link networkOnlyHostKeysError}).
+ */
 const assertNetworkOnlyKeepsVm = (inputs: GameServerInputs) =>
 	Effect.gen(function* () {
 		const running = inputs.env.GS_RUNNING === "true";
@@ -512,12 +584,19 @@ const assertNetworkOnlyKeepsVm = (inputs: GameServerInputs) =>
 			return;
 		}
 		const deployed = yield* lookupDeployedFloatingIp(inputs.env.GS_SERVER_ID);
-		const error = networkOnlyStableIpError({
-			declared: inputs.options.stableIp,
-			deployed,
-			networkOnly: true,
-			running,
-		});
+		const error =
+			networkOnlyStableIpError({
+				declared: inputs.options.stableIp,
+				deployed,
+				networkOnly: true,
+				running,
+			}) ??
+			networkOnlyHostKeysError({
+				declared: inputs.options.hostKeys,
+				deployed: yield* lookupDeployedHostKeys(inputs.env.GS_SERVER_ID),
+				networkOnly: true,
+				running,
+			});
 		if (error) {
 			return yield* Effect.die(new Error(error));
 		}
@@ -771,10 +850,15 @@ const gameServerProgram = Effect.gen(function* () {
 		? yield* FloatingIp("Ip", stagePlan.floatingIp)
 		: undefined;
 
-	// v7 L5: the seed is declared whether or not the VM runs, so a
-	// hibernate never drops it and every wake gets the same host key.
+	// v7 L5: the seed is declared whether or not the VM runs (a hibernate
+	// never drops it, every wake gets the same host key) and whether or not
+	// host keys are on. With the seed already in state, turning GS_HOST_KEYS
+	// on resolves the wrapped userData at plan time, so the running VM is
+	// replaced (it never just updates and keeps cloud-init's random keys).
+	// An unused seed changes nothing the VM sees.
+	const hostKeySeed = yield* declareHostKeySeed;
 	const hostKey = stagePlan.hostKeys
-		? hostKeyFor(yield* declareHostKeySeed, GAME_VM_ID, GAME_HOST_KEY_COMMENT)
+		? hostKeyFor(hostKeySeed, GAME_VM_ID, GAME_HOST_KEY_COMMENT)
 		: undefined;
 
 	// ---- VM + agent (only while running) -----------------------------------
@@ -794,7 +878,7 @@ const gameServerProgram = Effect.gen(function* () {
 		server = yield* Server(GAME_VM_ID, {
 			firewalls: serverFirewalls,
 			image: vm.image,
-			labels,
+			labels: gameServerVmLabels(labels, stagePlan.hostKeys),
 			location: vm.location,
 			serverType: vm.serverType,
 			userData: userData as unknown as string,
