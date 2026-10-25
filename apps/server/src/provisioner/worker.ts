@@ -227,7 +227,8 @@ export async function prepareVmShutdown(
 export async function cancelVmShutdown(
 	hub: ShutdownHub,
 	serverId: string,
-	line: (text: string) => void
+	line: (text: string) => void,
+	options: { restartGame?: boolean } = {}
 ): Promise<void> {
 	if (!hub.isConnected(serverId)) {
 		line("cancel-shutdown skipped: the agent is not connected (VM gone).");
@@ -236,10 +237,23 @@ export async function cancelVmShutdown(
 	try {
 		const result = await hub.call(serverId, "host.cancelShutdown", {});
 		line(
-			`cancel-shutdown: ${result.remounted ? "data volume remounted" : "nothing to remount"}; the game stays stopped.`
+			`cancel-shutdown: ${result.remounted ? "data volume remounted" : "nothing to remount"}.`
 		);
 	} catch (error) {
 		line(`cancel-shutdown failed (${errorMessage(error)}).`);
+		return;
+	}
+	// The agent leaves the game stopped; start it again when the server
+	// should keep running (a failed redeploy), not for a hibernate/destroy.
+	if (!options.restartGame) {
+		line("The game stays stopped.");
+		return;
+	}
+	try {
+		await hub.call(serverId, "power.start", {});
+		line("Game started again.");
+	} catch (error) {
+		line(`Starting the game again failed (${errorMessage(error)}).`);
 	}
 }
 
@@ -894,7 +908,17 @@ export class ProvisionerWorker {
 			}
 		} catch (error) {
 			if (shutdown?.called) {
-				await cancelVmShutdown(hub, serverId, (text) => jobLog.line(text));
+				const current = await GameServer.findById(serverId)
+					.select({ desiredState: 1 })
+					.lean()
+					.exec()
+					.catch(() => null);
+				await cancelVmShutdown(hub, serverId, (text) => jobLog.line(text), {
+					restartGame:
+						shutdown.result?.stoppedGame === true &&
+						action === "redeploy" &&
+						current?.desiredState === "running",
+				});
 			}
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}

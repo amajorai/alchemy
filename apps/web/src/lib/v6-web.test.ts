@@ -76,8 +76,8 @@ describe("v6 U6 password reset helpers", () => {
 		expect(passwordResetRedirectUrl("https://app.example.com/")).toBe(
 			"https://app.example.com/reset-password"
 		);
-		expect(routes.forgotPassword).toBe("/forgot-password");
-		expect(routes.resetPassword).toBe("/reset-password");
+		expect(String(routes.forgotPassword)).toBe("/forgot-password");
+		expect(String(routes.resetPassword)).toBe("/reset-password");
 	});
 
 	test("reset link state reads ?token= and ?error=INVALID_TOKEN", () => {
@@ -147,13 +147,13 @@ describe("v6 L8 two-factor helpers", () => {
 		expect(needsTwoFactor({ twoFactorRedirect: true })).toBe(true);
 		expect(needsTwoFactor({ token: "x" })).toBe(false);
 		expect(needsTwoFactor(null)).toBe(false);
-		expect(twoFactorPath()).toBe("/sign-in/two-factor");
-		expect(twoFactorPath("/dashboard")).toBe("/sign-in/two-factor");
-		expect(twoFactorPath("/servers/abc")).toBe(
+		expect(String(twoFactorPath())).toBe("/sign-in/two-factor");
+		expect(String(twoFactorPath("/dashboard"))).toBe("/sign-in/two-factor");
+		expect(String(twoFactorPath("/servers/abc"))).toBe(
 			"/sign-in/two-factor?next=%2Fservers%2Fabc"
 		);
 		// Open redirects are dropped.
-		expect(twoFactorPath("//evil.example")).toBe("/sign-in/two-factor");
+		expect(String(twoFactorPath("//evil.example"))).toBe("/sign-in/two-factor");
 		expect(TRUSTED_DEVICE_DAYS).toBe(30);
 	});
 
@@ -423,7 +423,7 @@ describe("v6 L12 status view model", () => {
 		expect(
 			statusPageLink({ statusPageUrl: "https://status.example.com" })
 		).toEqual({ external: true, href: "https://status.example.com" });
-		expect(routes.platformStatus).toBe(STATUS_PATH);
+		expect(String(routes.platformStatus)).toBe(STATUS_PATH);
 	});
 });
 
