@@ -30,6 +30,12 @@ name: Platform
 #   PLATFORM_WAKER_LOCATIONS (optional), PROVISIONER_DRAIN_MS (optional),
 #   PLATFORM_BACKUP_S3_ENDPOINT, PLATFORM_BACKUP_S3_BUCKET,
 #   PLATFORM_BACKUP_S3_REGION (optional, with backups), MONGO_HAS_PITR (optional)
+# v7, all optional: secrets WAKER_TOKEN_PREVIOUS (L3b: the old master token
+#   while WAKER_TOKEN rotates) and BETTER_AUTH_SECRETS (L3a: versioned
+#   secrets); variables INFRA_HOST_KEYS=1 (L5: pinned SSH host keys for the
+#   control VM and the wakers; REPLACES those VMs when turned on) and
+#   API_INFRA_HOST_KEYS=1 (passed to the API as INFRA_HOST_KEYS: game VMs get
+#   pinned keys on their next replace or wake).
 # v4, all optional (each feature is hidden while its variables are unset):
 #   secrets BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY (offsite game
 #   backups; the operator creates the bucket), CF_API_KEY (CurseForge search),
@@ -163,6 +169,10 @@ jobs:
       PROVISIONER_HCLOUD_TOKEN: ${{ secrets.PROVISIONER_HCLOUD_TOKEN }}
       PROVISIONER_DRAIN_MS: ${{ vars.PROVISIONER_DRAIN_MS }}
       WAKER_TOKEN: ${{ secrets.WAKER_TOKEN }}
+      WAKER_TOKEN_PREVIOUS: ${{ secrets.WAKER_TOKEN_PREVIOUS }}
+      BETTER_AUTH_SECRETS: ${{ secrets.BETTER_AUTH_SECRETS }}
+      INFRA_HOST_KEYS: ${{ vars.INFRA_HOST_KEYS }}
+      PLATFORM_API_ENV_INFRA_HOST_KEYS: ${{ vars.API_INFRA_HOST_KEYS }}
       PLATFORM_WAKER_LOCATIONS: ${{ vars.PLATFORM_WAKER_LOCATIONS }}
       PLATFORM_BACKUP_S3_ENDPOINT: ${{ vars.PLATFORM_BACKUP_S3_ENDPOINT }}
       PLATFORM_BACKUP_S3_BUCKET: ${{ vars.PLATFORM_BACKUP_S3_BUCKET }}

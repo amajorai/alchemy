@@ -122,6 +122,8 @@ describe("v4 contract", () => {
 			await request(null, "GET", "/api/catalog")
 		);
 		expect(catalog.features).toEqual({
+			// v7: no GOOGLE_GENERATIVE_AI_API_KEY in tests.
+			assistant: false,
 			curseforge: false,
 			dnsZone: "play.test",
 			// v5 (optional) features.

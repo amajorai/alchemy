@@ -15,14 +15,8 @@ test("file search: by name, then by content opening the editor at the line", asy
 	await expect(page.getByText("server.properties").first()).toBeVisible({
 		timeout: 30_000,
 	});
-	const box = page
-		.getByRole("searchbox", { name: /Search files/ })
-		.or(page.getByLabel(/Search files/))
-		.first();
-	const results = page
-		.getByRole("list", { name: /Search results/ })
-		.or(page.getByRole("region", { name: /Search results/ }))
-		.first();
+	const box = page.getByLabel("Search files");
+	const results = page.getByRole("region", { name: "File search results" });
 
 	await test.step("a name search finds server.properties", async () => {
 		await box.fill("server.prop");
@@ -32,10 +26,13 @@ test("file search: by name, then by content opening the editor at the line", asy
 	await test.step("a content search returns the line and opens the editor", async () => {
 		await box.fill("difficulty=");
 		await box.press("Enter");
-		const hit = results.getByText(/difficulty=easy/).first();
+		const hit = results
+			.getByRole("link", { name: /^server\.properties line \d+$/ })
+			.first();
 		await expect(hit).toBeVisible();
-		await expect(results.getByText(/server\.properties/).first()).toBeVisible();
+		await expect(results.getByText(/difficulty=easy/).first()).toBeVisible();
 		await hit.click();
+		await expect(page).toHaveURL(/[?&]edit=server\.properties&line=\d+/);
 		const editor = page.locator(".monaco-editor").first();
 		await expect(editor).toBeVisible({ timeout: 30_000 });
 		await expect(editor.locator(".view-lines")).toContainText(

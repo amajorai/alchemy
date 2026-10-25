@@ -66,6 +66,7 @@ type CatalogConfig = Pick<
 	| "billingMode"
 	| "curseforgeApiKey"
 	| "dnsZone"
+	| "googleApiKey"
 	| "polarProducts"
 	| "stableIp"
 	| "support"
@@ -94,6 +95,8 @@ export function staticIpAddonOffered(
 /** `CatalogResponse.features` (v4, v5 additions). */
 export function catalogFeatures(config: CatalogConfig): CatalogFeatures {
 	return {
+		// v7: the AI assistant is configured (GOOGLE_GENERATIVE_AI_API_KEY).
+		assistant: config.googleApiKey !== null,
 		curseforge: config.curseforgeApiKey !== null,
 		dnsZone: config.dnsZone,
 		legalVersion: LEGAL_VERSION,

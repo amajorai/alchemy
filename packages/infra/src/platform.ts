@@ -48,6 +48,7 @@ import { Effect, Layer } from "effect";
 import { controlPlaneUserData } from "./cloud-init";
 import { lookupZone, normalizeDomain } from "./dns";
 import { DOCS_PORT, DocsSite } from "./docs-site";
+import type { HostKey } from "./host-keys";
 import {
 	declareHostKeySeed,
 	firstBootUserData,
@@ -681,6 +682,31 @@ export const CONTROL_VM_ID = "control";
 /** Comment of the control VM's host key. */
 export const CONTROL_HOST_KEY_COMMENT = "alchemy-control";
 
+/** v7 L5: one persisted seed per stack, one derived key per VM (none when off). */
+const declarePlatformHostKeys = (enabled: boolean) =>
+	Effect.gen(function* () {
+		if (!enabled) {
+			return { controlHostKey: undefined, hostKeySeed: undefined };
+		}
+		const hostKeySeed = yield* declareHostKeySeed;
+		return {
+			controlHostKey: hostKeyFor(
+				hostKeySeed,
+				CONTROL_VM_ID,
+				CONTROL_HOST_KEY_COMMENT
+			),
+			hostKeySeed,
+		};
+	});
+
+/** The control VM's user data; without a host key exactly the v6 script (no replacement). */
+const controlUserData = (hostKey: Output<HostKey> | undefined): string =>
+	hostKey
+		? (mapOutput(hostKey, (key) =>
+				firstBootUserData(controlPlaneUserData(), key)
+			) as unknown as string)
+		: controlPlaneUserData();
+
 const platformProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readPlatformInputs());
 	for (const warning of inputs.warnings) {
@@ -721,11 +747,9 @@ const platformProgram = Effect.gen(function* () {
 		);
 	}
 
-	// v7 L5: one persisted seed per stack, one derived key per VM.
-	const hostKeySeed = inputs.hostKeys ? yield* declareHostKeySeed : undefined;
-	const controlHostKey = hostKeySeed
-		? hostKeyFor(hostKeySeed, CONTROL_VM_ID, CONTROL_HOST_KEY_COMMENT)
-		: undefined;
+	const { controlHostKey, hostKeySeed } = yield* declarePlatformHostKeys(
+		inputs.hostKeys
+	);
 	const pinControl = hostPublicKeyOf(controlHostKey);
 
 	const control = yield* Server(CONTROL_VM_ID, {
@@ -736,12 +760,7 @@ const platformProgram = Effect.gen(function* () {
 		location: inputs.location,
 		serverType: inputs.serverType,
 		sshKeys,
-		// Disabled: exactly the v6 script (no VM replacement).
-		userData: controlHostKey
-			? (mapOutput(controlHostKey, (key) =>
-					firstBootUserData(controlPlaneUserData(), key)
-				) as unknown as string)
-			: controlPlaneUserData(),
+		userData: controlUserData(controlHostKey),
 	});
 
 	// Attached through the Volume's own `server` (and the supervisor's

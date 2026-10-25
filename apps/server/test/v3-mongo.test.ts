@@ -69,6 +69,7 @@ import {
 	type TestUser,
 } from "./helpers/app";
 import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
+import { waitFor } from "./helpers/wait";
 
 let mongo: TestMongo | null = null;
 
@@ -1104,7 +1105,11 @@ describe("F1 notifications", () => {
 					type: "power.crashed",
 				});
 			}
-			await Bun.sleep(50);
+			// 4 crashes + 1 crash loop queued for the webhook channel.
+			await waitFor(
+				async () => (await NotificationOutbox.countDocuments()) >= 5,
+				{ message: "outbox entries" }
+			);
 			await notifier.settle();
 			await notifier.deliverDue();
 		} finally {

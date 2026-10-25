@@ -42,6 +42,7 @@ import { createGameServer, createTestApp, createUser } from "./helpers/app";
 import { AgentRpcFailure, FakeAgent } from "./helpers/fake-agent";
 import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 import { S3Stub } from "./helpers/s3-stub";
+import { waitFor } from "./helpers/wait";
 
 let mongo: TestMongo | null = null;
 
@@ -91,14 +92,14 @@ async function until<T>(
 	ok: (value: T) => boolean,
 	timeoutMs = 5000
 ): Promise<T> {
-	const deadline = Date.now() + timeoutMs;
-	for (;;) {
-		const value = await read();
-		if (ok(value) || Date.now() > deadline) {
-			return value;
-		}
-		await Bun.sleep(20);
-	}
+	const found = await waitFor(
+		async () => {
+			const value = await read();
+			return ok(value) ? { value } : null;
+		},
+		{ intervalMs: 20, timeoutMs }
+	);
+	return found.value;
 }
 
 const sha = (bytes: Uint8Array) =>

@@ -15,25 +15,17 @@ test("schedule template: Daily restart with warnings shows its next run", async 
 }) => {
 	await page.goto(`${serverUrl}/schedules`);
 	await expect(page.getByText("No schedules yet")).toBeVisible();
+	// The empty state lists one button per template under "Start from a template".
+	await expect(page.getByText("Start from a template").first()).toBeVisible();
 	await page
-		.getByRole("button", { name: /Start from a template/ })
-		.first()
-		.click();
-	await page
-		.getByRole("dialog")
-		.getByRole("button", { name: /Daily restart with warnings/ })
-		.or(page.getByRole("option", { name: /Daily restart with warnings/ }))
-		.or(page.getByRole("menuitem", { name: /Daily restart with warnings/ }))
+		.getByRole("button", { name: "Daily restart with warnings" })
 		.first()
 		.click();
 
 	const editor = page.getByRole("dialog");
 	await expect(editor.getByLabel("Name")).toHaveValue("Daily restart");
 	await expect(editor.getByLabel("Cron expression")).toHaveValue("0 5 * * *");
-	await editor
-		.getByRole("button", { name: /^(Create schedule|Save|Create)/ })
-		.first()
-		.click();
+	await editor.getByRole("button", { name: "Create schedule" }).first().click();
 
 	await expect(page.getByText("Daily restart").first()).toBeVisible();
 	await expect(page.getByText(/Next run:\s*\S/).first()).toBeVisible();

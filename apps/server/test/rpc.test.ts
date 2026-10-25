@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import type { GameRuntimeConfig } from "@alchemy/shared/protocol";
 
 import { type AgentSocket, CLOSE_REPLACED, TunnelHub } from "../src/tunnel/hub";
@@ -276,15 +276,22 @@ describe("TunnelHub", () => {
 		const socket = new FakeSocket();
 		const conn = hub.attach("s5", socket, { usedNextToken: false });
 		await hub.handleMessage(conn, hello("s5"));
-		hub.start();
-		for (let i = 0; i < 8; i += 1) {
-			await Bun.sleep(10);
-			await hub.handleMessage(
-				conn,
-				JSON.stringify({ ts: Date.now(), type: "pong" })
-			);
+		// v7 M9: fake timers drive 8 heartbeats (10 ms each) deterministically.
+		jest.useFakeTimers();
+		try {
+			hub.start();
+			for (let i = 0; i < 8; i += 1) {
+				jest.advanceTimersByTime(10);
+				await hub.handleMessage(
+					conn,
+					JSON.stringify({ ts: Date.now(), type: "pong" })
+				);
+			}
+			expect(socket.closed).toBeNull();
+			hub.stop();
+		} finally {
+			jest.useRealTimers();
 		}
-		hub.stop();
 		expect(socket.closed?.code).toBe(1001); // closed by hub.stop(), not by heartbeat
 	});
 });

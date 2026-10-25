@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { createAuth, DEV_NATIVE_ORIGINS, trustedOrigins } from "@alchemy/auth";
 import type { Database } from "@alchemy/db";
 import { jobLogTail } from "@alchemy/db/dto";
@@ -124,6 +124,16 @@ describe("H7 job log redaction and ring", () => {
 	});
 
 	test("persists at most every persistIntervalMs, publishes sooner", async () => {
+		// v7 M9: fake timers instead of 260 ms of real sleeps.
+		jest.useFakeTimers();
+		try {
+			await jobLogTimings();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	async function jobLogTimings(): Promise<void> {
 		let persists = 0;
 		const appended: string[] = [];
 		const log = new JobLog(
@@ -139,15 +149,21 @@ describe("H7 job log redaction and ring", () => {
 		for (let i = 0; i < 50; i += 1) {
 			log.line(`line ${i}`);
 		}
-		await Bun.sleep(40);
+		expect(appended).toEqual([]);
+		jest.advanceTimersByTime(40);
+		await Promise.resolve();
 		expect(persists).toBe(0);
 		expect(appended.join("")).toContain("line 49");
-		await Bun.sleep(220);
+		jest.advanceTimersByTime(150);
+		await Promise.resolve();
+		expect(persists).toBe(0);
+		jest.advanceTimersByTime(20);
+		await Promise.resolve();
 		expect(persists).toBe(1);
 		await log.flush();
 		// Nothing new since the timed persist: no extra write.
 		expect(persists).toBe(1);
-	});
+	}
 
 	test("classifies failures for members without the log", () => {
 		expect(classifyJobError("hcloud: 429 rate limit exceeded")).toBe(

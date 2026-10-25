@@ -11,7 +11,8 @@ export interface TokenBucketOptions {
 	refillPerSecond: number;
 }
 
-const MAX_KEYS = 50_000;
+/** Buckets kept before a prune (exported for the prune test). */
+export const MAX_KEYS = 50_000;
 
 /** In-memory token bucket keyed by an arbitrary string (user id). */
 export class TokenBucketLimiter {
@@ -24,6 +25,11 @@ export class TokenBucketLimiter {
 		this.capacity = options.capacity;
 		this.refill = options.refillPerSecond;
 		this.now = options.now ?? Date.now;
+	}
+
+	/** Buckets held (tests; bounded by MAX_KEYS). */
+	get size(): number {
+		return this.buckets.size;
 	}
 
 	/** Try to take `cost` tokens; returns the seconds to wait (0 when allowed). */

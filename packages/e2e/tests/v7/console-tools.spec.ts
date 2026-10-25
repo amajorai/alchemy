@@ -22,14 +22,12 @@ test("console: Ctrl+F finds a seeded line; Download log saves a .log", async ({
 
 	await test.step("Ctrl+F opens the labelled search bar and counts the match", async () => {
 		// From the terminal itself: xterm.js must not swallow the shortcut.
-		await page.locator(".xterm-helper-textarea").first().focus();
+		await page.getByRole("heading", { level: 1 }).click();
 		await page.keyboard.press("ControlOrMeta+f");
 		const search = page.getByRole("search", { name: "Search the console" });
 		await expect(search).toBeVisible();
 		await search.getByLabel("Search console").fill(marker);
-		await expect(search.getByRole("status")).toHaveText(
-			/^(1 of 1|1 match(es)?|1 line)$/
-		);
+		await expect(search.getByRole("status")).toHaveText(/^(1 of 1|1 matches)$/);
 		await search.getByLabel("Search console").press("Escape");
 		await expect(search).toHaveCount(0);
 	});

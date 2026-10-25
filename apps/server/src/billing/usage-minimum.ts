@@ -25,8 +25,8 @@ export const SETTLE_AFTER_MONTH_END_MS = 60 * 60_000;
 /** Shortfall rows ingested per call. */
 const MINIMUM_BATCH = 100;
 /** Retry backoff after a failed ingest: 30 min · 2^attempts, capped at 12 h. */
-const BACKOFF_BASE_MS = 30 * 60_000;
-const BACKOFF_MAX_MS = 12 * 60 * 60_000;
+export const BACKOFF_BASE_MS = 30 * 60_000;
+export const BACKOFF_MAX_MS = 12 * 60 * 60_000;
 
 /** `YYYY-MM` (UTC) of a date. */
 export function monthKey(date: Date): string {
