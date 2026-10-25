@@ -65,6 +65,7 @@ import {
 	filesHref,
 	isArchive,
 	normalizePath,
+	parseLineParam,
 	pathSegments,
 } from "@/lib/panel/paths";
 import { panelKeys } from "@/lib/panel/queries";
@@ -786,6 +787,7 @@ export function FileManager() {
 	const dir = normalizePath(searchParams.get("path") ?? "");
 	const editParam = searchParams.get("edit");
 	const editPath = editParam ? normalizePath(editParam) : null;
+	const line = parseLineParam(searchParams.get("line"));
 
 	const parentListing = useQuery({
 		enabled: editPath !== null,
@@ -818,6 +820,7 @@ export function FileManager() {
 			<FileEditor
 				entry={entry}
 				key={editPath}
+				line={line}
 				onClose={closeEditor}
 				path={editPath}
 				serverId={server.id}

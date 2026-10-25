@@ -1,6 +1,7 @@
 "use client";
 
 import type { FileEntry } from "@alchemy/shared/protocol";
+import { editorLine } from "@/lib/panel/file-search";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -156,11 +157,14 @@ function TextEditor({
 	serverId,
 	path,
 	initial,
+	line,
 	onClose,
 }: {
 	serverId: string;
 	path: string;
 	initial: string;
+	/** 1-based line to reveal and put the cursor on (v7 P7 search results). */
+	line: number | null;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -230,13 +234,27 @@ function TextEditor({
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, []);
 
-	const onMount = useCallback<OnMount>((editor, monaco) => {
-		// KeyMod flags and KeyCodes occupy disjoint bits, so + is equivalent to |.
-		editor.addCommand(monaco.KeyMod.CtrlCmd + monaco.KeyCode.KeyS, () => {
-			saveRef.current();
-		});
-		editor.focus();
-	}, []);
+	const onMount = useCallback<OnMount>(
+		(editor, monaco) => {
+			// KeyMod flags and KeyCodes occupy disjoint bits, so + is equivalent to |.
+			editor.addCommand(monaco.KeyMod.CtrlCmd + monaco.KeyCode.KeyS, () => {
+				saveRef.current();
+			});
+			const target = editorLine(line, editor.getModel()?.getLineCount() ?? 0);
+			if (target !== null) {
+				editor.revealLineInCenter(target);
+				editor.setPosition({ column: 1, lineNumber: target });
+				editor.setSelection({
+					endColumn: editor.getModel()?.getLineMaxColumn(target) ?? 1,
+					endLineNumber: target,
+					startColumn: 1,
+					startLineNumber: target,
+				});
+			}
+			editor.focus();
+		},
+		[line]
+	);
 
 	const onChange = useCallback((value: string | undefined) => {
 		setContent(value ?? "");
@@ -392,12 +410,15 @@ export function FileEditor({
 	serverId,
 	path,
 	entry,
+	line = null,
 	onClose,
 }: {
 	serverId: string;
 	path: string;
 	/** Directory listing entry when known (used for editability and size). */
 	entry: FileEntry | undefined;
+	/** Line to reveal once loaded (`?line=`). */
+	line?: number | null;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -444,6 +465,7 @@ export function FileEditor({
 			<TextEditor
 				initial={query.data.content}
 				key={path}
+				line={line}
 				onClose={onClose}
 				path={path}
 				serverId={serverId}
