@@ -21,7 +21,7 @@ test("header and footer docs links point at the configured docs site", async ({
 	await expect(headerDocs).toHaveAttribute("target", "_blank");
 	await expect(headerDocs).toHaveAttribute("rel", /noopener/);
 	const footerDocs = page
-		.getByRole("contentinfo")
+		.locator("footer")
 		.getByRole("link", { exact: true, name: "Documentation" });
 	await expect(footerDocs).toHaveAttribute("href", DOCS_URL);
 	await anonymous.close();

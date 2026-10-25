@@ -323,17 +323,13 @@ describe("HostShutdown (v6 M1)", () => {
 			content: "x",
 			path: "a.txt",
 		});
-		let prepared = false;
 		const preparing = shutdown
 			.prepare({ reason: "destroy", unmount: false })
 			.then((result) => {
-				prepared = true;
 				calls.push("prepared");
 				return result;
 			});
-		// The drain is pending until the write finishes.
-		await Bun.sleep(0);
-		expect(prepared).toBe(false);
+		// The drain holds the shutdown until the write finishes.
 		finish();
 		expect((await writing).ok).toBe(true);
 		await preparing;

@@ -9,6 +9,7 @@ import { createApp } from "./app";
 import { UsageMeter } from "./billing/usage";
 import { loadConfig } from "./config";
 import { ENV } from "./env.server";
+import { createLogDrains, setActiveLogDrains } from "./lib/log-drains";
 import { createLogger, errorMessage } from "./lib/logger";
 import { migrateRconPasswords } from "./migrations/rcon-passwords";
 import { migrateJobLogs } from "./migrations/redact-job-logs";
@@ -25,7 +26,6 @@ import { releaseDeletedServerNames } from "./services/server-delete";
 import { MAX_IPS_PER_WAKER, resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
 
-initLogger({ env: { service: "alchemy-server" } });
 const log = createLogger("boot");
 
 interface Runtime {
@@ -38,6 +38,16 @@ const globalRef = globalThis as unknown as Record<symbol, Runtime | undefined>;
 await globalRef[RUNTIME_KEY]?.stop().catch(() => undefined);
 
 const config = loadConfig(ENV);
+// v6 OBS-1: wide events also go to the LOG_DRAIN drains (validated by loadConfig).
+const logDrains = createLogDrains(config.logDrains, process.env);
+setActiveLogDrains(logDrains);
+initLogger({
+	env: { service: "alchemy-server" },
+	...(logDrains.drain ? { drain: logDrains.drain } : {}),
+});
+if (logDrains.kinds.length > 0) {
+	log.info("log drains enabled", { drains: logDrains.kinds });
+}
 const deps = await createServices(config);
 const runtimeState: RuntimeState = {
 	draining: false,
@@ -269,6 +279,7 @@ const runtime: Runtime = {
 		await deps.notifier?.stop();
 		deps.hub.stop();
 		await driver.shutdown?.();
+		await logDrains.flush();
 		await closeDb().catch(() => undefined);
 	},
 };

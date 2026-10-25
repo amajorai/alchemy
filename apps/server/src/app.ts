@@ -14,6 +14,7 @@ import {
 } from "./lib/client-capabilities";
 import { clientIp } from "./lib/client-ip";
 import { errorBody, toApiHttpError } from "./lib/errors";
+import { activeLogDrain, composeDrains } from "./lib/log-drains";
 import { createLogger } from "./lib/logger";
 import { createAccountRoutes } from "./routes/account";
 import { createAdminRoutes, createInternalAdminRoutes } from "./routes/admin";
@@ -154,7 +155,12 @@ export function createApp(deps: AppDeps) {
 	);
 	app.use(
 		evlog({
-			drain: config.nodeEnv === "production" ? undefined : createFsDrain(),
+			// Production: the global drain (LOG_DRAIN, v6 OBS-1). Elsewhere the
+			// fs drain too (a middleware drain replaces the global one).
+			drain:
+				config.nodeEnv === "production"
+					? undefined
+					: composeDrains(createFsDrain(), activeLogDrain()),
 		})
 	);
 	const identifyUser = createAuthMiddleware(

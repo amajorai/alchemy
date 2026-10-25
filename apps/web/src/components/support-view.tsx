@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
+import { StatusLink } from "@/components/status/status-link";
 import { routes } from "@/lib/routes";
 import { hasContactChannel, supportChannels } from "@/lib/support";
 import { useFeatures } from "@/lib/use-billing";
@@ -84,20 +85,17 @@ export function SupportView() {
 						<ExternalLink aria-hidden className="ml-auto size-3.5" />
 					</a>
 				) : null}
-				{channels.statusPageUrl ? (
-					<a
-						className={cn(
-							buttonVariants({ variant: "outline" }),
-							"h-auto justify-start p-4"
-						)}
-						href={channels.statusPageUrl}
-						rel="noopener noreferrer"
-						target="_blank"
-					>
-						<Activity /> Platform status
+				<StatusLink
+					className={cn(
+						buttonVariants({ variant: "outline" }),
+						"h-auto justify-start p-4"
+					)}
+				>
+					<Activity /> Platform status
+					{channels.statusPageUrl ? (
 						<ExternalLink aria-hidden className="ml-auto size-3.5" />
-					</a>
-				) : null}
+					) : null}
+				</StatusLink>
 				{channels.troubleshootingUrl ? (
 					<a
 						className={cn(

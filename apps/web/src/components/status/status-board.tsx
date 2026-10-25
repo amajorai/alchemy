@@ -11,6 +11,12 @@ const TONE_TEXT: Record<ComponentStatus, string> = {
 	outage: "text-red-500",
 };
 
+const STATUS_ICONS: Record<ComponentStatus, typeof CircleCheck> = {
+	degraded: CircleAlert,
+	operational: CircleCheck,
+	outage: CircleX,
+};
+
 const BAR_TONE: Record<UptimeTone, string> = {
 	degraded: "bg-amber-500",
 	none: "bg-muted",
@@ -25,12 +31,7 @@ function StatusIcon({
 	status: ComponentStatus;
 	className?: string;
 }) {
-	const Icon =
-		status === "operational"
-			? CircleCheck
-			: status === "degraded"
-				? CircleAlert
-				: CircleX;
+	const Icon = STATUS_ICONS[status];
 	return <Icon aria-hidden className={cn(TONE_TEXT[status], className)} />;
 }
 

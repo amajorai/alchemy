@@ -15,6 +15,10 @@ import {
 	parseAdminEmails,
 } from "@alchemy/shared/fleet";
 import { type LegalConfig, legalConfigFromEnv } from "@alchemy/shared/legal";
+import {
+	type LogDrainConfig,
+	parseLogDrains,
+} from "@alchemy/shared/observability";
 import { type LocationId, LocationIdSchema } from "@alchemy/shared/plans";
 
 import type { CoercedEnvSchema } from "./env";
@@ -75,12 +79,21 @@ export interface AppConfig {
 	hetznerRateLimitReserve: number;
 	/** v5 B6: legal template placeholders (LEGAL_*). */
 	legal: LegalConfig;
+	/**
+	 * v6 OBS-1: log drains from LOG_DRAIN (validated at boot: production
+	 * refuses unknown names and missing drain variables).
+	 */
+	logDrains: LogDrainConfig;
 	/** v5: the local driver's data root (LOCAL_DATA_ROOT, default `<repoRoot>/.alchemy-local`). */
 	localDataRoot: string;
 	maxServersPerUser: number;
 	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
 	nativeAppOrigins: string[];
+	/** v6 OBS-2: bearer token of `/internal/metrics`; null = 404. */
+	metricsToken: string | null;
 	nodeEnv: "development" | "production" | "test";
+	/** v6 OBS-3: Discord or Slack webhook for watchdog alerts; null = mail only. */
+	opsAlertWebhookUrl: string | null;
 	/**
 	 * v5 B5: read token of the platform project; null when unset or equal
 	 * to `hcloudToken` (one project, already counted).
@@ -126,6 +139,11 @@ export interface AppConfig {
 	trialEnabled: boolean;
 	/** v4 F10/F12: Cloudflare Turnstile; null secret skips verification. */
 	turnstile: { secretKey: string | null; siteKey: string | null };
+	/**
+	 * v6 OBS-3: locations with a deployed waker (WAKER_LOCATIONS, from the
+	 * Platform stack); each must keep polling or the watchdog alerts.
+	 */
+	wakerLocations: string[];
 	/** Operator override: Hetzner server id of the waker per location (F1). */
 	wakerServerIds: Partial<Record<LocationId, string>>;
 	/** Shared secret of the waker VMs; null disables the waker routes (503). */
@@ -238,6 +256,37 @@ export function parseE2eConfig(
 	return e2e;
 }
 
+/**
+ * v6 OBS-1: parse LOG_DRAIN. In production an unknown drain or a missing
+ * drain variable fails the boot; elsewhere `warn` is told and the bad
+ * entries are dropped.
+ */
+export function logDrainConfig(
+	env: Record<string, string | undefined>,
+	nodeEnv: AppConfig["nodeEnv"],
+	warn: (message: string) => void = () => undefined
+): LogDrainConfig {
+	const parsed = parseLogDrains(env);
+	const problems = [
+		...parsed.unknown.map((name) => `unknown drain "${name}"`),
+		...parsed.missing.map(({ env: name, kind }) => `${kind} needs ${name}`),
+	];
+	if (problems.length === 0) {
+		return parsed;
+	}
+	const message = `LOG_DRAIN: ${problems.join("; ")}`;
+	if (nodeEnv === "production") {
+		throw new Error(message);
+	}
+	warn(message);
+	const missingKinds = new Set(parsed.missing.map(({ kind }) => kind));
+	return {
+		kinds: parsed.kinds.filter((kind) => !missingKinds.has(kind)),
+		missing: parsed.missing,
+		unknown: parsed.unknown,
+	};
+}
+
 /** Build the typed application config from the varlock-validated env. */
 export function loadConfig(env: CoercedEnvSchema): AppConfig {
 	const repoRoot = resolve(blank(env.REPO_ROOT) ?? DEFAULT_REPO_ROOT);
@@ -284,6 +333,11 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
 		),
+		logDrains: logDrainConfig(
+			env as unknown as Record<string, string | undefined>,
+			env.NODE_ENV,
+			(message) => process.stderr.write(`[config] ${message}\n`)
+		),
 		localDataRoot: resolve(
 			blank(env.LOCAL_DATA_ROOT) ?? join(repoRoot, ".alchemy-local")
 		),
@@ -292,7 +346,9 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 			nativeAppOrigins.length > 0
 				? nativeAppOrigins
 				: DEFAULT_NATIVE_APP_ORIGINS,
+		metricsToken: blank(env.METRICS_TOKEN),
 		nodeEnv: env.NODE_ENV,
+		opsAlertWebhookUrl: blank(env.OPS_ALERT_WEBHOOK_URL),
 		platformHcloudToken: separateToken(
 			blank(env.PLATFORM_HCLOUD_TOKEN),
 			blank(env.HCLOUD_TOKEN)
@@ -333,6 +389,7 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 			secretKey: blank(env.TURNSTILE_SECRET_KEY),
 			siteKey: blank(env.TURNSTILE_SITE_KEY),
 		},
+		wakerLocations: splitList(env.WAKER_LOCATIONS),
 		wakerServerIds: parseWakerServerIds(env.WAKER_SERVER_IDS),
 		wakerToken: blank(env.WAKER_TOKEN),
 	};

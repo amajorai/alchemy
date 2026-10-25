@@ -34,7 +34,7 @@ test("/status renders the components and the footer links to it", async ({
 	const page = await anonymous.newPage();
 	await page.goto(`${WEB_URL}/`);
 	const footerLink = page
-		.getByRole("contentinfo")
+		.locator("footer")
 		.getByRole("link", { exact: true, name: "Status" });
 	// The e2e stack sets no STATUS_PAGE_URL, so the link is the built-in page.
 	await expect(footerLink).toHaveAttribute("href", "/status");

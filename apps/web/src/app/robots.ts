@@ -8,9 +8,13 @@ const PRIVATE_PATHS = [
 	"/admin",
 	"/dashboard",
 	"/deploy",
+	"/forgot-password",
 	"/invite",
 	"/login",
+	"/reset-password",
 	"/servers",
+	"/settings",
+	"/sign-in",
 	"/success",
 ];
 
