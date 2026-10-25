@@ -96,6 +96,10 @@ After it finishes, `https://app.example.com` serves the web app and
 2. Copied from your deploy environment: `DATABASE_URL`, `BETTER_AUTH_SECRET`,
    `GOOGLE_GENERATIVE_AI_API_KEY`, `ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`,
    `BETTER_AUTH_*`, `BILLING_*`, `PROVISIONER_*`, `GS_*`, `AI_*` and `EVLOG_*` variable.
+   v6 adds the [observability](/docs/self-hosting/observability) variables
+   `LOG_DRAIN`, `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `AXIOM_*`, `SENTRY_*`,
+   `METRICS_TOKEN` and `OPS_ALERT_WEBHOOK_URL`, and sets `WAKER_LOCATIONS` from the
+   wakers it deploys.
    v4 adds the optional `BACKUP_S3_*` ([offsite backups](/docs/self-hosting/offsite-backups)),
    `CF_API_KEY`, `TURNSTILE_SECRET_KEY`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (also
    passed to the web build), `ADMIN_EMAILS`, `ADMIN_TOKEN`, `TRIAL_ENABLED` and

@@ -17,6 +17,7 @@ import {
 import "./models/account-deletion.model";
 import "./models/backup-record.model";
 import "./models/fleet-rollout.model";
+import "./models/platform-status-sample.model";
 import "./models/provisioner-slot.model";
 import "./models/sftp-credential.model";
 import "./models/trial-account.model";
@@ -68,6 +69,16 @@ const AUTH_TTL_INDEXES = [
 	{ collection: "verification", name: "expiresAt_ttl" },
 ] as const;
 
+/**
+ * v6 L8: lookups by user on Better Auth collections (the sessions list and
+ * the `twoFactor` plugin's per-user row), created on the raw collections
+ * like the TTL indexes above.
+ */
+const AUTH_USER_INDEXES = [
+	{ collection: "session", name: "userId_1" },
+	{ collection: "twoFactor", name: "userId_1" },
+] as const;
+
 const IGNORED_DROP_ERRORS = new Set(["IndexNotFound", "NamespaceNotFound"]);
 
 /** Drop a replaced index; missing collections / indexes are fine. */
@@ -101,11 +112,14 @@ export async function syncIndexes(): Promise<void> {
 	await ensureMetricsCollection();
 	const models = Object.values(mongoose.models);
 	await Promise.all(models.map((m) => m.createIndexes()));
-	await Promise.all(
-		AUTH_TTL_INDEXES.map(({ collection, name }) =>
+	await Promise.all([
+		...AUTH_TTL_INDEXES.map(({ collection, name }) =>
 			ensureAuthTtlIndex(collection, name)
-		)
-	);
+		),
+		...AUTH_USER_INDEXES.map(({ collection, name }) =>
+			mongoose.connection.collection(collection).createIndex({ userId: 1 }, { name })
+		),
+	]);
 	await Promise.all(
 		OBSOLETE_INDEXES.flatMap(({ indexes, model }) =>
 			indexes.map((name) => dropObsoleteIndex(model.collection, name))

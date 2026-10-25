@@ -474,7 +474,7 @@ describe("v6 OBS observability", () => {
 });
 
 describe("v6 route registry", () => {
-	test("V6 routes are listed but not yet mounted", () => {
+	test("V6 routes are listed and mounted in API_ROUTES", () => {
 		expect(V6_ROUTES.map((r) => `${r.method} ${r.path}`)).toEqual([
 			"GET /api/status",
 			"GET /api/account/sessions",
@@ -484,7 +484,7 @@ describe("v6 route registry", () => {
 		]);
 		for (const route of V6_ROUTES) {
 			expect(route.since).toBe("v6");
-			expect(API_ROUTES).not.toContain(route);
+			expect(API_ROUTES).toContain(route);
 		}
 	});
 });

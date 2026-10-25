@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in the platform, an app or a package does not work as documented.
+title: "bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not report security vulnerabilities here**:
+        follow SECURITY.md instead. Never paste tokens, API keys, `.env`
+        values, cookies or customer data into this issue.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Web app (apps/web)
+        - API / control plane (apps/server)
+        - Game VM agent (apps/agent)
+        - Waker (apps/waker)
+        - Infrastructure / provisioning (packages/infra, alchemy.run.ts)
+        - Native app (apps/native)
+        - Browser extension (apps/extension)
+        - Docs (apps/fumadocs)
+        - CI / e2e (packages/e2e, .github)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including the exact error message or HTTP status.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Deploy a Minecraft server on the Spark plan in fsn1
+        2. Open the console tab
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or deployment
+      description: Commit SHA, release, or the environment (production, preview, local).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log lines (server journal, agent log, browser console). Redact secrets.
+      render: text

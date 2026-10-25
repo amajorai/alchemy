@@ -402,8 +402,12 @@ export class UploadManager {
 		return false;
 	}
 
-	async close(): Promise<void> {
-		clearInterval(this.sweeper);
+	/**
+	 * v6 M1 (`host.prepareShutdown`): stop the temp sweeper and abort every
+	 * active upload so nothing keeps files open on the data volume. Resume
+	 * with {@link startTempSweeper}.
+	 */
+	async suspend(): Promise<void> {
 		if (this.tempSweeper) {
 			clearInterval(this.tempSweeper);
 			this.tempSweeper = null;
@@ -412,5 +416,10 @@ export class UploadManager {
 		for (const id of [...this.uploads.keys()]) {
 			await this.abort(id);
 		}
+	}
+
+	async close(): Promise<void> {
+		clearInterval(this.sweeper);
+		await this.suspend();
 	}
 }

@@ -8,6 +8,7 @@
     "e2e:core": "playwright test --project=core",
     "e2e:report": "playwright show-report",
     "e2e:v5": "playwright test --project=v5",
+    "e2e:v6": "playwright test --project=v6",
     "stack": "bun src/stack/main.ts",
     "test": "bun test src"
   },

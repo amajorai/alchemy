@@ -1,0 +1,191 @@
+---
+title: Observability
+description: Ship API logs to a log drain and Sentry, scrape Prometheus metrics from /internal/metrics, receive watchdog alerts, and monitor the platform from outside.
+icon: Radar
+---
+
+The control plane reports on itself in four ways:
+
+| What | Where | Set up with |
+| --- | --- | --- |
+| Logs and errors | A [log drain](#log-drains) (OTLP, Axiom) and [Sentry](#error-tracking-with-sentry) | `LOG_DRAIN` and the drain's variables |
+| Metrics | [`/internal/metrics`](#metrics) in the Prometheus text format | `METRICS_TOKEN` and a scraper |
+| Alerts | The [watchdog](#watchdog-alerts) emails operators and posts to Discord or Slack | `ADMIN_EMAILS`, `OPS_ALERT_WEBHOOK_URL`, `WAKER_LOCATIONS` |
+| Customer-facing status | The [status page](#status-page) `/status` and `GET /api/status` | Nothing; optional `STATUS_PAGE_URL` |
+
+None of them can report a dead control VM, so also run an
+[external uptime check](#external-uptime-check).
+
+## Log drains
+
+Without a drain, API logs (structured evlog wide events, one per request or job)
+only exist in the control VM's journal (`journalctl -u <api unit>`), which is lost
+with the VM. Set `LOG_DRAIN` to a comma-separated list of drains to ship them off
+the VM as well:
+
+<LogDrainTable />
+
+```bash
+# Grafana Cloud (OTLP) plus Sentry for errors
+LOG_DRAIN=otlp,sentry
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-eu-west-2.grafana.net/otlp
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic <base64 instance:token>"
+OTEL_SERVICE_NAME=alchemy-api
+SENTRY_DSN=https://<key>@o<org>.ingest.sentry.io/<project>
+SENTRY_ENVIRONMENT=production
+```
+
+- The journal keeps receiving everything; drains are added, not substituted.
+- In **production** the API refuses to start when `LOG_DRAIN` names an unknown
+  drain or a drain's required variable is missing, so a typo can't silently turn
+  shipping off. Elsewhere it logs a warning and starts without that drain.
+- `LOG_DRAIN` unset, empty or `none` keeps the journal-only behaviour of earlier
+  releases.
+- Request logs contain client IP addresses and user ids. Pick a drain region and
+  retention that match your privacy policy.
+
+On the [Platform stack](/docs/self-hosting/platform-stack#how-the-api-environment-is-built)
+these variables are passed from your deploy environment (or the `platform`
+GitHub environment's secrets and variables) to the API.
+
+### Error tracking with Sentry
+
+With `sentry` in `LOG_DRAIN`, only **error-level** events (for example unhandled
+exceptions and failed requests) are sent to Sentry; the other drains get every
+event. Set `SENTRY_ENVIRONMENT` (for
+example `production` or `staging`) and `SENTRY_RELEASE` (the deployed commit) so
+issues are grouped per environment and regressions point at a release.
+
+## Metrics
+
+`GET /internal/metrics` serves the Prometheus text format (0.0.4). It is off
+until you set `METRICS_TOKEN` (32 or more random characters), and then needs
+`Authorization: Bearer <METRICS_TOKEN>`; without the token the route answers
+`404`, as if it didn't exist. The token is compared in constant time. The Caddy
+proxy in front of the API only forwards `/internal/metrics` requests that carry
+an `Authorization` header.
+
+```bash
+curl -H "Authorization: Bearer $METRICS_TOKEN" https://api.example.com/internal/metrics
+```
+
+A Prometheus (or Grafana Agent / Alloy) scrape job:
+
+```yaml
+scrape_configs:
+  - job_name: alchemy-api
+    scheme: https
+    metrics_path: /internal/metrics
+    scrape_interval: 60s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/alchemy-metrics-token
+    static_configs:
+      - targets: ["api.example.com"]
+```
+
+### Metric reference
+
+Names, types and labels are a contract: they are only ever added to, never
+renamed, so dashboards and alert rules keep working across releases.
+
+<MetricsTable />
+
+- Gauges (servers, agents, jobs, wakers, capacity, alerts) are read from the
+  database and are the same on every API instance.
+- Counters and the histogram (`*_total`, `alchemy_wake_to_ready_seconds`) are
+  **per instance** and reset when the API restarts. Use `rate()` and `increase()`,
+  and `sum` across instances.
+- `alchemy_wake_to_ready_seconds` measures from the wake request to the agent
+  reporting the game as running, labelled by `location` and `source`
+  (<Fact name="wakeSources" />). Buckets: <Fact name="wakeBuckets" /> seconds.
+  Its p95 is the number to watch for wake-on-connect: players give up after about
+  a minute.
+- `alchemy_http_requests_total` uses the registered route pattern
+  (`/api/servers/:id/power`), never raw paths, so ids don't explode the label set.
+
+Useful queries:
+
+```text
+# p95 wake time per location over the last day
+histogram_quantile(0.95, sum by (le, location) (rate(alchemy_wake_to_ready_seconds_bucket[1d])))
+
+# 5xx ratio of the API
+sum(rate(alchemy_http_requests_total{status_class="5xx"}[5m]))
+  / sum(rate(alchemy_http_requests_total[5m]))
+
+# Hetzner capacity closest to its limit
+max by (resource) (alchemy_capacity_ratio)
+```
+
+## Watchdog alerts
+
+Every <Fact name="alertCheckInterval" />, one API instance (holding a
+`platform_locks` lease) reads its own `/health/ready` report and opens or resolves
+these alerts:
+
+<PlatformAlertsTable />
+
+- **When an alert opens** the watchdog emails every address in `ADMIN_EMAILS` and,
+  when `OPS_ALERT_WEBHOOK_URL` is set, posts to that Discord or Slack incoming
+  webhook (detected from the URL).
+- **While it stays open** it repeats every <Fact name="alertRepeat" />.
+- **When it resolves** it sends one "resolved" message.
+- Open alerts are kept in `platform_meta`, so restarting or redeploying the API
+  doesn't send them again. A draining instance reports nothing.
+- `alchemy_platform_alerts_open` exposes the same set to Prometheus if you prefer
+  to route alerts through Alertmanager.
+
+Set `WAKER_LOCATIONS` to the locations that have a deployed
+[waker](/docs/self-hosting/wakers) (the Platform stack sets it from the wakers it
+deploys, e.g. `fsn1`). A listed location whose waker never polled raises
+`waker_stale` too; without it, a waker that never started would go unnoticed and
+wake-on-connect would silently fail for that whole zone.
+
+`state_backup_stale` follows `platform_meta.lastBackupAt`, written by the
+[platform backups](/docs/self-hosting/disaster-recovery#platform-backups).
+
+## External uptime check
+
+The watchdog runs inside the API, so it can't tell you the API or its VM is down.
+Point an external monitor (Better Stack, UptimeRobot, Grafana Synthetic
+Monitoring, a cron job on another machine…) at:
+
+```
+GET https://api.example.com/health/ready
+```
+
+Alert when it doesn't answer `200` for 2–3 checks in a row. It answers `503`
+while the API is [draining](/docs/self-hosting/operations#releases-and-graceful-drain)
+during a release, so allow a few minutes of grace or pause the monitor around
+deploys. Monitor the web app (`https://app.example.com`) and docs site the same
+way if you want to know they're reachable.
+
+## Status page
+
+`GET /api/status` (public, cached <Fact name="statusCacheSeconds" />) turns the
+same readiness report into three customer-facing components:
+
+<StatusComponentsTable />
+
+- **Dashboard and API** is an outage while MongoDB is unreachable.
+- **Server creation and changes** is degraded while a background loop is stalled
+  or the oldest queued job is older than the `provisioner_backlog` threshold.
+- **Wake on connect** is degraded when some wakers are stale and an outage when
+  all are.
+
+Every watchdog tick also records one sample into the `platform_status_samples`
+collection (expiring after <Fact name="statusHistoryDays" />), from which the
+daily uptime history is computed. The response never contains counts, locations
+or job details. The web app renders it at `/status` and links it from the footer
+and the panel's error screens; when `STATUS_PAGE_URL` is set (a hosted status
+page), that link wins. See [Platform status](/docs/status) for the customer view.
+
+## Hetzner checks in CI
+
+`.github/workflows/platform-scheduled.yml` runs the
+[Hetzner preflight](/docs/self-hosting/hetzner-limits) daily and the live
+[unit-economics check](/docs/self-hosting/unit-economics) weekly, with the
+`HCLOUD_TOKEN` secret of the `platform` environment (a read-only token is
+enough). A failing check opens (or updates) one GitHub issue labelled
+`ops-alert`, which is closed by the next green run.

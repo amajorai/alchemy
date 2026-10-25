@@ -25,7 +25,7 @@ import {
 	resolveSafePath,
 	type SafePath,
 } from "./paths";
-import { pullUrl } from "./pull";
+import { type PullGuard, pullUrl } from "./pull";
 import { randomId } from "./util";
 
 export const MAX_TEXT_BYTES = TEXT_FILE_MAX_BYTES;
@@ -45,6 +45,8 @@ export interface DiskGuard {
 
 export interface FileManagerOptions {
 	disk?: DiskGuard;
+	/** v6 L15: extra targets `fs.pull` refuses (this host's addresses). */
+	pullGuard?: PullGuard;
 }
 
 /**
@@ -59,6 +61,7 @@ export class FileManager {
 	readonly root: string;
 	private readonly getOwner: () => Owner | null;
 	private readonly disk: DiskGuard | undefined;
+	private readonly pullGuard: PullGuard;
 
 	constructor(
 		root: string,
@@ -68,6 +71,7 @@ export class FileManager {
 		this.root = root;
 		this.getOwner = getOwner;
 		this.disk = options.disk;
+		this.pullGuard = options.pullGuard ?? {};
 	}
 
 	/** Throws `disk_full` when the Volume is (nearly) full; no-op without a guard. */
@@ -380,7 +384,7 @@ export class FileManager {
 			}
 			assertNotRoot(target, "replace");
 			await this.mkdirp(dirname(target.abs));
-			await pullUrl(this, url, target.abs);
+			await pullUrl(this, url, target.abs, this.pullGuard);
 			return { ok: true as const };
 		});
 	}

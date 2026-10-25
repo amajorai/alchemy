@@ -1,0 +1,70 @@
+---
+title: Platform status
+description: Check whether the dashboard, server creation or wake-on-connect has a problem, and see the uptime of the last 90 days.
+icon: Activity
+---
+
+When something isn't working, first check the **status page**: open **Status** in
+the footer of the web app, or go to `/status`. The panel's offline and failure
+screens link there too.
+
+The page shows an overall banner (**All systems operational**, **Degraded
+performance** or **Outage**), the state of each component, and a bar of the last
+<Fact name="statusHistoryDays" /> with each day's uptime. It is refreshed every
+<Fact name="statusCacheSeconds" />.
+
+## Components
+
+<StatusComponentsTable />
+
+**Operational** means everything works. **Degraded** means it works but slower or
+in some places only, for example a single region's wake-on-connect. **Outage**
+means it doesn't work right now.
+
+The status page covers the platform, not your own server. If the platform is
+operational but your server isn't working, open its console and the
+[troubleshooting guide](/docs/troubleshooting) for your game. A server that is
+asleep shows as "sleeping" in the game's server list and wakes when a player joins
+(with [wake on connect](/docs/hibernation)).
+
+## The uptime bar
+
+Each day of the bar is the share of checks that day where every component was
+operational, and its colour is the worst state seen that day. Days without data
+(before the history started) are grey. Times are UTC.
+
+## Hosted status pages
+
+The operator may run a separate status page, for example one that also follows
+Hetzner's own status. When they do, the footer's **Status** link opens that page
+instead.
+
+## For scripts and monitors
+
+The same data is public JSON, with no sign-in:
+
+```bash
+curl https://api.example.com/api/status
+```
+
+```json
+{
+  "status": "operational",
+  "checkedAt": "2026-10-25T09:00:00.000Z",
+  "components": [
+    { "id": "api", "label": "Dashboard and API", "status": "operational" },
+    { "id": "provisioning", "label": "Server creation and changes", "status": "operational" },
+    { "id": "wake", "label": "Wake on connect", "status": "operational" }
+  ],
+  "history": [{ "date": "2026-10-24", "uptimePct": 100, "worst": "operational" }]
+}
+```
+
+`status` is `operational`, `degraded` or `outage`. `history` is oldest first and
+may be missing until the platform has recorded its first day; a day's
+`uptimePct` and `worst` are `null` when no checks were recorded. The response
+never contains server counts, locations or any customer data. Answers are cached
+for <Fact name="statusCacheSeconds" />, so poll at most that often.
+
+Operators: see [Observability](/docs/self-hosting/observability#status-page) for how
+the page is computed.

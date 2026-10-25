@@ -54,9 +54,13 @@ export interface ActivityEntry {
 	actorType?: ActorType;
 	createdAt: string;
 	id: string;
+	/** v6 L8: client IP, only for the owner and the actor (absent on older APIs). */
+	ip?: string | null;
 	message: string;
 	metadata?: Record<string, unknown>;
 	type: string;
+	/** v6 L8: request User-Agent (same visibility as `ip`). */
+	userAgent?: string | null;
 	userId?: string | null;
 }
 

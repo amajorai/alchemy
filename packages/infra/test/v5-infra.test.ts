@@ -37,6 +37,8 @@ import {
 	GAME_SERVER_IMAGE,
 	gameFirewallRules,
 	gameServerPlan,
+	gameServerVmProps,
+	gameServerVmUserData,
 	LABEL_PREFIX,
 	networkOnlyStableIpError,
 	readGameServerInputs,
@@ -939,8 +941,13 @@ describe("GS_NETWORK_ONLY: a network job never replaces the VM", () => {
 
 	test("the Floating IP is part of the VM userData (why the backstop exists)", () => {
 		expect(source("game-server.ts")).toContain(
-			"gameServerUserData({ ...hostOptions, floatingIpv4: ip })"
+			"gameServerVmUserData(hostOptions, ip)"
 		);
+		const { host } = gameServerVmProps(readGameServerInputs(javaEnv));
+		expect(gameServerVmUserData(host, "203.0.113.5")).not.toBe(
+			gameServerVmUserData(host, undefined)
+		);
+		expect(gameServerVmUserData(host, "203.0.113.5")).toContain("203.0.113.5");
 	});
 });
 

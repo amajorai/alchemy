@@ -13,6 +13,7 @@
     "configuration",
     "offsite-backups",
     "operations",
+    "observability",
     "disaster-recovery",
     "launch-runbook"
   ]

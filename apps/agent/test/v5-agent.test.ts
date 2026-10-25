@@ -264,8 +264,9 @@ describe("GameManager: EULA exits and the e2e pid seam", () => {
 		const { events, game } = manager(driver);
 		await game.onWelcome(runtimeConfig());
 		await waitFor(() => game.state === "stopped" && game.eulaNotAccepted);
-		// Longer than the crash restart delay: no restart was scheduled.
-		await Bun.sleep(80);
+		// The exit is classified synchronously: no crash restart was scheduled.
+		expect(game.restartPending).toBe(false);
+		expect(game.console.history(50).join("\n")).not.toContain("Restarting in");
 		expect(driver.launches).toHaveLength(1);
 		const seen = states(events);
 		expect(seen.some((event) => event.state === "crashed")).toBe(false);
@@ -276,9 +277,10 @@ describe("GameManager: EULA exits and the e2e pid seam", () => {
 		});
 		expect(game.console.history(50).join("\n")).toContain(MINECRAFT_EULA.url);
 
-		// A welcome without the EULA does not retry.
+		// A welcome without the EULA does not retry: an autostart would have
+		// launched before onWelcome resolved, and nothing is scheduled.
 		await game.onWelcome(runtimeConfig());
-		await Bun.sleep(30);
+		expect(game.restartPending).toBe(false);
 		expect(driver.launches).toHaveLength(1);
 
 		// Once the control plane sends the accepted config, autostart resumes.

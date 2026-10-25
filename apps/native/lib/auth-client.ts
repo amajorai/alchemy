@@ -1,6 +1,7 @@
 import { expoClient } from "@better-auth/expo/client";
 import type { polar } from "@polar-sh/better-auth";
 import type { BetterAuthClientPlugin } from "better-auth/client";
+import { twoFactorClient } from "better-auth/client/plugins";
 import { createAuthClient } from "better-auth/react";
 import Constants from "expo-constants";
 import {
@@ -25,5 +26,9 @@ export const authClient = createAuthClient({
 			storage: { getItem, getItemAsync, setItem, setItemAsync },
 			storagePrefix: Constants.expoConfig?.scheme as string,
 		}),
+		// v6 L8: `twoFactor.verifyTotp` / `verifyBackupCode` for the sign-in
+		// challenge. The sign-in form reads `twoFactorRedirect` itself, so no
+		// redirect callback is set here.
+		twoFactorClient(),
 	],
 });

@@ -17,12 +17,17 @@ export function AuthField({
 	type = "text",
 	autoComplete,
 	hint,
+	inputMode,
+	autoFocus,
 }: {
 	field: AnyFieldApi;
 	label: string;
 	type?: "text" | "email" | "password";
 	autoComplete?: string;
 	hint?: string;
+	/** v6: `numeric` for one-time codes. */
+	inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
+	autoFocus?: boolean;
 }) {
 	const [revealed, setRevealed] = useState(false);
 	const toggleReveal = useCallback(() => setRevealed((value) => !value), []);
@@ -52,8 +57,10 @@ export function AuthField({
 					aria-describedby={describedBy}
 					aria-invalid={errors.length ? true : undefined}
 					autoComplete={autoComplete}
+					autoFocus={autoFocus}
 					className={isPassword ? "pr-9" : undefined}
 					id={field.name}
+					inputMode={inputMode}
 					name={field.name}
 					onBlur={field.handleBlur}
 					onChange={onChange}

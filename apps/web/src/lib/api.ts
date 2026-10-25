@@ -2,6 +2,12 @@ import type {
 	AccountDeletionStatusDto,
 	RequestAccountDeletionInput,
 } from "@alchemy/shared/account-deletion";
+import type {
+	AccountAuditQuery,
+	AccountAuditResponse,
+	AccountSessionsResponse,
+	RevokeOtherSessionsResponse,
+} from "@alchemy/shared/account-security";
 import {
 	type AccountDto,
 	type AccountExportDto,
@@ -131,6 +137,7 @@ import type {
 	WorldsResponse,
 } from "@alchemy/shared/worlds";
 
+import { auditQueryString } from "@/lib/account-security";
 import { normalizeBackups, normalizeCreatedBackup } from "@/lib/panel/backups";
 import type { JobListResponse } from "@/lib/panel/jobs";
 
@@ -262,6 +269,15 @@ export const api = {
 		/** v5 B6: accept the current legal version (re-consent). */
 		acceptTerms: (input: AcceptTermsInput) =>
 			request<AccountDto>("POST", "/account/consent", input as Json),
+		/** v6 L8: account-wide audit log (own actions, owned servers, account events). */
+		audit: (query: Partial<Omit<AccountAuditQuery, "format">> = {}) =>
+			request<AccountAuditResponse>(
+				"GET",
+				`/account/audit${auditQueryString(query)}`
+			),
+		/** v6 L8: CSV download of the audit log (attachment, opened as a link). */
+		auditCsvUrl: (query: Partial<Omit<AccountAuditQuery, "format">> = {}) =>
+			`${SERVER_URL}/api/account/audit${auditQueryString({ ...query, format: "csv" })}`,
 		/** v5 H7: cancel a scheduled deletion during the grace period. */
 		cancelDeletion: () =>
 			request<AccountDeletionStatusDto>("DELETE", "/account/deletion"),
@@ -277,6 +293,18 @@ export const api = {
 				"/account/deletion",
 				input as Json
 			),
+		/** v6 L8: end every session except this one. */
+		revokeOtherSessions: () =>
+			request<RevokeOtherSessionsResponse>(
+				"POST",
+				"/account/sessions/revoke-others"
+			),
+		/** v6 L8: end one session (404 for ids of other users). */
+		revokeSession: (sessionId: string) =>
+			request<{ ok: true }>("DELETE", `/account/sessions/${enc(sessionId)}`),
+		/** v6 L8: the caller's signed-in sessions (session only). */
+		sessions: () =>
+			request<AccountSessionsResponse>("GET", "/account/sessions"),
 	},
 
 	/** Operator fleet view (F4); 404 for non-operators. */

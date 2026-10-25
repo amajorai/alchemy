@@ -14,6 +14,8 @@ const userSchema = new Schema(
 		// v5 B6: legal consent (Better Auth additionalFields).
 		termsAcceptedAt: { default: null, type: Date },
 		termsVersion: { default: null, type: String },
+		// v6 L8: Better Auth `twoFactor` plugin (TOTP verified at least once).
+		twoFactorEnabled: { default: false, type: Boolean },
 		updatedAt: { default: Date.now, required: true, type: Date },
 	},
 	{ collection: "user" }
@@ -78,6 +80,24 @@ verificationSchema.index(
 	{ expireAfterSeconds: 0, name: "expiresAt_ttl" }
 );
 
+/**
+ * v6 L8: the Better Auth `twoFactor` plugin's table (one row per user with
+ * 2FA set up: the encrypted TOTP secret and backup codes).
+ */
+const twoFactorSchema = new Schema(
+	{
+		_id: { auto: true, type: ObjectId },
+		backupCodes: { required: true, type: String },
+		failedVerificationCount: { default: 0, type: Number },
+		lockedUntil: { type: Date },
+		secret: { required: true, type: String },
+		userId: { ref: "User", required: true, type: ObjectId },
+		verified: { default: true, type: Boolean },
+	},
+	{ collection: "twoFactor" }
+);
+twoFactorSchema.index({ userId: 1 });
+
 /** Reuse a compiled model (`bun --hot` re-executes modules in one process). */
 function model(name: string, schema: mongoose.Schema) {
 	return mongoose.models[name] ?? mongoose.model(name, schema);
@@ -91,5 +111,6 @@ const User = model("User", userSchema);
 const Session = model("Session", sessionSchema);
 const Account = model("Account", accountSchema);
 const Verification = model("Verification", verificationSchema);
+const TwoFactor = model("TwoFactor", twoFactorSchema);
 
-export { Account, Session, User, Verification };
+export { Account, Session, TwoFactor, User, Verification };

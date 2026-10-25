@@ -1,4 +1,5 @@
 import { useForm } from "@tanstack/react-form";
+import { openBrowserAsync } from "expo-web-browser";
 import {
 	Button,
 	FieldError,
@@ -10,11 +11,19 @@ import {
 	TextField,
 	useToast,
 } from "heroui-native";
-import { useCallback, useRef } from "react";
-import { Text, View } from "react-native";
+import { useCallback, useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import z from "zod";
 
+import { TwoFactorPrompt } from "@/components/two-factor-prompt";
 import { authClient } from "@/lib/auth-client";
+import {
+	forgotPasswordUrl,
+	type TwoFactorChallenge,
+	twoFactorChallengeOf,
+} from "@/lib/two-factor";
+
+import { ENV } from "../src/env";
 
 const signInSchema = z.object({
 	email: z
@@ -57,9 +66,40 @@ function getErrorMessage(error: unknown): string | null {
 	return null;
 }
 
+/** v6 U6: opens `<web>/forgot-password` (hidden without a web URL). */
+function ForgotPasswordLink() {
+	const { toast } = useToast();
+	const url = forgotPasswordUrl(ENV.EXPO_PUBLIC_WEB_URL);
+	const open = useCallback(async () => {
+		if (!url) {
+			return;
+		}
+		try {
+			await openBrowserAsync(url);
+		} catch {
+			toast.show({ label: "Couldn't open the page", variant: "danger" });
+		}
+	}, [toast, url]);
+	if (!url) {
+		return null;
+	}
+	return (
+		<Pressable
+			accessibilityHint="Opens the password reset page in the browser"
+			accessibilityRole="link"
+			className="self-end active:opacity-70"
+			hitSlop={6}
+			onPress={open}
+		>
+			<Text className="text-accent text-sm underline">Forgot password?</Text>
+		</Pressable>
+	);
+}
+
 function SignIn() {
 	const passwordInputRef = useRef<InputRef | null>(null);
 	const { toast } = useToast();
+	const [challenge, setChallenge] = useState<TwoFactorChallenge | null>(null);
 	const focusPassword = useCallback(() => {
 		passwordInputRef.current?.focus();
 	}, []);
@@ -82,7 +122,13 @@ function SignIn() {
 							variant: "danger",
 						});
 					},
-					onSuccess() {
+					onSuccess(context) {
+						// v6 L8: users with 2FA get a challenge instead of a session.
+						const pending = twoFactorChallengeOf(context.data);
+						if (pending) {
+							setChallenge(pending);
+							return;
+						}
 						formApi.reset();
 						toast.show({
 							label: "Signed in successfully",
@@ -96,6 +142,22 @@ function SignIn() {
 			onSubmit: signInSchema,
 		},
 	});
+
+	const onTwoFactorVerified = useCallback(() => {
+		setChallenge(null);
+		form.reset();
+		toast.show({ label: "Signed in successfully", variant: "success" });
+	}, [form, toast]);
+
+	const onTwoFactorCancel = useCallback(
+		(message?: string) => {
+			setChallenge(null);
+			if (message) {
+				toast.show({ label: message, variant: "danger" });
+			}
+		},
+		[toast]
+	);
 
 	return (
 		<Surface className="rounded-lg p-4" variant="secondary">
@@ -159,6 +221,8 @@ function SignIn() {
 									)}
 								</form.Field>
 
+								<ForgotPasswordLink />
+
 								<Button
 									className="mt-1"
 									isDisabled={isSubmitting}
@@ -175,6 +239,12 @@ function SignIn() {
 					);
 				}}
 			</form.Subscribe>
+
+			<TwoFactorPrompt
+				challenge={challenge}
+				onCancel={onTwoFactorCancel}
+				onVerified={onTwoFactorVerified}
+			/>
 		</Surface>
 	);
 }

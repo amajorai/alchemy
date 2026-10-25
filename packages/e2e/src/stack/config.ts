@@ -12,6 +12,7 @@ const DEFAULT_API_PORT = 3100;
 const DEFAULT_WEB_PORT = 3101;
 const DEFAULT_MAIL_SINK_PORT = 3102;
 const DEFAULT_HOOK_PORT = 3103;
+const TRAILING_SLASHES = /\/+$/;
 
 function port(name: string, fallback: number): number {
 	const raw = process.env[name];
@@ -54,3 +55,14 @@ export const MAIL_SINK_URL = `http://127.0.0.1:${mailSinkPort}`;
 export const HOOK_URL = `https://localhost:${hookPort}`;
 
 export const WEB_MODE = webMode();
+
+/**
+ * Docs site the web build links to (v6 CI-6). The default is the local
+ * fumadocs dev server, which is also the web app's development fallback; a
+ * production e2e build must be made with `NEXT_PUBLIC_DOCS_URL` set to this
+ * value and `ALLOW_LOCAL_DOCS_URL=1`. The docs site is not started: specs
+ * assert the links only.
+ */
+export const DOCS_URL = (
+	process.env.E2E_DOCS_URL?.trim() || "http://localhost:4000"
+).replace(TRAILING_SLASHES, "");

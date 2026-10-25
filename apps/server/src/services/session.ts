@@ -1,7 +1,8 @@
 import { API_KEY_HEADER, isApiKeyToken } from "@alchemy/shared/api-keys";
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 
-import { runAsActor } from "../lib/actor-context";
+import { runAsActor, storedUserAgent } from "../lib/actor-context";
+import { clientIp } from "../lib/client-ip";
 import { ApiHttpError, tooManyRequests, unauthorized } from "../lib/errors";
 import { requiresSession } from "../lib/route-registry";
 import type { AppDeps, AppEnv, Principal, SessionUser } from "../types";
@@ -70,6 +71,8 @@ const FRESH_SESSION_ROUTES: readonly [method: string, pattern: RegExp][] = [
 	["*", /^\/api\/invites(?:\/|$)/],
 	// v5 H7: account deletion must not run on a revoked, cookie-cached session.
 	["POST", /^\/api\/account\/deletion\/?$/],
+	// v6 L8: a revoked session must not list or revoke sessions.
+	["*", /^\/api\/account\/sessions(?:\/|$)/],
 ];
 
 export function needsFreshSession(method: string, path: string): boolean {
@@ -96,6 +99,17 @@ export async function getSessionUser(
 	}
 }
 
+/** v6 L8: the request's client address and User-Agent for activity entries. */
+export function requestOrigin(c: Context): {
+	ip: string | null;
+	userAgent: string | null;
+} {
+	return {
+		ip: clientIp(c) || null,
+		userAgent: storedUserAgent(c.req.header("user-agent")),
+	};
+}
+
 /**
  * Require a signed-in user or an API key (v4 F3); sets `c.var.user` and
  * `c.var.principal` and runs the handler with the request's actor (for
@@ -120,7 +134,10 @@ export function requireUser(
 			await assertNotDeletionPending(c.req.method, c.req.path, user.id);
 			c.set("user", user);
 			c.set("principal", principal);
-			await runAsActor({ actorType: "api_key", keyId: principal.keyId }, next);
+			await runAsActor(
+				{ actorType: "api_key", keyId: principal.keyId, ...requestOrigin(c) },
+				next
+			);
 			return;
 		}
 		const user = await getSessionUser(deps, c.req.raw.headers, {
@@ -134,6 +151,9 @@ export function requireUser(
 		await assertNotDeletionPending(c.req.method, c.req.path, user.id);
 		c.set("user", user);
 		c.set("principal", { keyId: null, scope: null, userId: user.id });
-		await runAsActor({ actorType: "user", keyId: null }, next);
+		await runAsActor(
+			{ actorType: "user", keyId: null, ...requestOrigin(c) },
+			next
+		);
 	};
 }

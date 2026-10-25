@@ -1,5 +1,16 @@
 import type { Database } from "@alchemy/db";
 import {
+	type AccountAuditEventType,
+	BACKUP_CODE_COUNT,
+	PASSWORD_MAX_LENGTH,
+	PASSWORD_MIN_LENGTH,
+	PASSWORD_RESET_TOKEN_TTL_SECONDS,
+	TOTP_DIGITS,
+	TOTP_PERIOD_SECONDS,
+	TRUSTED_DEVICE_DAYS,
+	TWO_FACTOR_ISSUER,
+} from "@alchemy/shared/account-security";
+import {
 	API_KEY_HEADER,
 	API_KEY_LENGTH,
 	API_KEY_MAX_EXPIRES_DAYS,
@@ -18,10 +29,14 @@ import {
 	type WebhooksOptions,
 	webhooks,
 } from "@polar-sh/better-auth";
-import { type BetterAuthOptions, betterAuth } from "better-auth";
+import {
+	type BetterAuthOptions,
+	type BetterAuthPlugin,
+	betterAuth,
+} from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { APIError, createAuthMiddleware } from "better-auth/api";
-import { bearer } from "better-auth/plugins";
+import { bearer, twoFactor } from "better-auth/plugins";
 
 import { createPolarClient, type PolarServer } from "./lib/payments";
 
@@ -42,6 +57,17 @@ export interface AuthConfig {
 	POLAR_WEBHOOK_SECRET?: string | null;
 }
 
+/**
+ * v6 L8: request header carrying the client address the API server
+ * resolved with its trusted-proxy rules (`clientIp`). The server sets it
+ * (and drops any client-sent value) before handing a request to Better
+ * Auth, which reads only this header for rate limits and sessions.
+ */
+export const CLIENT_IP_HEADER = "x-alchemy-client-ip";
+
+/** v6 U6: `/request-password-reset` requests per IP per window. */
+export const PASSWORD_RESET_REQUEST_LIMIT = { max: 3, window: 15 * 60 } as const;
+
 /** Polar webhook handlers the API server injects (all optional). */
 export type PolarWebhookHandlers = Omit<WebhooksOptions, "secret">;
 
@@ -49,6 +75,24 @@ export type PolarWebhookHandlers = Omit<WebhooksOptions, "secret">;
 export interface VerificationEmail {
 	url: string;
 	user: { email: string; name: string };
+}
+
+/** v6 U6: password reset mail to deliver (the link lands on the web reset page). */
+export interface PasswordResetEmail {
+	url: string;
+	user: { email: string; name: string };
+}
+
+/**
+ * v6 L8: an account security event for the audit log (`account.*`),
+ * with the request's client IP (`CLIENT_IP_HEADER`) and user agent.
+ */
+export interface AccountAuthEvent {
+	ip: string | null;
+	metadata?: Record<string, unknown>;
+	type: AccountAuditEventType;
+	userAgent: string | null;
+	userId: string;
 }
 
 export interface CreateAuthOptions {
@@ -72,6 +116,11 @@ export interface CreateAuthOptions {
 	 */
 	polarProducts?: Record<string, string>;
 	/**
+	 * v6 L8: receives sign-ins, password changes and 2FA changes for the
+	 * account audit log. Failures are swallowed (auditing never blocks auth).
+	 */
+	onAccountEvent?: (event: AccountAuthEvent) => Promise<void> | void;
+	/**
 	 * v5 B6: email sign-ups must send `acceptTerms: true` and the current
 	 * `termsVersion` (`SignUpConsentSchema`); default true.
 	 */
@@ -83,6 +132,12 @@ export interface CreateAuthOptions {
 	 * still require a verified address).
 	 */
 	sendVerificationEmail?: (email: VerificationEmail) => Promise<void>;
+	/**
+	 * v6 U6: delivers password reset links (`/request-password-reset`).
+	 * Required in production (createAuth throws without one); without it
+	 * password reset is unavailable.
+	 */
+	sendResetPassword?: (email: PasswordResetEmail) => Promise<void>;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
 }
@@ -204,6 +259,148 @@ export function apiKeyPlugin() {
 	});
 }
 
+/**
+ * v6 L8: TOTP + backup codes. API keys and bearer tokens are unaffected by
+ * design: keys are created inside a (2FA) session and are scoped, revocable
+ * credentials of their own.
+ */
+export function twoFactorPlugin() {
+	return twoFactor({
+		backupCodeOptions: { amount: BACKUP_CODE_COUNT },
+		issuer: TWO_FACTOR_ISSUER,
+		totpOptions: { digits: TOTP_DIGITS, period: TOTP_PERIOD_SECONDS },
+		trustDeviceMaxAge: TRUSTED_DEVICE_DAYS * 24 * 60 * 60,
+	});
+}
+
+const TRUNCATED_USER_AGENT_CHARS = 512;
+
+/** v6 L8: the client address and user agent of a Better Auth request. */
+export function requestOrigin(headers: Headers | null | undefined): {
+	ip: string | null;
+	userAgent: string | null;
+} {
+	const ip = headers?.get(CLIENT_IP_HEADER)?.trim() || null;
+	const userAgent =
+		headers?.get("user-agent")?.trim().slice(0, TRUNCATED_USER_AGENT_CHARS) ||
+		null;
+	return { ip, userAgent };
+}
+
+/** Sign-in paths whose new session is a completed sign-in. */
+const SIGN_IN_PATHS: readonly [prefix: string, method: string][] = [
+	["/sign-in/email", "password"],
+	["/sign-in/social", "social"],
+	["/callback/", "social"],
+	["/verify-email", "email_verification"],
+];
+/** Second-factor checks: a sign-in when no session existed before. */
+const TWO_FACTOR_VERIFY_PATHS: Record<string, string> = {
+	"/two-factor/verify-backup-code": "backup_code",
+	"/two-factor/verify-otp": "otp",
+	"/two-factor/verify-totp": "totp",
+};
+
+interface AuditHookContext {
+	context: {
+		newSession?: { user: { id: string } } | null;
+		returned?: unknown;
+		session?: { user: { id: string } } | null;
+	};
+	headers?: Headers;
+	path?: string;
+}
+
+/**
+ * v6 L8: the audit event a finished Better Auth request implies, or null.
+ * Runs after the `twoFactor` plugin's hook, so a password sign-in that
+ * still needs its second factor (no session yet) is not a sign-in.
+ */
+export function accountEventOf(
+	ctx: AuditHookContext
+): Omit<AccountAuthEvent, "ip" | "userAgent"> | null {
+	const { context, path = "" } = ctx;
+	if (context.returned instanceof APIError || context.returned instanceof Error) {
+		return null;
+	}
+	const created = context.newSession?.user.id ?? null;
+	const existing = context.session?.user.id ?? null;
+	const signIn = SIGN_IN_PATHS.find(([prefix]) => path.startsWith(prefix));
+	if (signIn && created) {
+		return {
+			metadata: { method: signIn[1] },
+			type: "account.sign_in",
+			userId: created,
+		};
+	}
+	const factor = TWO_FACTOR_VERIFY_PATHS[path];
+	if (factor && created && !existing) {
+		return {
+			metadata: { method: factor },
+			type: "account.sign_in",
+			userId: created,
+		};
+	}
+	// The first TOTP check of a session (setup) turns 2FA on: Better Auth
+	// then rotates the session.
+	if (path === "/two-factor/verify-totp" && created && existing) {
+		return { type: "account.two_factor_enabled", userId: existing };
+	}
+	if (path === "/two-factor/disable" && existing) {
+		return { type: "account.two_factor_disabled", userId: existing };
+	}
+	if (path === "/two-factor/generate-backup-codes" && existing) {
+		return { type: "account.backup_codes_regenerated", userId: existing };
+	}
+	if (path === "/change-password" && existing) {
+		return {
+			metadata: { via: "change_password" },
+			type: "account.password_changed",
+			userId: existing,
+		};
+	}
+	return null;
+}
+
+async function emitAccountEvent(
+	onAccountEvent: CreateAuthOptions["onAccountEvent"],
+	event: AccountAuthEvent
+): Promise<void> {
+	try {
+		await onAccountEvent?.(event);
+	} catch {
+		// Auditing is best effort; it never fails a sign-in.
+	}
+}
+
+/**
+ * v6 L8: a plugin (listed after `twoFactor`) whose after-hook reports
+ * account events. Plugin hooks run in plugin order, after `hooks.after`.
+ */
+function accountAuditPlugin(
+	onAccountEvent: CreateAuthOptions["onAccountEvent"]
+) {
+	return {
+		hooks: {
+			after: [
+				{
+					handler: createAuthMiddleware(async (ctx) => {
+						const event = accountEventOf(ctx as unknown as AuditHookContext);
+						if (event) {
+							await emitAccountEvent(onAccountEvent, {
+								...event,
+								...requestOrigin(ctx.headers),
+							});
+						}
+					}),
+					matcher: () => Boolean(onAccountEvent),
+				},
+			],
+		},
+		id: "alchemy-account-audit",
+	} satisfies BetterAuthPlugin;
+}
+
 /** Better Auth `trustedOrigins` (v3 H14). */
 export function trustedOrigins(
 	env: Pick<AuthConfig, "CORS_ORIGIN">,
@@ -267,11 +464,16 @@ export function createAuth(
 	const options: CreateAuthOptions = Array.isArray(optionsOrOrigins)
 		? { desktopOrigins: optionsOrOrigins as readonly string[] }
 		: (optionsOrOrigins as CreateAuthOptions);
-	const { sendVerificationEmail } = options;
+	const { onAccountEvent, sendResetPassword, sendVerificationEmail } = options;
 	const requireTermsConsent = options.requireTermsConsent ?? true;
 	if (options.nodeEnv === "production" && !sendVerificationEmail) {
 		throw new Error(
 			"Email verification is required in production: configure RESEND_API_KEY and EMAIL_FROM"
+		);
+	}
+	if (options.nodeEnv === "production" && !sendResetPassword) {
+		throw new Error(
+			"Password reset mail is required in production: configure RESEND_API_KEY and EMAIL_FROM"
 		);
 	}
 	const config = {
@@ -281,6 +483,9 @@ export function createAuth(
 				sameSite: options.cookieSameSite ?? "lax",
 				secure: true,
 			},
+			// v6 L8: the address the API resolved (trusted proxies only);
+			// rate limits and `session.ipAddress` use it.
+			ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
 		},
 		baseURL: env.BETTER_AUTH_URL,
 		database: mongodbAdapter(database),
@@ -303,8 +508,45 @@ export function createAuth(
 		},
 		emailAndPassword: {
 			enabled: true,
+			maxPasswordLength: PASSWORD_MAX_LENGTH,
+			minPasswordLength: PASSWORD_MIN_LENGTH,
+			// v6 U6: the reset link signs every device out.
+			onPasswordReset: async (
+				{ user }: { user: { id: string } },
+				request?: Request
+			) => {
+				await emitAccountEvent(onAccountEvent, {
+					metadata: { via: "reset" },
+					type: "account.password_changed",
+					userId: user.id,
+					...requestOrigin(request?.headers),
+				});
+			},
 			requireEmailVerification:
 				options.nodeEnv === "production" || Boolean(sendVerificationEmail),
+			resetPasswordTokenExpiresIn: PASSWORD_RESET_TOKEN_TTL_SECONDS,
+			revokeSessionsOnPasswordReset: true,
+			...(sendResetPassword
+				? {
+						sendResetPassword: async (
+							{
+								url,
+								user,
+							}: { url: string; user: { email: string; id: string; name: string } },
+							request?: Request
+						) => {
+							await sendResetPassword({
+								url,
+								user: { email: user.email, name: user.name },
+							});
+							await emitAccountEvent(onAccountEvent, {
+								type: "account.password_reset_requested",
+								userId: user.id,
+								...requestOrigin(request?.headers),
+							});
+						},
+					}
+				: {}),
 		},
 		...(sendVerificationEmail
 			? {
@@ -327,9 +569,22 @@ export function createAuth(
 				}
 			: {}),
 		hooks: { before: consentHook(requireTermsConsent) },
-		plugins: [...polarPlugins(env, options), expo(), bearer(), apiKeyPlugin()],
+		plugins: [
+			...polarPlugins(env, options),
+			expo(),
+			bearer(),
+			apiKeyPlugin(),
+			twoFactorPlugin(),
+			// After twoFactor: its hook decides whether a sign-in is complete.
+			accountAuditPlugin(onAccountEvent),
+		],
 		// v3 H14: limits sign-in / sign-up attempts across API instances.
-		rateLimit: { enabled: true, storage: "database" },
+		// v6 U6: reset requests are capped harder (mail bombing).
+		rateLimit: {
+			customRules: { "/request-password-reset": PASSWORD_RESET_REQUEST_LIMIT },
+			enabled: true,
+			storage: "database",
+		},
 		secret: env.BETTER_AUTH_SECRET,
 		session: {
 			cookieCache: { enabled: true, maxAge: SESSION_COOKIE_CACHE_SECONDS },

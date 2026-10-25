@@ -4,6 +4,9 @@ name: E2E
 # nightly, on demand, and on pull requests labelled "e2e" (new pushes to a
 # labelled PR re-run it via `synchronize`).
 #
+# Runs on ubuntu-24.04 with Node 24 action majors. The local dry run of these
+# exact steps is described in docs/testing.md ("E2E workflow dry run").
+#
 # Kept apart from ci.yml on purpose: the `labeled` trigger lives only here, so
 # a label event can never create Skipped check runs named lint, typecheck,
 # unit, agent-root or build that would override their failures.
@@ -36,7 +39,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
         contains(github.event.pull_request.labels.*.name, 'e2e'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CI: "true"
@@ -44,17 +47,18 @@ jobs:
       E2E_API_PORT: "3100"
       E2E_WEB_PORT: "3101"
       E2E_MAIL_SINK_PORT: "3102"
+      E2E_DOCS_URL: http://localhost:4000
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
       - name: Cache the mongod binary
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
           key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -69,19 +73,23 @@ jobs:
         env:
           NEXT_PUBLIC_SERVER_URL: http://localhost:3100
           NEXT_PUBLIC_SITE_URL: http://localhost:3101
-          # NEXT_PUBLIC_DOCS_URL stays unset (docs links hidden): a localhost
-          # docs URL needs ALLOW_LOCAL_DOCS_URL=1, which apps/web/.env.schema
-          # currently rejects (enum(0, 1) does not match the string "1").
+          # CI-6: docs links point at the local docs URL (the suite asserts
+          # the header and footer hrefs; the docs site itself is not started).
+          NEXT_PUBLIC_DOCS_URL: http://localhost:4000
+          ALLOW_LOCAL_DOCS_URL: "1"
           # LEGAL_* stay unset on purpose: the suite asserts the template banner.
         run: bun run build
-      - name: Playwright (core + v5)
+      - name: Playwright (core + v5 + v6)
         working-directory: packages/e2e
         run: bun run e2e
       - name: Upload the report and stack logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-report
+          # .stack/logs is a hidden path: upload-artifact (v4.4+, v7) skips
+          # hidden files unless told otherwise.
+          include-hidden-files: true
           path: |
             packages/e2e/playwright-report
             packages/e2e/test-results

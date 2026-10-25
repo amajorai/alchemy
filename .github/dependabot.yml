@@ -1,0 +1,19 @@
+# v6 CI-2: keep GitHub Actions on supported (Node 24) majors. One grouped PR
+# a week for every workflow under .github/workflows. npm dependencies are
+# not managed here (bun catalogs in the root package.json are bumped by hand).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:23"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"

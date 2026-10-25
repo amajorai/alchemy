@@ -1,4 +1,7 @@
+import type { LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { AgentError } from "./errors";
 import { createOwnedFile, type OwnerScope } from "./owned";
@@ -7,6 +10,7 @@ import { randomId } from "./util";
 export const MAX_PULL_BYTES = 20 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const IDLE_TIMEOUT_MS = 60_000;
+const BRACKETS = /^\[|\]$/g;
 
 function ipv4ToInt(ip: string): number {
 	const parts = ip.split(".").map(Number);
@@ -142,8 +146,100 @@ export function isBlockedAddress(ip: string): boolean {
 	return true;
 }
 
-/** Validate a URL for server-side download and return it parsed. */
-export async function assertPublicUrl(raw: string): Promise<URL> {
+/** Resolves a host name to its addresses (default: the system resolver). */
+export type HostResolver = (host: string) => Promise<string[]>;
+
+/**
+ * v6 L15: what `fs.pull` may not reach besides private and reserved
+ * ranges. The agent fills it with the VM's own addresses and the game
+ * network; tests inject a resolver.
+ */
+export interface PullGuard {
+	/** Extra IPv4 CIDRs refused as targets (the game network). */
+	blockedCidrs?: readonly string[];
+	/**
+	 * Replaces the private/reserved address check ({@link isBlockedAddress}).
+	 * Test seam only: lets a test reach servers on loopback.
+	 */
+	isReserved?: (ip: string) => boolean;
+	/** Resolver used to vet and pin each hop (default: the system resolver). */
+	resolve?: HostResolver;
+	/**
+	 * This host's own addresses (public IPv4/IPv6, Floating IP). An IPv6
+	 * address blocks its whole /64 (Hetzner routes the /64 to the VM).
+	 */
+	selfAddresses?: () => Promise<readonly (string | null | undefined)[]>;
+}
+
+/** A vetted hop: the URL and the address the connection is pinned to. */
+export interface VettedTarget {
+	address: string;
+	family: 4 | 6;
+	url: URL;
+}
+
+const IPV6_SELF_PREFIX_GROUPS = 4;
+
+const defaultResolve: HostResolver = async (host) =>
+	(await lookup(host, { all: true, verbatim: true })).map((a) => a.address);
+
+function inCidr(ip: string, cidr: string): boolean {
+	const [base = "", bitsText = "32"] = cidr.split("/");
+	const bits = Number(bitsText);
+	if (isIP(ip) !== 4 || isIP(base) !== 4 || !(bits >= 0 && bits <= 32)) {
+		return false;
+	}
+	const mask = bits === 0 ? 0 : (0xff_ff_ff_ff << (32 - bits)) >>> 0;
+	return (ipv4ToInt(ip) & mask) >>> 0 === (ipv4ToInt(base) & mask) >>> 0;
+}
+
+/** The IPv4 inside an IPv4-mapped/compatible IPv6 address, else the input. */
+function unmapV4(ip: string): string {
+	if (isIP(ip) !== 6) {
+		return ip;
+	}
+	const g = expandV6(ip);
+	if (!g) {
+		return ip;
+	}
+	const [g0, g1, g2, g3, g4, g5, g6 = 0, g7 = 0] = g;
+	const zeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+	if (zeroPrefix && (g5 === 0xff_ff || g5 === 0) && (g6 !== 0 || g7 > 1)) {
+		return `${g6 >>> 8}.${g6 & 0xff}.${g7 >>> 8}.${g7 & 0xff}`;
+	}
+	return ip;
+}
+
+/** True when `ip` is one of `self` (IPv4) or inside the /64 of one (IPv6). */
+export function isSelfAddress(
+	ip: string,
+	self: readonly (string | null | undefined)[]
+): boolean {
+	const target = unmapV4(ip);
+	const family = isIP(target);
+	return self.some((own) => {
+		if (!own) {
+			return false;
+		}
+		const mine = unmapV4(own);
+		if (family === 4) {
+			return isIP(mine) === 4 && mine === target;
+		}
+		if (family !== 6 || isIP(mine) !== 6) {
+			return false;
+		}
+		const a = expandV6(target);
+		const b = expandV6(mine);
+		return (
+			a !== null &&
+			b !== null &&
+			a.slice(0, IPV6_SELF_PREFIX_GROUPS).join(":") ===
+				b.slice(0, IPV6_SELF_PREFIX_GROUPS).join(":")
+		);
+	});
+}
+
+function parsePullUrl(raw: string): URL {
 	let url: URL;
 	try {
 		url = new URL(raw);
@@ -159,7 +255,21 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
 			"URLs with credentials are not allowed"
 		);
 	}
-	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	return url;
+}
+
+/**
+ * Validate one hop of a server-side download: scheme, no credentials, no
+ * local names, and every resolved address public, outside the blocked
+ * CIDRs and not this host. Returns the address to pin the connection to,
+ * so a second (rebinding) DNS answer is never used.
+ */
+export async function vetUrl(
+	raw: string,
+	guard: PullGuard = {}
+): Promise<VettedTarget> {
+	const url = parsePullUrl(raw);
+	const host = url.hostname.replace(BRACKETS, "").toLowerCase();
 	if (
 		host === "localhost" ||
 		host.endsWith(".localhost") ||
@@ -172,45 +282,133 @@ export async function assertPublicUrl(raw: string): Promise<URL> {
 		addresses = [host];
 	} else {
 		try {
-			addresses = (await lookup(host, { all: true, verbatim: true })).map(
-				(a) => a.address
-			);
+			addresses = await (guard.resolve ?? defaultResolve)(host);
 		} catch (error) {
 			throw new AgentError("invalid_params", `Could not resolve host ${host}`, {
 				cause: error,
 			});
 		}
 	}
-	if (addresses.length === 0 || addresses.some(isBlockedAddress)) {
+	const reserved = guard.isReserved ?? isBlockedAddress;
+	if (
+		addresses.length === 0 ||
+		addresses.some(
+			(ip) =>
+				reserved(ip) ||
+				(guard.blockedCidrs ?? []).some((cidr) => inCidr(unmapV4(ip), cidr))
+		)
+	) {
 		throw new AgentError(
 			"invalid_params",
 			"URL resolves to a private or reserved address"
 		);
 	}
-	return url;
+	const self = guard.selfAddresses
+		? await guard.selfAddresses().catch(() => [])
+		: [];
+	if (addresses.some((ip) => isSelfAddress(ip, self))) {
+		throw new AgentError(
+			"invalid_params",
+			"URL resolves to this server's own address"
+		);
+	}
+	const address = addresses[0] ?? "";
+	return { address, family: isIP(address) === 6 ? 6 : 4, url };
 }
 
-/** GET with manual redirects, re-validating every hop against the address guard. */
-async function fetchFollowingRedirects(
-	start: URL,
+/** Validate a URL for server-side download and return it parsed. */
+export async function assertPublicUrl(
+	raw: string,
+	guard: PullGuard = {}
+): Promise<URL> {
+	return (await vetUrl(raw, guard)).url;
+}
+
+type LookupCallback = (
+	error: NodeJS.ErrnoException | null,
+	address: string | LookupAddress[],
+	family?: number
+) => void;
+
+/** A `lookup` that always answers the vetted address (DNS pinning). */
+function pinnedLookup(target: VettedTarget) {
+	return (
+		_hostname: string,
+		options: { all?: boolean } | number | undefined,
+		callback: LookupCallback
+	): void => {
+		const all = typeof options === "object" && options?.all === true;
+		if (all) {
+			callback(null, [{ address: target.address, family: target.family }]);
+			return;
+		}
+		callback(null, target.address, target.family);
+	};
+}
+
+/**
+ * GET one hop, connected to the vetted address. TLS SNI, certificate
+ * checks and the Host header keep using the URL's host name.
+ */
+function requestPinned(
+	target: VettedTarget,
 	signal: AbortSignal
-): Promise<Response> {
-	let url = start;
-	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-		const response = await fetch(url, {
-			headers: { "User-Agent": "alchemy-agent" },
-			redirect: "manual",
-			signal,
+): Promise<IncomingMessage> {
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(new Error("aborted"));
+			return;
+		}
+		const send = target.url.protocol === "https:" ? httpsRequest : httpRequest;
+		let response: IncomingMessage | null = null;
+		const onAbort = () => {
+			const error = new Error("aborted");
+			response?.destroy(error);
+			request.destroy(error);
+		};
+		const request = send(
+			target.url,
+			{
+				headers: { "User-Agent": "alchemy-agent" },
+				lookup: pinnedLookup(target) as never,
+				method: "GET",
+			},
+			(res) => {
+				response = res;
+				res.once("close", () => signal.removeEventListener("abort", onAbort));
+				resolve(res);
+			}
+		);
+		signal.addEventListener("abort", onAbort, { once: true });
+		request.once("error", (error) => {
+			if (!response) {
+				signal.removeEventListener("abort", onAbort);
+			}
+			reject(error);
 		});
-		if (response.status < 300 || response.status >= 400) {
+		request.end();
+	});
+}
+
+/** GET with manual redirects, re-vetting and re-pinning every hop. */
+async function fetchFollowingRedirects(
+	start: VettedTarget,
+	guard: PullGuard,
+	signal: AbortSignal
+): Promise<IncomingMessage> {
+	let target = start;
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+		const response = await requestPinned(target, signal);
+		const status = response.statusCode ?? 0;
+		if (status < 300 || status >= 400) {
 			return response;
 		}
-		const location = response.headers.get("location");
-		await response.body?.cancel();
+		const { location } = response.headers;
+		response.destroy();
 		if (!location) {
 			throw new AgentError("internal", "Redirect without Location header");
 		}
-		url = await assertPublicUrl(new URL(location, url).toString());
+		target = await vetUrl(new URL(location, target.url).toString(), guard);
 	}
 	throw new AgentError("invalid_params", "Too many redirects");
 }
@@ -219,9 +417,10 @@ async function fetchFollowingRedirects(
 export async function pullUrl(
 	scope: OwnerScope,
 	rawUrl: string,
-	destAbs: string
+	destAbs: string,
+	guard: PullGuard = {}
 ): Promise<void> {
-	const url = await assertPublicUrl(rawUrl);
+	const target = await vetUrl(rawUrl, guard);
 	const controller = new AbortController();
 	let idle = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS);
 	const bump = () => {
@@ -229,39 +428,34 @@ export async function pullUrl(
 		idle = setTimeout(() => controller.abort(), IDLE_TIMEOUT_MS);
 	};
 	const temp = `${destAbs}.alchemy-tmp-${randomId()}`;
+	let response: IncomingMessage | null = null;
 	try {
-		const response = await fetchFollowingRedirects(url, controller.signal);
-		if (!response.ok) {
-			await response.body?.cancel();
-			throw new AgentError(
-				"internal",
-				`Download failed with HTTP ${response.status}`
-			);
+		response = await fetchFollowingRedirects(target, guard, controller.signal);
+		const status = response.statusCode ?? 0;
+		if (status < 200 || status >= 300) {
+			throw new AgentError("internal", `Download failed with HTTP ${status}`);
 		}
-		const declared = Number(response.headers.get("content-length") ?? "0");
+		const declared = Number(response.headers["content-length"] ?? "0");
 		if (declared > MAX_PULL_BYTES) {
-			await response.body?.cancel();
 			throw new AgentError("too_large", "File is larger than 20 GiB");
 		}
 		const sink = await createOwnedFile(scope.owner(), temp, 0);
 		let total = 0;
 		try {
-			if (response.body) {
-				for await (const chunk of response.body) {
-					bump();
-					total += chunk.byteLength;
-					if (total > MAX_PULL_BYTES) {
-						throw new AgentError("too_large", "File is larger than 20 GiB");
-					}
-					let written = 0;
-					while (written < chunk.byteLength) {
-						const { bytesWritten } = await sink.write(
-							chunk,
-							written,
-							chunk.byteLength - written
-						);
-						written += bytesWritten;
-					}
+			for await (const chunk of response as AsyncIterable<Buffer>) {
+				bump();
+				total += chunk.byteLength;
+				if (total > MAX_PULL_BYTES) {
+					throw new AgentError("too_large", "File is larger than 20 GiB");
+				}
+				let written = 0;
+				while (written < chunk.byteLength) {
+					const { bytesWritten } = await sink.write(
+						chunk,
+						written,
+						chunk.byteLength - written
+					);
+					written += bytesWritten;
 				}
 			}
 		} finally {
@@ -275,6 +469,7 @@ export async function pullUrl(
 		throw error;
 	} finally {
 		clearTimeout(idle);
+		response?.destroy();
 		await scope.runOps([{ op: "remove", path: temp }]).catch(() => undefined);
 	}
 }

@@ -96,6 +96,31 @@ All optional. Unset values hide the matching UI or disable the check.
 | `NOTIFY_ALLOW_PRIVATE_HOSTS` | – | Test only: `1` lets notification webhooks target private hosts |
 | `E2E_TEST_ROUTES` | – | Test only: `1` mounts `/api/_test/*` |
 
+### v6 observability
+
+All optional. See [Observability](/docs/self-hosting/observability) for how to use
+them.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `LOG_DRAIN` | – | Comma-separated [log drains](/docs/self-hosting/observability#log-drains): `otlp`, `axiom`, `sentry`. Unset, empty or `none`: the journal only. In production the API refuses to start with an unknown drain or a missing required variable |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | – | Required by the `otlp` drain: OTLP/HTTP endpoint |
+| `OTEL_EXPORTER_OTLP_HEADERS` | – | Sensitive. Headers for the OTLP endpoint, e.g. `Authorization=Basic …` |
+| `OTEL_SERVICE_NAME` | – | Service name reported to the OTLP backend, e.g. `alchemy-api` |
+| `AXIOM_TOKEN` | – | Sensitive. Required by the `axiom` drain: an ingest token |
+| `AXIOM_DATASET` | – | Required by the `axiom` drain: the dataset name |
+| `SENTRY_DSN` | – | Sensitive. Required by the `sentry` drain. Sentry receives error-level events only |
+| `SENTRY_ENVIRONMENT` | – | Sentry environment, e.g. `production` |
+| `SENTRY_RELEASE` | – | Sentry release, e.g. the deployed commit SHA |
+| `METRICS_TOKEN` | – | Sensitive, 32+ characters. Bearer token for [`/internal/metrics`](/docs/self-hosting/observability#metrics). Unset: the route answers `404` |
+| `OPS_ALERT_WEBHOOK_URL` | – | Sensitive. Discord or Slack incoming webhook for [watchdog alerts](/docs/self-hosting/observability#watchdog-alerts), in addition to the email to `ADMIN_EMAILS` |
+| `WAKER_LOCATIONS` | – | Comma-separated locations that must have a polling [waker](/docs/self-hosting/wakers), e.g. `fsn1`. The Platform stack sets it from the wakers it deploys. A listed location whose waker never polled raises a `waker_stale` alert |
+
+Password reset, two-factor authentication and the sessions list need no
+configuration: reset emails use the same sender as verification emails
+(`RESEND_API_KEY`, `EMAIL_FROM`). Outside production without a sender, the API
+logs the reset link instead, as it does for verification links.
+
 Static prices, the trial, locations and the legal version are code, not
 configuration: see `packages/shared/src/plans.ts` and `legal.ts`, and
 [Unit economics](/docs/self-hosting/unit-economics) before changing a price.
@@ -117,6 +142,7 @@ secrets. Changing it invalidates them, and their channels must be entered again.
 | `ALLOW_LOCAL_DOCS_URL` | `1` lets a production build keep a localhost docs URL (local smoke and e2e builds only) |
 | `PUBLIC_STATUS_PROXY_SECRET` | Shared with the API: lets `/s/<label>` forward the visitor IP for per-visitor rate limits |
 | `LEGAL_COMPANY_NAME`, `LEGAL_JURISDICTION`, `LEGAL_CONTACT_EMAIL`, `LEGAL_EFFECTIVE_DATE` | Fill the `/legal/*` templates (same values as on the API) |
+| `SECURITY_CONTACT_EMAIL` | v6. Address for vulnerability reports, published as `Contact: mailto:…` in [`/.well-known/security.txt`](/docs/security#reporting-a-vulnerability). Falls back to `SUPPORT_EMAIL`. Use a monitored mailbox |
 
 ## Mobile app (`apps/native`)
 
@@ -144,6 +170,12 @@ add-on), sends owners to the web panel to accept a pending Minecraft EULA, and h
 **Export my data** and **Delete account** on the Account screen (Apple requires
 in-app account deletion).
 
+Since v6 the sign-in form handles [two-factor authentication](/docs/account-security#two-factor-authentication):
+when the API answers a sign-in with a 2FA challenge, the app asks for the
+authenticator code or a backup code (with "Trust this device"), so users who turn
+on 2FA can still sign in. **Forgot password?** opens `<EXPO_PUBLIC_WEB_URL>/forgot-password`
+in the browser and is hidden without a web URL.
+
 ## Browser extension (`apps/extension`)
 
 | Build-time variable | Default | Description |
@@ -163,6 +195,11 @@ recommended plan of each game (plans on sale only) with a link into the deploy
 wizard. Since v5 it sends the `plans-v5` capability header, shows "address may
 change on wake" for servers without a static IP, and links a pending Minecraft EULA
 to the web panel.
+
+The extension has no sign-in form of its own: signed-out users are sent to the
+web app's sign-in page, so [two-factor authentication](/docs/account-security#two-factor-authentication)
+and password reset need nothing in the extension. When a session is revoked or
+a password is reset, the popup shows the signed-out state on its next request.
 
 ## Docs (`apps/fumadocs`)
 

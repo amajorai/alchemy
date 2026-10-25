@@ -13,7 +13,9 @@ const STACK_BOOT_TIMEOUT_MS = 600_000;
  * reused, so specs can be iterated quickly.
  *
  * Projects: `core` covers the v1-v4 journeys; `v5` covers the v5 features
- * (consent, EULA, waitlist, static IP, account export/deletion, client caps).
+ * (consent, EULA, waitlist, static IP, account export/deletion, client caps);
+ * `v6` covers password reset, 2FA, sessions, the audit log, Slack channels,
+ * the status page and the docs links.
  */
 export default defineConfig({
 	expect: { timeout: 15_000 },
@@ -32,6 +34,14 @@ export default defineConfig({
 		{
 			name: "v5",
 			testDir: "tests/v5",
+			use: {
+				...devices["Desktop Chrome"],
+				viewport: { height: 900, width: 1440 },
+			},
+		},
+		{
+			name: "v6",
+			testDir: "tests/v6",
 			use: {
 				...devices["Desktop Chrome"],
 				viewport: { height: 900, width: 1440 },

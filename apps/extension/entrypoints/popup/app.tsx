@@ -28,7 +28,7 @@ import {
 } from "@/lib/format";
 import { type JobRow, jobLine } from "@/lib/jobs";
 import { requestBadgeRefresh } from "@/lib/messages";
-import { type ExtensionSettings, getSettings } from "@/lib/settings";
+import { type ExtensionSettings, getSettings, signInUrl } from "@/lib/settings";
 
 type QuickAction = PowerAction | "wake";
 
@@ -417,7 +417,7 @@ function App() {
 	}, [settings]);
 	const openLogin = useCallback(() => {
 		if (settings) {
-			openTab(`${settings.webUrl}/login`);
+			openTab(signInUrl(settings.webUrl));
 		}
 	}, [settings]);
 	const openDeploy = useCallback(() => {

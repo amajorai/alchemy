@@ -1,4 +1,11 @@
-import type { EgressStatus } from "@alchemy/shared/fleet";
+import { readFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import type { EgressStatus, SnatStatus } from "@alchemy/shared/fleet";
+import {
+	EGRESS_ENV_PATH,
+	SNAT_CHAIN,
+	SNAT_ENV_KEY,
+} from "@alchemy/shared/fleet";
 import type { AgentHealthEvent } from "@alchemy/shared/protocol";
 import {
 	EGRESS_CHECK_INTERVAL_MS,
@@ -7,6 +14,7 @@ import {
 	HEALTH_EVENT_MIN_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 import type { SftpStatus } from "@alchemy/shared/sftp";
+import { isErrno } from "./errors";
 import { createLogger } from "./log";
 import { type ExecResult, exec } from "./util";
 
@@ -107,6 +115,141 @@ export async function checkEgress(
 	}
 }
 
+const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
+const QUOTED = /^(["'])(.*)\1$/;
+const WHITESPACE = /\s+/;
+
+/** Parse a systemd `EnvironmentFile` (KEY=VALUE lines, `#` comments, optional quotes). */
+export function parseEnvFile(text: string): Record<string, string> {
+	const env: Record<string, string> = {};
+	for (const line of text.split("\n")) {
+		if (line.trim().startsWith("#")) {
+			continue;
+		}
+		const match = ENV_LINE.exec(line);
+		const key = match?.[1];
+		if (!key) {
+			continue;
+		}
+		const raw = match[2] ?? "";
+		env[key] = QUOTED.exec(raw)?.[2] ?? raw;
+	}
+	return env;
+}
+
+/** Reads {@link EGRESS_ENV_PATH}; null when the file does not exist. */
+export type EgressEnvReader = () => Promise<string | null>;
+
+const defaultReadEgressEnv: EgressEnvReader = async () => {
+	try {
+		return await readFile(EGRESS_ENV_PATH, "utf8");
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) {
+			return null;
+		}
+		throw error;
+	}
+};
+
+/**
+ * The Floating IPv4 game egress is SNATed to ({@link SNAT_ENV_KEY} in
+ * {@link EGRESS_ENV_PATH}, v6 H1); null when unset or invalid. Throws when
+ * the file exists but cannot be read.
+ */
+export async function readSnatIpv4(
+	readEnv: EgressEnvReader = defaultReadEgressEnv
+): Promise<string | null> {
+	const text = await readEnv();
+	const value = text === null ? "" : (parseEnvFile(text)[SNAT_ENV_KEY] ?? "");
+	return isIP(value) === 4 ? value : null;
+}
+
+export interface SnatCheckOptions extends EgressCheckOptions {
+	/** Reads the egress env file (default {@link EGRESS_ENV_PATH}). Injected for tests. */
+	readEnv?: EgressEnvReader;
+}
+
+/** Whether `iptables -S <chain>` output SNATs to `ip`. */
+export function hasSnatRule(rules: string, ip: string): boolean {
+	return rules.split("\n").some((line) => {
+		const words = line.trim().split(WHITESPACE);
+		const target = words.indexOf("-j");
+		const to = words.indexOf("--to-source");
+		return (
+			words[0] === "-A" &&
+			words[target + 1] === "SNAT" &&
+			to !== -1 &&
+			words[to + 1] === ip
+		);
+	});
+}
+
+/** Whether `iptables -t nat -S POSTROUTING` output jumps to {@link SNAT_CHAIN}. */
+export function hasSnatJump(rules: string): boolean {
+	return rules.split("\n").some((line) => {
+		const words = line.trim().split(WHITESPACE);
+		const target = words.indexOf("-j");
+		return (
+			words[0] === "-A" &&
+			words[1] === "POSTROUTING" &&
+			target !== -1 &&
+			words[target + 1] === SNAT_CHAIN
+		);
+	});
+}
+
+/**
+ * v6 H1: whether game egress is SNATed to the Floating IP. `off` without
+ * {@link SNAT_ENV_KEY}; `active` when the `nat` chain {@link SNAT_CHAIN}
+ * SNATs to that address and POSTROUTING jumps to it; `missing` otherwise;
+ * `unknown` for the process runtime, without root or iptables, or when the
+ * env file is unreadable. Never throws.
+ */
+export async function checkSnat(
+	options: SnatCheckOptions
+): Promise<SnatStatus> {
+	if (options.runtime !== "docker") {
+		return "unknown";
+	}
+	let ip: string | null;
+	try {
+		ip = await readSnatIpv4(options.readEnv);
+	} catch (error) {
+		log.debug("egress env unreadable", error);
+		return "unknown";
+	}
+	if (ip === null) {
+		return "off";
+	}
+	const isRoot =
+		options.root ??
+		(typeof process.getuid === "function" && process.getuid() === 0);
+	if (!isRoot) {
+		return "unknown";
+	}
+	const run = options.run ?? defaultRun;
+	try {
+		const chain = await run(["iptables", "-w", "-t", "nat", "-S", SNAT_CHAIN]);
+		if (chain.code !== 0 || !hasSnatRule(chain.stdout, ip)) {
+			return "missing";
+		}
+		const postrouting = await run([
+			"iptables",
+			"-w",
+			"-t",
+			"nat",
+			"-S",
+			"POSTROUTING",
+		]);
+		return postrouting.code === 0 && hasSnatJump(postrouting.stdout)
+			? "active"
+			: "missing";
+	} catch (error) {
+		log.debug("iptables unavailable", error);
+		return "unknown";
+	}
+}
+
 export interface HealthReporterOptions {
 	/** Egress check (default {@link checkEgress}). */
 	egress: () => Promise<EgressStatus>;
@@ -118,6 +261,12 @@ export interface HealthReporterOptions {
 	minIntervalMs?: number;
 	/** Current SFTP listener state; null when SFTP is not available. */
 	sftp: () => SftpStatus | null;
+	/** v6 H1 SNAT check (default: not reported, for older wiring and tests). */
+	snat?: () => Promise<SnatStatus>;
+}
+
+function sameHealth(a: AgentHealthEvent, b: AgentHealthEvent): boolean {
+	return a.egress === b.egress && a.snat === b.snat && sameSftp(a.sftp, b.sftp);
 }
 
 function sameSftp(a: SftpStatus | null, b: SftpStatus | null): boolean {
@@ -142,6 +291,7 @@ function sameSftp(a: SftpStatus | null, b: SftpStatus | null): boolean {
 export class HealthReporter {
 	private readonly options: HealthReporterOptions;
 	private egressStatus: EgressStatus = "unknown";
+	private snatStatus: SnatStatus = "unknown";
 	private lastSent: AgentHealthEvent | null = null;
 	private lastSentAt = 0;
 	private interval: ReturnType<typeof setInterval> | null = null;
@@ -157,23 +307,35 @@ export class HealthReporter {
 		return this.egressStatus;
 	}
 
+	/** The latest SNAT result (v6 H1). */
+	get snat(): SnatStatus {
+		return this.snatStatus;
+	}
+
 	/** The event describing the current state. */
 	current(): AgentHealthEvent {
 		return {
 			egress: this.egressStatus,
 			event: "health",
 			sftp: this.options.sftp(),
+			...(this.options.snat ? { snat: this.snatStatus } : {}),
 		};
 	}
 
-	/** Re-check the egress rules now (concurrent calls share one check). */
+	/**
+	 * Re-check the egress (and SNAT) rules now; resolves to the egress
+	 * status. Concurrent calls share one check.
+	 */
 	checkNow(): Promise<EgressStatus> {
-		this.checking ??= this.options
-			.egress()
-			.catch(() => "unknown" as const)
-			.then((status) => {
-				this.egressStatus = status;
-				return status;
+		const { snat } = this.options;
+		this.checking ??= Promise.all([
+			this.options.egress().catch(() => "unknown" as const),
+			snat ? snat().catch(() => "unknown" as const) : this.snatStatus,
+		])
+			.then(([egress, snatStatus]) => {
+				this.egressStatus = egress;
+				this.snatStatus = snatStatus;
+				return egress;
 			})
 			.finally(() => {
 				this.checking = null;
@@ -213,8 +375,7 @@ export class HealthReporter {
 		const previous = this.lastSent;
 		const justSent =
 			previous !== null &&
-			previous.egress === next.egress &&
-			sameSftp(previous.sftp, next.sftp) &&
+			sameHealth(previous, next) &&
 			Date.now() - this.lastSentAt <
 				(this.options.minIntervalMs ?? HEALTH_EVENT_MIN_INTERVAL_MS);
 		if (!justSent) {
@@ -226,11 +387,7 @@ export class HealthReporter {
 	changed(): void {
 		const next = this.current();
 		const previous = this.lastSent;
-		if (
-			previous &&
-			previous.egress === next.egress &&
-			sameSftp(previous.sftp, next.sftp)
-		) {
+		if (previous && sameHealth(previous, next)) {
 			return;
 		}
 		const wait =

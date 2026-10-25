@@ -1,3 +1,4 @@
+import { CLIENT_IP_HEADER } from "@alchemy/auth";
 import { CLIENT_CAPABILITIES_HEADER } from "@alchemy/shared/api";
 import { API_KEY_HEADER } from "@alchemy/shared/api-keys";
 import type { BetterAuthInstance } from "evlog/better-auth";
@@ -11,6 +12,7 @@ import {
 	clientCapabilitiesFrom,
 	runWithClientCapabilities,
 } from "./lib/client-capabilities";
+import { clientIp } from "./lib/client-ip";
 import { errorBody, toApiHttpError } from "./lib/errors";
 import { createLogger } from "./lib/logger";
 import { createAccountRoutes } from "./routes/account";
@@ -77,6 +79,21 @@ export function allowedNativeProtocols(
 		protocols.add("exp:");
 	}
 	return protocols;
+}
+
+/**
+ * v6 L8: hand Better Auth the client address resolved by the trusted-proxy
+ * rules (`clientIp`) in {@link CLIENT_IP_HEADER}, replacing anything the
+ * client sent. Better Auth reads only that header (rate limits, session
+ * IPs, the audit log), never a spoofable `X-Forwarded-For`.
+ */
+export function withClientIpHeader(request: Request, ip: string): Request {
+	const headers = new Headers(request.headers);
+	headers.delete(CLIENT_IP_HEADER);
+	if (ip) {
+		headers.set(CLIENT_IP_HEADER, ip);
+	}
+	return new Request(request, { headers });
 }
 
 /** Build the Hono application (no side effects; boot lives in index.ts). */
@@ -222,7 +239,9 @@ export function createApp(deps: AppDeps) {
 	app.all("/api/auth/api-key/*", (c) =>
 		c.json(errorBody("not_found", "Not found"), 404)
 	);
-	app.on(["POST", "GET"], "/api/auth/*", (c) => auth.handler(c.req.raw));
+	app.on(["POST", "GET"], "/api/auth/*", (c) =>
+		auth.handler(withClientIpHeader(c.req.raw, clientIp(c)))
+	);
 
 	app.get("/polar/success", (c) => {
 		const requestUrl = new URL(c.req.url);

@@ -2,6 +2,7 @@ import type { ServerStatus } from "@alchemy/shared/api";
 import type { CustomDomainStatus } from "@alchemy/shared/domains";
 import type { AgentInfo } from "@alchemy/shared/fleet";
 import type { GameId } from "@alchemy/shared/games";
+import type { WakeSource } from "@alchemy/shared/observability";
 import type { LocationId, PlanId } from "@alchemy/shared/plans";
 import type { ExtraPort } from "@alchemy/shared/ports";
 import type { PowerState } from "@alchemy/shared/protocol";
@@ -176,6 +177,13 @@ export interface GameServerTrial {
 	upgradePlanId: PlanId | null;
 }
 
+/** v6 L13: an open wake request (see `GameServerFields.wakeRequest`). */
+export interface GameServerWakeRequest {
+	/** When the wake was requested (the wake job was queued). */
+	at: Date;
+	source: WakeSource;
+}
+
 /** `GameServer.agent` (v4 F4): persisted from the last hello / health event. */
 export type GameServerAgentInfo = Omit<
 	AgentInfo,
@@ -293,6 +301,12 @@ export interface GameServerFields {
 	vmCreatedAt?: Date | null;
 	/** v5 B3: a wake waiting for capacity; null otherwise. */
 	wakeCapacity?: GameServerWakeCapacity | null;
+	/**
+	 * v6 L13: the open wake request (set when a wake is queued, cleared when
+	 * the agent first reports the game running), observed into the
+	 * `alchemy_wake_to_ready_seconds` histogram.
+	 */
+	wakeRequest?: GameServerWakeRequest | null;
 	/** When `wakerReservedId` was set (old reservations stop counting). */
 	wakerReservedAt?: Date | null;
 	/**
@@ -429,6 +443,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 		variables: { default: () => new Map(), of: String, type: Map },
 		vmCreatedAt: { default: null, type: Date },
 		wakeCapacity: { default: null, type: Schema.Types.Mixed },
+		wakeRequest: { default: null, type: Schema.Types.Mixed },
 		wakerReservedAt: { default: null, type: Date },
 		wakerReservedId: { default: null, type: String },
 		wakerServerId: { default: null, type: String },

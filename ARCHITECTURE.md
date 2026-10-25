@@ -18,7 +18,12 @@ readiness: a repriced lineup that covers Hetzner's costs (checked by a script),
 the Floating IP as an opt-in **Static IP + wake-on-connect** add-on, live
 Hetzner availability with sold-out and waitlist states, shared per-game
 Firewalls, a capacity gauge, versioned legal consent, explicit Minecraft EULA
-acceptance, and account deletion and data export.
+acceptance, and account deletion and data export. v6 hardens the launch:
+password reset, two-factor authentication, a sessions list and an account audit
+log; Slack notifications; a public platform status page; log drains, error
+tracking, Prometheus metrics and watchdog alerts for operators; a clean
+`host.prepareShutdown` before a VM is deleted; and game egress through the
+Floating IP (SNAT).
 
 ```
  browser / native / extension / scripts
@@ -30,8 +35,12 @@ acceptance, and account deletion and data export.
    ├─ Tunnel hub  WS /agent/v1/connect  ◄──────────────┐ agent dials OUT (TLS via control plane)
    ├─ Waker API  /internal/waker/v1/*  ◄───────────┐    │ waker polls assignments / requests wakes
    ├─ Scheduler (cron schedules, Mongo-locked)      │    │
-   ├─ Notifier (outbox → Discord, webhook, email)   │    │
+   ├─ Notifier (outbox → Discord, Slack, webhook,   │    │
+   │   email)                                       │    │
    ├─ Health  /health/live, /health/ready           │    │
+   ├─ Watchdog (alerts → ADMIN_EMAILS, ops webhook) │    │
+   ├─ /internal/metrics (Prometheus, bearer)        │    │
+   ├─ Platform status /api/status (public)          │    │
    ├─ Content proxies (Modrinth, Hangar, Spiget,    │    │
    │   CurseForge, FTB, Mojang/Paper/… versions)    │    │
    ├─ Offsite backups (SigV4 presign) ──────────────┼────┼── S3 bucket (Hetzner OS / R2 / MinIO)
@@ -72,18 +81,21 @@ acceptance, and account deletion and data export.
 
 | Path | Owner / purpose |
 | --- | --- |
-| `packages/shared` | **The contract.** `games.ts` (catalog, variable groups, generated secrets, container limits, digest-pinned images, `recommendedPlan`), `plans.ts` (plans → Hetzner server types sorted by price, locations, `validatePlanChange`), `protocol.ts` (agent tunnel frames + RPC methods, `hello.features` + `hasAgentFeature`, tunnel limits, disk events), `api.ts` (REST/WS DTOs, job summary/detail, health, notification DTOs, statuses, every route with its permission, provisioner⇄stack env contract), `permissions.ts` (sub-user permissions), `schedules.ts`, `players.ts`, `mods.ts` (Modrinth targets), `notifications.ts` (events, channel inputs, webhook signing), `waker.ts` (internal waker API); v4 adds `backups-offsite.ts`, `api-keys.ts`, `domains.ts`, `modpacks.ts`, `versions.ts`, `worlds.ts`, `sftp.ts`, `ports.ts`, `metrics.ts`, `public-status.ts`, `turnstile.ts`, `fleet.ts` and `openapi.ts` (route registry behind `/api/openapi.json`); v5 adds `economics.ts` (cost model, margins, live-pricing conversion), `availability.ts` (Hetzner stock, availability DTO, waitlist, capacity gauge), `legal.ts` (documents, placeholders, banner rule, consent versions) and `account-deletion.ts` (deletion flow and DTOs), and extends `plans.ts` (`sellable`, `SELLABLE_PLAN_LIST`, Colossus, `STATIC_IP_ADDON`, launch and coming-soon locations, network zones, v5 `TRIAL`, whole-hour metering), `games.ts` (`eula`, `requiredForPublicPlay`, `firstBootMinutes`) and `api.ts` (`staticIp`, `eula`, client capabilities and `dtoForClient`, export DTO, new stack env). Import via subpaths: `@alchemy/shared/games`, etc. Do not change shapes without updating every consumer; new fields are optional or defaulted so older agents and clients keep parsing. |
-| `scripts` | Operator and CI scripts: `resolve-image-digests.ts` (weekly digest bumps), `platform-backup.ts` / `platform-restore-drill.ts`, `migrate-state.ts`, `generate-api-reference.ts` (writes the docs' API reference from `@alchemy/shared/openapi`; `--check` runs in `.github/workflows/docs.yml`); v5 adds `check-unit-economics.ts` (live Hetzner prices vs plan prices, fails below the margin gate), `hetzner-preflight.ts` (stock per sellable plan × launch location, waker candidates) and `launch-smoke.ts` + `game-probes.ts` (runbook stage 3 against real servers, never in CI). |
-| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/customer-base.ts` — v5 shared resources of the customer project (one Firewall per catalog game, and the waker VMs of `PLATFORM_WAKER_LOCATIONS`: `<loc>`, `<zone>` or `<zone>:<n>`). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including the docs site (and the wakers only while platform and customers share one project). |
-| `apps/agent` | Daemon on every game VM. `src/main.ts` exports `runAgent(config)` and `loadAgentConfigFromEnv()`. `src/service.ts` is the `Hetzner.Service` wrapper that Alchemy bundles and runs under systemd. Runtimes: `docker` (production) and `process` (local dev/tests: runs a command directly, no Docker). Also reports players (RCON/console `list`, A2S_PLAYER), guards archive extraction against zip bombs, sweeps stale upload temp files and grows the filesystem after a Volume resize. |
+| `packages/shared` | **The contract.** `games.ts` (catalog, variable groups, generated secrets, container limits, digest-pinned images, `recommendedPlan`), `plans.ts` (plans → Hetzner server types sorted by price, locations, `validatePlanChange`), `protocol.ts` (agent tunnel frames + RPC methods, `hello.features` + `hasAgentFeature`, tunnel limits, disk events), `api.ts` (REST/WS DTOs, job summary/detail, health, notification DTOs, statuses, every route with its permission, provisioner⇄stack env contract), `permissions.ts` (sub-user permissions), `schedules.ts`, `players.ts`, `mods.ts` (Modrinth targets), `notifications.ts` (events, channel inputs, webhook signing), `waker.ts` (internal waker API); v4 adds `backups-offsite.ts`, `api-keys.ts`, `domains.ts`, `modpacks.ts`, `versions.ts`, `worlds.ts`, `sftp.ts`, `ports.ts`, `metrics.ts`, `public-status.ts`, `turnstile.ts`, `fleet.ts` and `openapi.ts` (route registry behind `/api/openapi.json`); v5 adds `economics.ts` (cost model, margins, live-pricing conversion), `availability.ts` (Hetzner stock, availability DTO, waitlist, capacity gauge), `legal.ts` (documents, placeholders, banner rule, consent versions) and `account-deletion.ts` (deletion flow and DTOs), and extends `plans.ts` (`sellable`, `SELLABLE_PLAN_LIST`, Colossus, `STATIC_IP_ADDON`, launch and coming-soon locations, network zones, v5 `TRIAL`, whole-hour metering), `games.ts` (`eula`, `requiredForPublicPlay`, `firstBootMinutes`) and `api.ts` (`staticIp`, `eula`, client capabilities and `dtoForClient`, export DTO, new stack env); v6 adds `account-security.ts` (password reset paths and schemas, TOTP/backup-code schemas, sessions DTOs and `describeUserAgent`, audit query/DTOs and `auditCsv`) and `observability.ts` (log drains, `PLATFORM_METRICS` + `renderPrometheus`, watchdog alerts, public platform status), and extends `protocol.ts` (`prepare-shutdown` feature, `host.prepareShutdown`/`host.cancelShutdown`, `hello.snat`/`health.snat`), `fleet.ts` (`SnatStatus`, SNAT env/chain names), `notifications.ts` (Slack: `slackMessageFromPayload`), `api.ts` (`AccountDto.security`, activity `ip`/`userAgent`) and `openapi.ts` (`V6_ROUTES`). Import via subpaths: `@alchemy/shared/games`, etc. Do not change shapes without updating every consumer; new fields are optional or defaulted so older agents and clients keep parsing. |
+| `scripts` | Operator and CI scripts: `resolve-image-digests.ts` (weekly digest bumps), `platform-backup.ts` / `platform-restore-drill.ts`, `migrate-state.ts`, `generate-api-reference.ts` (writes the docs' API reference from `@alchemy/shared/openapi`; `--check` runs in `.github/workflows/docs.yml`); v5 adds `check-unit-economics.ts` (live Hetzner prices vs plan prices, fails below the margin gate), `hetzner-preflight.ts` (stock per sellable plan × launch location, waker candidates), `heal-game-firewalls.ts` (re-attaches the shared game Firewalls to servers that lost theirs; the platform workflow runs it after every CustomerBase deploy) and `launch-smoke.ts` + `game-probes.ts` (runbook stage 3 against real servers, never in CI). v6 schedules the preflight (daily) and the live unit-economics check (weekly) in `.github/workflows/platform-scheduled.yml`, which opens or closes one `ops-alert` issue per check (`ops-alert-issue.sh`). |
+| `packages/infra` | Alchemy stacks. `src/game-server.ts` — per-customer stack driven by `GS_*` env (see `GameServerStackEnvSchema`). `src/customer-base.ts` — v5 shared resources of the customer project (one Firewall per catalog game, and the waker VMs of `PLATFORM_WAKER_LOCATIONS`: `<loc>`, `<zone>` or `<zone>:<n>`). `src/platform.ts` (root `alchemy.run.ts`) — the control-plane stack on Hetzner, including the docs site (and the wakers only while platform and customers share one project). v6: cloud-init adds the Floating IP with `ip addr replace` + `netplan generate` (no `netplan apply` blip) and writes `ALCHEMY_SNAT_IPV4` for the egress SNAT; the Platform stack passes the observability env and `WAKER_LOCATIONS` to the API and keeps `/internal/metrics` behind a bearer; `test/boot-contract.test.ts` renders every game × plan × static-IP cloud-init and parses the agent config it writes. |
+| `apps/agent` | Daemon on every game VM. `src/main.ts` exports `runAgent(config)` and `loadAgentConfigFromEnv()`. `src/service.ts` is the `Hetzner.Service` wrapper that Alchemy bundles and runs under systemd. Runtimes: `docker` (production) and `process` (local dev/tests: runs a command directly, no Docker). Also reports players (RCON/console `list`, A2S_PLAYER), guards archive extraction against zip bombs, sweeps stale upload temp files and grows the filesystem after a Volume resize. v6: `host.prepareShutdown` / `host.cancelShutdown` (feature `prepare-shutdown`), the SNAT status in `hello`/`health`, and `fs.pull` pinned to the vetted address on every redirect hop with the VM's own addresses blocked. |
 | `apps/waker` | Daemon on the per-network-zone waker VM (Bun, launched by `src/service.ts` like the agent). Polls `GET /internal/waker/v1/assignments`, adds the assigned Floating IPs to `eth0` (label `eth0:wk`), answers Minecraft Java Server List Ping / Login, Bedrock RakNet ping and Source A2S as a sleeping server, and calls `POST /internal/waker/v1/wake` on a real join attempt. TCP binds `0.0.0.0` (destination = `localAddress`); UDP binds per Floating IP (`ip_nonlocal_bind`). |
-| `apps/server` | Hono API: auth, REST + browser WS, tunnel hub, access control (owner/member permissions on every route, WS frame and AI tool), provisioner (`alchemy` driver for Hetzner, `local` driver that spawns the agent as a child process for development; redacted job logs, graceful drain), scheduler, notifier, health probes, waker API, Modrinth proxy, streaming multipart uploads, Polar webhooks + plan changes + lease-guarded usage metering outbox, AI server-admin assistant. |
-| `packages/db` | Mongoose models: `GameServer` (v4: `agent` info, `subdomain`, `customDomains`, `extraPorts`, `publicStatus`, `sftpEnabled`, trial fields), `ProvisionJob` (TTL: 30 d after success/cancel, 90 d after failure; v4 `priority`, `runAfter`, `scope`), `ActivityLog` (v4 `actorType`, `keyId`), `UsageRecord`, `ServerMember`, `ServerInvite`, `Schedule`, `InstalledModRecord` (v4 `source`), `WakerNode`, `NotificationChannel`, `NotificationOutbox`, `PlatformLock`; v4 `BackupRecord`, `FleetRollout`, `ProvisionerSlot` + `ProvisionerState` (global leases, Hetzner backoff), `ServerMetric` (time series, per-sample TTL), `SftpCredential`, `TrialAccount` (free minutes per user), `TrialClaim` (one trial per canonical email), `WsTicket` (TTL); plus Better Auth collections (TTL on sessions and verifications; v4 `apikey` from `@better-auth/api-key`). |
-| `packages/auth` | Better Auth + Polar plugin (products from `POLAR_PRODUCTS`, webhooks) + API key plugin (`agc_` prefix, scope in metadata, per-key rate limit). |
-| `apps/web` | Next.js: landing, pricing, deploy wizard, dashboard (owned + shared servers), server panel (console via xterm.js, file manager + Monaco editor, players, schedules, mods, settings with plan and members, backups, activity), invite accept page `/invite/[token]`. |
-| `apps/native` | Expo app: server list (owned + shared, "Shared" badge, free-trial hours chip, "Wakes on join"; recommended plan per game when empty), power, live console, players (kick), recent provisioning jobs (`JobSummaryDto`, never the log), low-disk banner (`disk` WS frame, stats fallback for old agents), free-trial banner, outdated-agent hint (`agentOutdated`), public status page link (`EXPO_PUBLIC_WEB_URL` + `/s/<label>`), plans in price order with the recommended plan (owners), complete payment; controls hidden without the matching permission. Unknown WS frames (e.g. `backupRecord`) are dropped. v4 helpers live in `lib/server-extras.ts`. v5 (`lib/v5.ts`): sends the `plans-v5` capability (REST header, WS `?caps=`), offers only sellable plans (retired ones only as the current plan), "address may change on wake" without a static IP, an EULA notice that opens the web panel, legal links and a consent notice on sign-up, and **Export my data** (share sheet) and **Delete account** (Apple requirement) on the Account screen. |
-| `apps/extension` | WXT browser extension: popup with server status, "Shared" badge, free-trial hours chip, quick power actions (with `power`), "Wakes on join" footer, latest job summary of changing or failed servers, recommended plan per game with a deploy-wizard link when empty, complete payment. No zod in the popup: catalog, job and trial bodies are validated by hand. v5: sends the `plans-v5` capability header, filters `sellable: false` plans out of offers, shows "address may change on wake" without a static IP, and links a pending Minecraft EULA to the web panel. |
-| `apps/fumadocs` | User + operator docs (panel guides incl. worlds, versions, SFTP, domains, extra ports, public status, metrics; plans and billing, Static IP, regions, free trial, account, legal and Minecraft EULA; troubleshooting per game; security; shared firewalls, Hetzner limits, unit economics, launch runbook; offsite backup bucket setup; operations incl. fleet rollouts; disaster recovery). Plan, port, variable, location and backup-slot tables are generated from `@alchemy/shared` at build time (`src/components/catalog.tsx`), plus the generated API reference (`content/docs/api/reference/*`, one page per `API_ROUTES` tag; do not edit by hand). |
+| `apps/server` | Hono API: auth, REST + browser WS, tunnel hub, access control (owner/member permissions on every route, WS frame and AI tool), provisioner (`alchemy` driver for Hetzner, `local` driver that spawns the agent as a child process for development; redacted job logs, graceful drain), scheduler, notifier, health probes, waker API, Modrinth proxy, streaming multipart uploads, Polar webhooks + plan changes + lease-guarded usage metering outbox, AI server-admin assistant. v5: plans availability and waitlist, capacity gauge, shared game Firewalls, Static IP add-on billing and restarts, legal consent, Minecraft EULA gate, account deletion (grace period + purge) and export, usage monthly minimum. v6: sessions, audit (JSON/CSV) and status routes (`V6_ROUTES`), password-reset mail and 2FA through Better Auth, activity IP/UA with a 90-day sweep, Slack delivery, `host.prepareShutdown` before VM deletes, log drains (`LOG_DRAIN`), `/internal/metrics` and the platform watchdog. |
+| `packages/db` | Mongoose models: `GameServer` (v4: `agent` info, `subdomain`, `customDomains`, `extraPorts`, `publicStatus`, `sftpEnabled`, trial fields), `ProvisionJob` (TTL: 30 d after success/cancel, 90 d after failure; v4 `priority`, `runAfter`, `scope`), `ActivityLog` (v4 `actorType`, `keyId`), `UsageRecord`, `ServerMember`, `ServerInvite`, `Schedule`, `InstalledModRecord` (v4 `source`), `WakerNode`, `NotificationChannel`, `NotificationOutbox`, `PlatformLock`; v4 `BackupRecord`, `FleetRollout`, `ProvisionerSlot` + `ProvisionerState` (global leases, Hetzner backoff), `ServerMetric` (time series, per-sample TTL), `SftpCredential`, `TrialAccount` (free minutes per user), `TrialClaim` (one trial per canonical email), `WsTicket` (TTL); v5 `AccountDeletion`, `WaitlistEntry`, `UsageMinimum`; v6 `PlatformStatusSample` (TTL) and `ActivityLog` `ip`/`userAgent` plus a nullable `serverId` for account events; plus Better Auth collections (TTL on sessions and verifications; v4 `apikey` from `@better-auth/api-key`; v6 `twoFactor`). |
+| `packages/auth` | Better Auth + Polar plugin (products from `POLAR_PRODUCTS`, webhooks) + API key plugin (`agc_` prefix, scope in metadata, per-key rate limit). v6: `sendResetPassword` (1 h tokens, revokes every session, 3 requests / 15 min per IP) and the `twoFactor` plugin (TOTP, 10 backup codes, 30-day trusted devices). |
+| `apps/web` | Next.js: landing, pricing, deploy wizard, dashboard (owned + shared servers), server panel (console via xterm.js, file manager + Monaco editor, players, schedules, mods, settings with plan and members, backups, activity), invite accept page `/invite/[token]`. v4: account API keys and SFTP, domains, extra ports, public status pages `/s/[label]`, metrics, operator `/admin`. v5: availability-aware pricing and wizard with waitlists, Static IP add-on, legal pages and consent banner, EULA prompt, `/support`, account data export and deletion. v6: "Forgot password?" (`/forgot-password`, `/reset-password`), the 2FA sign-in step, Security / Sessions settings and the audit log with CSV download, Slack channels, the `/status` page and footer link, and `/.well-known/security.txt`. Components come from `packages/ui`. |
+| `apps/native` | Expo app: server list (owned + shared, "Shared" badge, free-trial hours chip, "Wakes on join"; recommended plan per game when empty), power, live console, players (kick), recent provisioning jobs (`JobSummaryDto`, never the log), low-disk banner (`disk` WS frame, stats fallback for old agents), free-trial banner, outdated-agent hint (`agentOutdated`), public status page link (`EXPO_PUBLIC_WEB_URL` + `/s/<label>`), plans in price order with the recommended plan (owners), complete payment; controls hidden without the matching permission. Unknown WS frames (e.g. `backupRecord`) are dropped. v4 helpers live in `lib/server-extras.ts`. v5 (`lib/v5.ts`): sends the `plans-v5` capability (REST header, WS `?caps=`), offers only sellable plans (retired ones only as the current plan), "address may change on wake" without a static IP, an EULA notice that opens the web panel, legal links and a consent notice on sign-up, and **Export my data** (share sheet) and **Delete account** (Apple requirement) on the Account screen. v6 (`lib/two-factor.ts`, `components/two-factor-prompt.tsx`): sign-in answers a `twoFactorRedirect` with a TOTP / backup-code modal ("Trust this device"), and "Forgot password?" opens `<web>/forgot-password`. |
+| `apps/extension` | WXT browser extension: popup with server status, "Shared" badge, free-trial hours chip, quick power actions (with `power`), "Wakes on join" footer, latest job summary of changing or failed servers, recommended plan per game with a deploy-wizard link when empty, complete payment. No zod in the popup: catalog, job and trial bodies are validated by hand. v5: sends the `plans-v5` capability header, filters `sellable: false` plans out of offers, shows "address may change on wake" without a static IP, and links a pending Minecraft EULA to the web panel. It has no sign-in form (signed-out users go to the web `/login`), so 2FA and password reset need nothing here; v6 `test/auth.test.ts` pins that. |
+| `apps/fumadocs` | User + operator docs (panel guides incl. worlds, versions, SFTP, domains, extra ports, public status, metrics; plans and billing, Static IP, regions, free trial, account, legal and Minecraft EULA; troubleshooting per game; security; shared firewalls, Hetzner limits, unit economics, launch runbook; offsite backup bucket setup; operations incl. fleet rollouts; disaster recovery). Plan, port, variable, location and backup-slot tables are generated from `@alchemy/shared` at build time (`src/components/catalog.tsx`), plus the generated API reference (`content/docs/api/reference/*`, one page per `API_ROUTES` tag; do not edit by hand). v6 adds account security, Slack notifications, platform status and self-hosting observability; the metric, alert, log-drain, status-component and audit-CSV tables are generated from `@alchemy/shared` (`src/components/observability.tsx`). |
+| `packages/ui` | Shared shadcn/ui component library (Base UI primitives, Tailwind v4 `globals.css`, hooks) used by `apps/web`; imported via `@alchemy/ui/components/*`, `@alchemy/ui/lib/*`, `@alchemy/ui/hooks/*`. |
+| `packages/e2e` | Playwright end-to-end suites (`tests/core`, `tests/v5`, `tests/v6`) against a local stack (API with the `local` driver, production web build, mail sink and test seams); `bun run e2e`, run by `.github/workflows/e2e.yml`. See `docs/testing.md`. |
+| `packages/config` | Shared TypeScript configuration (`tsconfig.base.json`) extended by the workspaces. |
 
 ## Lifecycle
 
@@ -106,7 +118,8 @@ acceptance, and account deletion and data export.
    lists stream back as agent events and are fanned out to browser sockets,
    filtered per socket by the viewer's permissions.
 6. Hibernate (manual, auto after `idle` events, a schedule step, or
-   subscription lapse): `ProvisionJob{action:"hibernate"}` → deploy with
+   subscription lapse): `ProvisionJob{action:"hibernate"}` → `host.prepareShutdown`
+   (v6, agents with the feature) → deploy with
    `GS_RUNNING=false` (Server + Service removed, Volume/IP/Firewall kept). When
    the server has auto-wake and its network zone has a live waker (a fresh
    `WakerNode` or a `WAKER_SERVER_IDS` override) with fewer than
@@ -124,7 +137,7 @@ acceptance, and account deletion and data export.
    (never replaced while the Volume is attached; the Volume grows while
    detached and the agent runs `resize2fs`). `pendingPlanId` is set until the
    last job succeeds.
-9. Delete → `alchemy destroy` for the stage, then soft delete (members,
+9. Delete → `host.prepareShutdown` (v6) → `alchemy destroy` for the stage, then soft delete (members,
    invites and schedules are removed).
 
 ## v4 features
@@ -277,6 +290,82 @@ their next user-initiated restart or redeploy). Account deletion destroys owned
 servers and cancels subscriptions at once and purges after a 14-day grace
 period; `GET /api/account/export` returns the account as JSON.
 
+## v6 launch hardening
+
+**Compatibility.** As before, everything is optional or feature-gated: the agent
+advertises `prepare-shutdown` in `hello.features`, `hello.snat`/`health.snat` are
+optional, `AccountDto.security` and activity `ip`/`userAgent` are optional, and
+Slack only became creatable (the kind already existed in DTOs). Older agents are
+simply not asked to prepare a shutdown; older clients ignore the new fields.
+
+**prepareShutdown (M1).** Before any job that deletes the VM (hibernate, destroy,
+plan change, full redeploy; not a network-only redeploy) the provisioner calls
+`host.prepareShutdown { reason, unmount }` when the agent is connected and
+advertises the feature (otherwise it logs the skip). The agent enters a
+`shuttingDown` state (mutating RPCs answer `busy`, read-only ones keep working),
+stops crash restarts and its timers and the SFTP listener, stops the game like
+`power.stop`, runs `sync` and unmounts the Volume's mount (never `umount -l`),
+returning `{ stoppedGame, synced, unmounted, durationMs }`. The call is
+idempotent and best effort: an error or timeout (`PREPARE_SHUTDOWN_TIMEOUT_MS`,
+3 min) is logged on the job and the delete goes ahead. If the job fails before
+the VM is deleted, `host.cancelShutdown` remounts and restarts the timers (the
+game stays stopped). This replaces deleting a VM with ext4 still mounted and the
+game still writing.
+
+**SNAT (H1) and the Floating IP (M2).** With the Static IP add-on, cloud-init
+adds the Floating IP with `ip addr replace` and persists it with a netplan file
+plus `netplan generate` (no `netplan apply`, which dropped every connection,
+the agent tunnel included). It writes `ALCHEMY_SNAT_IPV4` to
+`/etc/alchemy/egress.env`; `alchemy-egress` then installs the `nat` chain
+`ALCHEMY-SNAT` (`-s <game subnet> ! -d <game subnet> -j SNAT --to-source <floating
+ip>`) jumped from the top of `POSTROUTING`, ahead of Docker's MASQUERADE, so
+Steam and master servers see the address players connect to. Without the key the
+chain is removed. The agent reports `snat: active | missing | off | unknown`,
+stored with the egress status in `GameServer.agent`.
+
+**Observability (OBS-1/2/3, L13).** `LOG_DRAIN` (`otlp`, `axiom`, `sentry`, from
+`parseLogDrains`) ships evlog events off the control VM next to the journal;
+production refuses to boot with an unknown drain or a missing drain variable;
+Sentry gets error-level events only. `GET /internal/metrics` (only with
+`METRICS_TOKEN`, constant-time bearer; 404 otherwise; Caddy forwards it only with
+an `Authorization` header) renders `PLATFORM_METRICS`: readiness gauges, capacity
+ratios, open alerts, per-instance HTTP / job / notification counters and the
+`alchemy_wake_to_ready_seconds` histogram (wake request → agent reports
+`running`, by location and `WakeSource`). The **watchdog** runs every minute under
+a `platform_locks` lease: `platformAlertsFromHealth(readiness(), {
+expectedWakerLocations: WAKER_LOCATIONS })` is diffed against the open set in
+`platform_meta`; opening, every 6 h while open, and resolving mail `ADMIN_EMAILS`
+and post to `OPS_ALERT_WEBHOOK_URL` (Discord or Slack by URL). Alerts:
+`mongo_down`, `not_ready`, `waker_stale` (per location, including expected ones
+that never polled), `provisioner_backlog`, `usage_backlog`, `state_backup_stale`.
+External monitoring of `/health/ready` stays an ops task.
+
+**Platform status (L12/M16).** `GET /api/status` (public, cached 30 s) is
+`platformStatusFromHealth(readiness())`: components `api`, `provisioning` and
+`wake`, never counts or locations. Each watchdog tick stores a sample in
+`platform_status_samples` (TTL 90 days), folded into daily `uptimePct` / `worst`
+history. The web app renders `/status`; the footer links `STATUS_PAGE_URL` when
+set, else `/status`.
+
+**Account security (U6, L8).** Better Auth endpoints under `/api/auth/*`:
+`request-password-reset` (always 200, rate limited 3 / 15 min per IP; the mailed
+link redirects to the web `/reset-password?token=` or `?error=INVALID_TOKEN`),
+`reset-password` (revokes every session), and the `twoFactor` plugin (TOTP with
+issuer "Alchemy Game Cloud", 10 backup codes, 30-day trusted devices). A sign-in
+of a 2FA user answers `{ twoFactorRedirect: true }` plus a signed, 10-minute
+two-factor cookie; web (`/sign-in` step) and native (modal) then call
+`verify-totp` or `verify-backup-code`. The extension has no sign-in and reuses the
+web session. API keys bypass 2FA by design (they are created inside a 2FA session
+and cannot manage the account). Own routes, session only (`session_required` for
+keys): `GET /api/account/sessions` (no tokens; device from `describeUserAgent`),
+`DELETE /api/account/sessions/:id` (404 for other users' ids), `POST
+/api/account/sessions/revoke-others`, and `GET /api/account/audit` (own actions,
+everything on owned servers and `account.*` events; `format=csv` streams
+`auditCsv`, RFC 4180 with formula-injection guards, at most 10 000 rows). Activity
+entries carry the client IP (same trusted-proxy logic as the rate limiter) and
+user agent (≤ 512 chars), visible only to the actor and the server owner and
+unset after `ACTIVITY_IP_RETENTION_DAYS` (90) by a daily, lease-guarded sweep.
+
 ## Unit economics
 
 Defined in `packages/shared/src/economics.ts`; all amounts in USD cents
@@ -305,7 +394,10 @@ excluding VAT.
 - **Check:** `HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts` reads
   `GET /v1/pricing`, prints cost vs price per plan and exits 1 when any sellable
   price is below the gate (`--snapshot` uses `COST_ASSUMPTIONS` offline). Run it
-  before any Polar price change, on Hetzner price announcements, and weekly in CI.
+  before any Polar price change and on Hetzner price announcements; it also runs
+  weekly against live prices in `.github/workflows/platform-scheduled.yml` (next
+  to the daily `hetzner-preflight`), which opens an `ops-alert` issue when it
+  fails.
 
 ## Scheduler
 
@@ -328,8 +420,8 @@ deletes the schedule's own oldest backups (tagged with `scheduleId`, agents with
 
 ## Notifications
 
-Per-server `NotificationChannel`s (at most 10; `discord`, `webhook`, `email`;
-`slack` is reserved in the contract but not creatable) subscribe to the v1 events
+Per-server `NotificationChannel`s (at most 10; `discord`, `slack` (v6), `webhook`,
+`email`) subscribe to the v1 events
 in `NOTIFICATION_EVENTS`: `server.crashed`, `server.crash_loop` (4 crashes in 10
 min), `server.woke`, `server.hibernated`, `backup.failed`, `schedule.failed`,
 `disk.low` and `billing.payment_failed`.
@@ -339,7 +431,7 @@ bus / lifecycle hooks ─► Notifier ─► notification_outbox (one entry per 
                                         │ worker tick (lease, up to 8 attempts,
                                         │ backoff 30 s … 1 h, Retry-After on 429)
                                         ▼
-                     Discord embed · signed webhook POST · Resend email
+        Discord embed · Slack incoming webhook · signed webhook POST · Resend email
 ```
 
 - Targets and webhook signing secrets are encrypted at rest (AES-256-GCM, key
@@ -354,6 +446,10 @@ bus / lifecycle hooks ─► Notifier ─► notification_outbox (one entry per 
   redirects not followed). After `NOTIFICATION_MAX_FAILURES` (10) consecutive
   failures a channel is disabled (`disabledReason: "too_many_failures"`), its queue
   dropped and the owner emailed; re-enabling resets `failCount`.
+- Slack (v6): `https://hooks.slack.com/services/…` targets only; the body is
+  `slackMessageFromPayload` (user text escaped, so no `<!channel>` injection).
+  Only HTTP 200 counts as delivered; `404 no_service` and `410` count toward
+  auto-disable at once.
 - Routes: CRUD `/api/servers/:id/notifications` and `POST …/:nid/test` [settings].
 
 ## Security model
@@ -408,7 +504,10 @@ its location is ignored (logged; remove it).
 - Egress (`alchemy-egress.service` + timer, DOCKER-USER/INPUT chains): drop
   169.254.0.0/16 (metadata/user-data), drop new connections to the host's own
   addresses, drop tcp/25,465,587 unless `GS_ALLOW_SMTP=1`, hashlimit new
-  connections at 200/s (burst 1000) per source; drops are logged.
+  connections at 200/s (burst 1000) per source; drops are logged. Hetzner itself
+  blocks outbound 25 and 465 for every cloud server regardless of
+  `GS_ALLOW_SMTP`; only 587 can be opened. v6: with a Floating IP, game egress is
+  SNATed to it (`ALCHEMY-SNAT`).
 - Images are pinned by digest (`games.ts` `image = pinImageDigest(imageTag,
   digest)`, bumped weekly by `scripts/resolve-image-digests.ts` in CI); with
   `AGENT_REQUIRE_IMAGE_DIGEST` the agent refuses unpinned images and never falls
@@ -459,7 +558,9 @@ Volume)` free.
   verification required in production (boot fails without a sender), database
   rate limiting, a 5-minute cookie cache (billing, delete and member routes bypass
   it), trusted origins = `CORS_ORIGIN` + `NATIVE_APP_ORIGINS` (Expo dev origins
-  only outside production).
+  only outside production). v6: password reset (revokes all sessions), optional
+  TOTP 2FA with backup codes, user-visible sessions with revoke, and an account
+  audit log with IP/UA (see v6 launch hardening).
 
 **Wakers.** Each waker authenticates with its own token, `HMAC(WAKER_TOKEN,
 "waker:v1|<location>|<serverId>")` (`@alchemy/shared/waker-token`; the Platform
@@ -474,7 +575,9 @@ used for amplification.
 host (`cdn.modrinth.com`, `hangarcdn.papermc.io`, `cdn.spiget.org`; checked on
 the control plane before the `fs.pull` RPC), and offsite restores only from the
 backup bucket's host; pull-from-URL and notification webhooks refuse private,
-loopback and link-local destinations. The Hetzner Firewall opens only the game's
+loopback and link-local destinations. v6: `fs.pull` connects to the address that
+passed the check (no DNS-rebinding window), re-vets every redirect hop and also
+refuses the VM's own addresses, its Floating IP and the game subnet. The Hetzner Firewall opens only the game's
 public ports, the server's validated extra ports and 2022/tcp while SFTP is
 enabled (+ SSH only if `GS_SSH_KEYS` is set); waker firewalls open the catalog's
 game ports.
@@ -491,7 +594,8 @@ missed 3 ticks, or while draining); SIGTERM drains the provisioner
 (`PROVISIONER_DRAIN_MS`, default 20 min) before aborting and requeueing jobs.
 Control-plane DR: Postgres Alchemy state in production, or restic backups of
 `.alchemy` (hourly) and `mongodump` (nightly, unless `MONGO_HAS_PITR=1`) to
-`PLATFORM_BACKUP_S3_*`, recorded in `platform_meta.lastBackupAt`. Hetzner Volumes
+`PLATFORM_BACKUP_S3_*`, recorded in `platform_meta.lastBackupAt` (the v6 watchdog
+alerts when it is older than 26 h). Hetzner Volumes
 have no snapshots; customer game data gets an offsite copy through v4 offsite
 backups when `BACKUP_S3_*` is configured.
 
@@ -514,7 +618,7 @@ local hibernate with auto-wake routes a per-server loopback address
 on that address, port 35565, wakes the server. `WAKER_DEV_ASSIGNMENTS` serves static
 assignments without a control plane.
 
-The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`; the v5 launch backlog, staged launch runbook and contract are in `docs/v5-backlog.md`.
+The full v2 implementation spec is in `docs/v2-spec.md`; the v4 contract, research and per-component tasks are in `docs/v4-spec.md`; the v5 launch backlog, staged launch runbook and contract are in `docs/v5-backlog.md`; the v6 plan, lane tasks and contract are in `docs/v6-plan.md`. How to run every test suite is in `docs/testing.md`. Security reports: see `SECURITY.md`.
 
 After changing a route or schema in `packages/shared/src/openapi.ts` (or the
 schemas it references), run `bun scripts/generate-api-reference.ts` and commit the

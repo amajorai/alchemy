@@ -26,6 +26,12 @@ bun run check-types         # or `bunx tsc --noEmit` in the package
 bun test                    # in the package; keep every existing test green
 ```
 
+Server tests that need MongoDB run against an in-memory server; set
+`REQUIRE_MONGO=1` to fail instead of skipping when it can't start. See
+[docs/testing.md](docs/testing.md) for every suite, the e2e stack and the
+required CI checks. Tests must not assert after a fixed sleep: poll for the
+condition with a deadline.
+
 For `apps/fumadocs`, also run `bun run build`: the docs tables are generated from
 `@alchemy/shared`, so a catalog change can break the docs build.
 
@@ -51,13 +57,14 @@ For `apps/fumadocs`, also run `bun run build`: the docs tables are generated fro
   `apps/fumadocs/content/docs` in the same pull request.
 - **Tests:** add tests with every change. Don't commit `.only` or `.skip`, and write
   assertions inside `test()` blocks.
-- **Secrets:** never commit `.env` files, tokens or keys. Report security issues
-  privately to the security contact, not in issues.
+- **Secrets:** never commit `.env` files, tokens or keys.
+- **Security issues:** report them privately as described in
+  [SECURITY.md](SECURITY.md), never in a public issue or pull request.
 
 ## Commits and pull requests
 
 - Keep pull requests focused on one change, with a description of what changed, why,
   and how you tested it.
-- Reference the backlog item (for example `B7` or `H8` from `docs/v5-backlog.md`)
-  when there is one.
+- Reference the backlog item (for example `B7` or `H8` from `docs/v5-backlog.md`,
+  or `L8` from `docs/v6-plan.md`) when there is one.
 - CI must be green before merging.

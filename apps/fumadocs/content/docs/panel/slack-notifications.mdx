@@ -1,0 +1,87 @@
+---
+title: Slack notifications
+description: Send crash, backup, disk and billing alerts for a server to a Slack channel through an incoming webhook.
+icon: MessageSquare
+---
+
+A **Slack** [notification channel](/docs/panel/notifications) posts your server's
+events into a Slack channel. It uses a Slack **incoming webhook**: a private URL
+that can post to one channel and nothing else. The platform never gets access to
+your Slack workspace.
+
+## Create the webhook in Slack
+
+You need permission to install apps in the workspace (or ask an admin to do these
+steps).
+
+<Steps>
+<Step>
+Open [api.slack.com/apps](https://api.slack.com/apps), click **Create New App →
+From scratch**, name it (for example "Alchemy") and pick your workspace.
+</Step>
+<Step>
+Under **Features → Incoming Webhooks**, switch **Activate Incoming Webhooks** on.
+</Step>
+<Step>
+Click **Add New Webhook to Workspace**, choose the channel the messages should go
+to and click **Allow**.
+</Step>
+<Step>
+Copy the webhook URL. It looks like
+`https://hooks.slack.com/services/T…/B…/…`. Treat it like a password: anyone with
+it can post to that channel.
+</Step>
+</Steps>
+
+## Add the channel in the panel
+
+<Steps>
+<Step>
+Open the server's **Settings → Notifications** (needs the **Settings** permission)
+and click **Add channel**.
+</Step>
+<Step>
+Choose **Slack**, paste the webhook URL, give the channel a name such as
+`#alerts`, and pick the [events](/docs/panel/notifications#events) to send.
+</Step>
+<Step>
+Click **Save**, then **Send test**. A message marked `[test]` should appear in
+Slack within a few seconds.
+</Step>
+</Steps>
+
+Only `https://hooks.slack.com/services/…` URLs are accepted for Slack channels.
+For a Slack **workflow** webhook (`hooks.slack.com/triggers/…`) or another tool,
+use a [Webhook](/docs/panel/notifications#adding-a-channel) channel instead.
+
+## What the messages look like
+
+Each event is one message:
+
+- a first line with the severity (a red, orange or blue circle for critical,
+  warning and info) and the event title, such as **Server crashed**;
+- the event's message, cut at <Fact name="slackSectionMax" />;
+- a footer with the server name, the event id (`server.crashed`) and an **Open
+  panel** link.
+
+Server names and messages are escaped, so a server named `<!channel>` can't ping
+the whole channel or insert links. Notifications never mention `@channel`,
+`@here` or users.
+
+## Delivery and failures
+
+Slack channels follow the same rules as every other
+[notification channel](/docs/panel/notifications#delivery-and-failures): failed
+deliveries are retried for up to 8 attempts, rate limits wait for Slack's
+`Retry-After`, and after 10 failures in a row the channel is disabled and the
+owner is emailed.
+
+Only an HTTP `200` from Slack counts as delivered. When Slack says the webhook no
+longer exists (`404 no_service`, `410`), for example because the app was removed
+or the channel archived, the failure counts toward disabling the channel right
+away, without waiting for retries. Create a new webhook, paste it into the
+channel with **Edit**, and switch the channel back on.
+
+The webhook URL is stored encrypted; the panel only shows a masked preview such
+as `https://hooks.slack.com/••••`. To manage Slack channels from scripts, use the
+[Notifications API](/docs/api/notifications) with `kind: "slack"`.

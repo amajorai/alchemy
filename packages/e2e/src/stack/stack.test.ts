@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { linksIn } from "../lib/mail";
-import { apiValues, envFileKeys, isolatedEnv } from "./env";
+import { API_URL, DOCS_URL, WEB_URL } from "./config";
+import {
+	apiValues,
+	envFileKeys,
+	isolatedEnv,
+	productionBuildCommand,
+	productionBuildEnv,
+	webValues,
+} from "./env";
 import { startMailSink } from "./mail-sink";
 import { freePort } from "./net";
 
@@ -49,6 +57,23 @@ describe("env isolation", () => {
 		expect(a.NODE_ENV).not.toBe("production");
 		expect(a.BETTER_AUTH_SECRET).toHaveLength(64);
 		expect(a.BETTER_AUTH_SECRET).not.toBe(b.BETTER_AUTH_SECRET);
+	});
+});
+
+describe("web build env (v6 CI-6)", () => {
+	test("docs links point at the local docs URL, explicitly allowed", () => {
+		expect(DOCS_URL).toBe("http://localhost:4000");
+		expect(productionBuildEnv()).toEqual({
+			ALLOW_LOCAL_DOCS_URL: "1",
+			NEXT_PUBLIC_DOCS_URL: DOCS_URL,
+			NEXT_PUBLIC_SERVER_URL: API_URL,
+			NEXT_PUBLIC_SITE_URL: WEB_URL,
+		});
+		expect(webValues()).toMatchObject(productionBuildEnv());
+		expect(productionBuildCommand()).toEndWith(" bun run --cwd apps/web build");
+		expect(productionBuildCommand()).toContain(
+			`NEXT_PUBLIC_DOCS_URL=${DOCS_URL}`
+		);
 	});
 });
 

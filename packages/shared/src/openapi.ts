@@ -1500,8 +1500,12 @@ export const V6_ROUTES: readonly ApiRoute[] = [
 	}),
 ];
 
-/** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES}). */
-export const API_ROUTES: readonly ApiRoute[] = [...PRE_V5_ROUTES, ...V5_ROUTES];
+/** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES} and {@link V6_ROUTES}). */
+export const API_ROUTES: readonly ApiRoute[] = [
+	...PRE_V5_ROUTES,
+	...V5_ROUTES,
+	...V6_ROUTES,
+];
 
 const TEMPLATE_PARAM = /\{(\w+)\}/g;
 const NON_WORD_RUN = /[^A-Za-z0-9]+(\w)?/g;

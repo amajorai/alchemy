@@ -122,6 +122,20 @@ function connect(
 	});
 }
 
+/** Poll `predicate` until it holds; throws after `timeoutMs`. */
+async function waitUntil(
+	predicate: () => boolean,
+	timeoutMs = 5000
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!predicate()) {
+		if (Date.now() > deadline) {
+			throw new Error("timed out waiting for the condition");
+		}
+		await Bun.sleep(5);
+	}
+}
+
 /** A raw TCP socket that never starts the SSH handshake. */
 async function idleSocket(): Promise<{
 	closed: Promise<void>;
@@ -363,7 +377,9 @@ describe("sftp server", () => {
 		const idle = await Promise.all(
 			Array.from({ length: SFTP_MAX_PENDING_PER_IP }, () => idleSocket())
 		);
-		await Bun.sleep(50);
+		await waitUntil(
+			() => server?.pendingConnections === SFTP_MAX_PENDING_PER_IP
+		);
 		const extra = await idleSocket();
 		// The over-cap socket is closed right away.
 		await extra.closed;
@@ -373,7 +389,7 @@ describe("sftp server", () => {
 		for (const socket of idle) {
 			socket.end();
 		}
-		await Bun.sleep(100);
+		await waitUntil(() => server?.pendingConnections === 0);
 		await sftpOf(await connect("aaaaaaaa.mc-test", "writer-pw"));
 	});
 

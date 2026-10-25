@@ -1,4 +1,10 @@
 import { RequestAccountDeletionInputSchema } from "@alchemy/shared/account-deletion";
+import {
+	type AccountSessionsResponse,
+	AccountAuditQuerySchema,
+	auditCsv,
+	type RevokeOtherSessionsResponse,
+} from "@alchemy/shared/account-security";
 import type { AccountDto } from "@alchemy/shared/api";
 import {
 	CreateApiKeyInputSchema,
@@ -8,15 +14,27 @@ import {
 import { AcceptTermsInputSchema } from "@alchemy/shared/legal";
 import { Hono } from "hono";
 
-import { tooManyRequests } from "../lib/errors";
-import { readJson } from "../lib/validate";
+import { tooManyRequests, unauthorized } from "../lib/errors";
+import { readJson, readQuery } from "../lib/validate";
 import { loadScopedServerAccess } from "../services/access";
 import {
 	accountDeletionStatus,
 	cancelAccountDeletion,
 	requestAccountDeletion,
 } from "../services/account-deletion";
+import {
+	accountAuditForCsv,
+	auditCsvFilename,
+	listAccountAudit,
+} from "../services/account-audit";
 import { buildAccountExport } from "../services/account-export";
+import {
+	accountSecurity,
+	listAccountSessions,
+	logAccountEvent,
+	revokeAccountSession,
+	revokeOtherAccountSessions,
+} from "../services/account-security";
 import { acceptTerms, userConsent } from "../services/account-state";
 import { subdomainAvailability } from "../services/domains";
 import { requireUser } from "../services/session";
@@ -24,6 +42,7 @@ import { issueWsTicket } from "../services/ws-tickets";
 import type { AppDeps, AppEnv, SessionUser } from "../types";
 
 const KEY_ID = /^[\w-]{1,64}$/;
+const SET_COOKIE = "set-cookie";
 
 /** Whether a user is a platform operator (ADMIN_EMAILS, verified email only). */
 export function isOperator(
@@ -53,6 +72,8 @@ export function createAccountRoutes(deps: AppDeps) {
 		consent: await userConsent(user.id),
 		deletion: await accountDeletionStatus(user.id),
 		isAdmin: isOperator(config, user),
+		// v6 L8: two-factor state for the Security card.
+		security: await accountSecurity(deps, user.id),
 		trial: await trial.status(user),
 		user: {
 			email: user.email,
@@ -97,12 +118,15 @@ export function createAccountRoutes(deps: AppDeps) {
 		const status = await requestAccountDeletion(deps, c.var.user, input, {
 			keepSessionId: session?.session?.id ?? null,
 		});
+		await logAccountEvent(c.var.user.id, "account.deletion_requested");
 		return c.json(status);
 	});
 
-	app.delete("/api/account/deletion", async (c) =>
-		c.json(await cancelAccountDeletion(c.var.user.id))
-	);
+	app.delete("/api/account/deletion", async (c) => {
+		const status = await cancelAccountDeletion(c.var.user.id);
+		await logAccountEvent(c.var.user.id, "account.deletion_canceled");
+		return c.json(status);
+	});
 
 	app.get("/api/account/trial", async (c) =>
 		c.json(await trial.status(c.var.user))
@@ -117,6 +141,10 @@ export function createAccountRoutes(deps: AppDeps) {
 	app.post("/api/account/api-keys", async (c) => {
 		const input = await readJson(c, CreateApiKeyInputSchema);
 		const created = await apiKeys.create(c.var.user.id, input);
+		await logAccountEvent(c.var.user.id, "account.api_key_created", {
+			keyId: created.apiKey.id,
+			name: created.apiKey.name,
+		});
 		return c.json(created, 201);
 	});
 
@@ -137,7 +165,98 @@ export function createAccountRoutes(deps: AppDeps) {
 		const keyId = c.req.param("keyId");
 		await apiKeys.remove(c.var.user.id, KEY_ID.test(keyId) ? keyId : "");
 		bus.publishKeyChange(keyId);
+		await logAccountEvent(c.var.user.id, "account.api_key_revoked", { keyId });
 		return c.json({ ok: true });
+	});
+
+	// ---- v6 L8: sessions (session only) ---------------------------------------
+
+	/** The id of the session making the request (re-read, never cached). */
+	const currentSessionId = async (headers: Headers): Promise<string> => {
+		const session = await deps.auth.api
+			.getSession({ headers, query: { disableCookieCache: true } })
+			.catch(() => null);
+		const id = session?.session?.id;
+		if (!id) {
+			throw unauthorized();
+		}
+		return String(id);
+	};
+
+	/** Better Auth's sign-out (clears the session and cache cookies); best effort. */
+	const signOutResponse = async (
+		headers: Headers
+	): Promise<Response | null> => {
+		const signOut = (
+			deps.auth.api as {
+				signOut?: (input: {
+					asResponse: true;
+					headers: Headers;
+				}) => Promise<Response>;
+			}
+		).signOut;
+		if (!signOut) {
+			return null;
+		}
+		return await signOut({ asResponse: true, headers }).catch(() => null);
+	};
+
+	app.get("/api/account/sessions", async (c) => {
+		const current = await currentSessionId(c.req.raw.headers);
+		const body: AccountSessionsResponse = {
+			sessions: await listAccountSessions(c.var.user.id, current),
+		};
+		c.header("Cache-Control", "no-store");
+		return c.json(body);
+	});
+
+	app.post("/api/account/sessions/revoke-others", async (c) => {
+		const current = await currentSessionId(c.req.raw.headers);
+		const revoked = await revokeOtherAccountSessions(c.var.user.id, current);
+		await logAccountEvent(c.var.user.id, "account.sessions_revoked", {
+			count: revoked,
+		});
+		return c.json({ revoked } satisfies RevokeOtherSessionsResponse);
+	});
+
+	app.delete("/api/account/sessions/:sessionId", async (c) => {
+		const current = await currentSessionId(c.req.raw.headers);
+		const removed = await revokeAccountSession(
+			c.var.user.id,
+			c.req.param("sessionId"),
+			current
+		);
+		await logAccountEvent(c.var.user.id, "account.session_revoked", {
+			current: removed.current,
+			device: removed.device,
+			sessionId: removed.id,
+		});
+		if (removed.current) {
+			// Revoking this session signs the caller out: clear the cookies too.
+			const response = await signOutResponse(c.req.raw.headers);
+			for (const cookie of response?.headers.getSetCookie() ?? []) {
+				c.header(SET_COOKIE, cookie, { append: true });
+			}
+		}
+		return c.json({ ok: true });
+	});
+
+	// ---- v6 L8: account audit log (session only) ------------------------------
+
+	app.get("/api/account/audit", async (c) => {
+		const query = readQuery(c, AccountAuditQuerySchema);
+		const userId = c.var.user.id;
+		c.header("Cache-Control", "no-store");
+		if (query.format === "csv") {
+			const entries = await accountAuditForCsv(userId, query);
+			c.header(
+				"Content-Disposition",
+				`attachment; filename="${auditCsvFilename()}"`
+			);
+			c.header("Content-Type", "text/csv; charset=utf-8");
+			return c.body(auditCsv(entries));
+		}
+		return c.json(await listAccountAudit(userId, query));
 	});
 
 	// ---- SFTP credential (session only) -------------------------------------

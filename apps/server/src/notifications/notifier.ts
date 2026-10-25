@@ -21,6 +21,7 @@ import { assertPublicUrl, type HostResolver } from "../lib/public-host";
 import { SecretBox } from "../lib/secret-box";
 import { type ActivityInput, onActivity } from "../services/activity";
 import { findUser } from "../services/users";
+import { countFailedNotification } from "../observability/counters";
 import { DeliveryError, type DeliveryTarget, deliver } from "./deliver";
 import { buildPayload, channelDisabledEmail } from "./render";
 
@@ -630,11 +631,15 @@ export class Notifier {
 	): Promise<void> {
 		const message = errorMessage(error).slice(0, ERROR_MAX_CHARS);
 		const attempts = entry.attempts + 1;
+		countFailedNotification(channel.kind);
 		const rateLimited =
 			error instanceof DeliveryError && error.retryAfterMs !== null;
+		// v6 F1: a destination that is gone for good (a deleted Slack
+		// webhook) disables the channel now instead of after 10 failures.
+		const permanent = error instanceof DeliveryError && error.permanent;
 		// Rate limits count toward the entry's attempt cap (only the channel's
 		// failCount ignores them), and never retry sooner than the floor.
-		const exhausted = attempts >= NOTIFICATION_MAX_ATTEMPTS;
+		const exhausted = permanent || attempts >= NOTIFICATION_MAX_ATTEMPTS;
 		const delayMs =
 			rateLimited && error instanceof DeliveryError
 				? Math.max(
@@ -662,7 +667,12 @@ export class Notifier {
 		}
 		const updated = await NotificationChannel.findOneAndUpdate(
 			{ _id: channel._id },
-			{ $inc: { failCount: 1 }, $set: { lastError: message } },
+			permanent
+				? {
+						$max: { failCount: NOTIFICATION_MAX_FAILURES },
+						$set: { lastError: message },
+					}
+				: { $inc: { failCount: 1 }, $set: { lastError: message } },
 			{ returnDocument: "after" }
 		)
 			.lean<ChannelLean>()

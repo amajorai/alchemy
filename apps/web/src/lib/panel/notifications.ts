@@ -29,7 +29,7 @@ export const KIND_INFO: Record<
 		targetLabel: "Email address",
 	},
 	slack: {
-		hint: "A Slack incoming-webhook URL.",
+		hint: "In Slack: Apps → Incoming Webhooks → Add New Webhook to Workspace → pick a channel → Copy Webhook URL.",
 		label: "Slack",
 		placeholder: "https://hooks.slack.com/services/…",
 		targetLabel: "Webhook URL",

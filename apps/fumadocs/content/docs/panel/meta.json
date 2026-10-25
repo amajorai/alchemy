@@ -18,6 +18,7 @@
     "public-status",
     "members",
     "notifications",
+    "slack-notifications",
     "ai-assistant"
   ]
 }
