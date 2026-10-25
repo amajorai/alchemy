@@ -149,12 +149,13 @@ export const NotificationKindSchema = z.enum(NOTIFICATION_KINDS);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
 
 /**
- * Kinds the control plane delivers today (v3 F1 v1). New channels must use
- * one of these; `slack` is reserved in {@link NotificationKindSchema} so
- * stored channels and DTOs stay valid when it ships.
+ * Kinds the control plane delivers. New channels must use one of these.
+ * v6 (F1/V4-D5): `slack` ships, delivered to a Slack incoming webhook as
+ * `{ text, blocks }` built by {@link slackMessageFromPayload}.
  */
 export const DELIVERABLE_NOTIFICATION_KINDS = [
 	"discord",
+	"slack",
 	"webhook",
 	"email",
 ] as const satisfies readonly NotificationKind[];
@@ -431,4 +432,76 @@ export async function verifyWebhookSignature(input: {
 		)
 	);
 	return results.includes(true);
+}
+
+// ---------------------------------------------------------------------------
+// Slack (v6 F1/V4-D5)
+// ---------------------------------------------------------------------------
+
+/** Slack shows at most 3000 characters in a section text block. */
+export const SLACK_SECTION_MAX_CHARS = 3000;
+
+const SLACK_SEVERITY_EMOJI: Record<NotificationSeverity, string> = {
+	critical: ":red_circle:",
+	info: ":large_blue_circle:",
+	warning: ":large_orange_circle:",
+};
+
+/** Escape the three characters Slack mrkdwn treats as control characters. */
+export function escapeSlackText(text: string): string {
+	return text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;");
+}
+
+function clip(text: string, max: number): string {
+	return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+/** Body POSTed to a Slack incoming webhook (`Content-Type: application/json`). */
+export interface SlackMessage {
+	blocks: Record<string, unknown>[];
+	/** Fallback for notifications and clients without Block Kit. */
+	text: string;
+}
+
+/**
+ * Render a delivery for a Slack incoming webhook: a header line with the
+ * severity, the message, and a context line with the server name, the
+ * event and (when given) a link to the panel. All user-controlled text
+ * (server name, message) is escaped so it cannot inject `<!channel>` or
+ * links. A Slack answer other than HTTP 200 `ok` counts as a failed
+ * delivery (same retry and auto-disable rules as the other kinds).
+ */
+export function slackMessageFromPayload(
+	payload: NotificationPayload,
+	options: { panelUrl?: string } = {}
+): SlackMessage {
+	const title = escapeSlackText(payload.title);
+	const server = escapeSlackText(payload.server.name);
+	const message = clip(
+		escapeSlackText(payload.message),
+		SLACK_SECTION_MAX_CHARS
+	);
+	const prefix = payload.test ? "[test] " : "";
+	const emoji = SLACK_SEVERITY_EMOJI[payload.severity];
+	const context = [`*${server}*`, `\`${payload.event}\``];
+	if (options.panelUrl) {
+		context.push(`<${options.panelUrl}|Open panel>`);
+	}
+	return {
+		blocks: [
+			{
+				text: { text: `${emoji} *${prefix}${title}*`, type: "mrkdwn" },
+				type: "section",
+			},
+			{ text: { text: message, type: "mrkdwn" }, type: "section" },
+			{
+				elements: [{ text: context.join(" · "), type: "mrkdwn" }],
+				type: "context",
+			},
+		],
+		text: `${prefix}${title} (${server}): ${message}`,
+	};
 }

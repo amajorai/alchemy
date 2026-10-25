@@ -14,6 +14,7 @@ import {
 import { BackupManager } from "./backups";
 import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
 import { DiskMonitor } from "./disk";
+import { AgentError } from "./errors";
 import { FileManager } from "./fs";
 import { GameManager } from "./game";
 import { checkEgress, HealthReporter } from "./health";
@@ -322,6 +323,16 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"fs.writeText": (p) => files.writeText(p.path, p.content),
 		"game.reinstall": (p) =>
 			withGrace(game.reinstall(p.wipeData), "game.reinstall"),
+		// v6 M1: implemented by the agent lane together with the
+		// "prepare-shutdown" feature; until then the feature is not advertised.
+		"host.cancelShutdown": () =>
+			Promise.reject(
+				new AgentError("unsupported", "host.cancelShutdown is not supported")
+			),
+		"host.prepareShutdown": () =>
+			Promise.reject(
+				new AgentError("unsupported", "host.prepareShutdown is not supported")
+			),
 		"players.list": () => players.list(),
 		"power.kill": async () => {
 			await game.kill();

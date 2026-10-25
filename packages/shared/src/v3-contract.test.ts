@@ -564,13 +564,14 @@ describe("notifications (F1)", () => {
 		});
 		expect(parsed.events).toEqual(["disk.low", "server.crashed"]);
 		expect(parsed.enabled).toBe(true);
+		// v6 (F1): Slack is deliverable.
 		expect(
 			NotificationChannelInputSchema.safeParse({
 				events: ["disk.low"],
 				kind: "slack",
 				target: "https://hooks.slack.com/services/T0/B0/xyz",
 			}).success
-		).toBe(false);
+		).toBe(true);
 		expect(
 			NotificationChannelInputSchema.safeParse({
 				events: [],

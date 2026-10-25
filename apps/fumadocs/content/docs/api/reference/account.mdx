@@ -48,6 +48,24 @@ The caller's account.
       "additionalProperties": false
     },
     "isAdmin": { "type": "boolean" },
+    "security": {
+      "type": "object",
+      "properties": {
+        "backupCodesRemaining": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
+        "twoFactorEnabled": { "type": "boolean" }
+      },
+      "required": ["backupCodesRemaining", "twoFactorEnabled"],
+      "additionalProperties": false
+    },
     "trial": {
       "type": "object",
       "properties": {
@@ -719,6 +737,24 @@ Accept the current Terms, Privacy and Acceptable Use policies.
       "additionalProperties": false
     },
     "isAdmin": { "type": "boolean" },
+    "security": {
+      "type": "object",
+      "properties": {
+        "backupCodesRemaining": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            { "type": "null" }
+          ]
+        },
+        "twoFactorEnabled": { "type": "boolean" }
+      },
+      "required": ["backupCodesRemaining", "twoFactorEnabled"],
+      "additionalProperties": false
+    },
     "trial": {
       "type": "object",
       "properties": {
@@ -843,6 +879,7 @@ Export all account data as JSON.
           },
           "createdAt": { "type": "string" },
           "id": { "type": "string" },
+          "ip": { "type": ["string", "null"] },
           "keyId": { "type": ["string", "null"] },
           "message": { "type": "string" },
           "metadata": {
@@ -851,6 +888,7 @@ Export all account data as JSON.
             "additionalProperties": {}
           },
           "type": { "type": "string" },
+          "userAgent": { "type": ["string", "null"] },
           "userId": { "type": ["string", "null"] },
           "serverId": { "type": "string" }
         },

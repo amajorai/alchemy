@@ -5,6 +5,12 @@ import {
 	RequestAccountDeletionInputSchema,
 } from "./account-deletion";
 import {
+	AccountAuditQuerySchema,
+	AccountAuditResponseSchema,
+	AccountSessionsResponseSchema,
+	RevokeOtherSessionsResponseSchema,
+} from "./account-security";
+import {
 	AcceptEulaInputSchema,
 	AccountDtoSchema,
 	AccountExportDtoSchema,
@@ -83,6 +89,7 @@ import {
 	NotificationChannelInputSchema,
 	UpdateNotificationChannelInputSchema,
 } from "./notifications";
+import { PlatformStatusDtoSchema } from "./observability";
 import {
 	AcceptInviteResponseSchema,
 	CreateInviteInputSchema,
@@ -185,7 +192,7 @@ export interface ApiRoute {
 	/** JSON response body (2xx). */
 	readonly response?: z.ZodType;
 	readonly responseKind?: RouteResponseKind;
-	readonly since: "v1" | "v2" | "v3" | "v4" | "v5";
+	readonly since: "v1" | "v2" | "v3" | "v4" | "v5" | "v6";
 	readonly summary: string;
 	readonly tag: string;
 }
@@ -1436,6 +1443,60 @@ export const V5_ROUTES: readonly ApiRoute[] = [
 		since: "v5",
 		summary: "Lift a wake address quarantine",
 		tag: "Operator",
+	}),
+];
+
+/**
+ * v6 routes (L8 sessions and audit, L12 status). Not in {@link API_ROUTES}
+ * yet: the server lane mounts them and appends them in the same change
+ * (the server contract test requires every listed route to be mounted).
+ */
+export const V6_ROUTES: readonly ApiRoute[] = [
+	route({
+		auth: "public",
+		method: "GET",
+		path: "/api/status",
+		response: PlatformStatusDtoSchema,
+		since: "v6",
+		summary: "Platform status and uptime history",
+		tag: "Health",
+	}),
+	route({
+		auth: "session",
+		method: "GET",
+		path: "/api/account/sessions",
+		response: AccountSessionsResponseSchema,
+		since: "v6",
+		summary: "The caller's signed-in sessions",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "DELETE",
+		path: "/api/account/sessions/{sessionId}",
+		response: Ok,
+		since: "v6",
+		summary: "Sign out one session",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "POST",
+		path: "/api/account/sessions/revoke-others",
+		response: RevokeOtherSessionsResponseSchema,
+		since: "v6",
+		summary: "Sign out every other session",
+		tag: "Account",
+	}),
+	route({
+		auth: "session",
+		method: "GET",
+		path: "/api/account/audit",
+		query: AccountAuditQuerySchema,
+		response: AccountAuditResponseSchema,
+		since: "v6",
+		summary: "Account-wide audit log (JSON, or CSV with format=csv)",
+		tag: "Account",
 	}),
 ];
 

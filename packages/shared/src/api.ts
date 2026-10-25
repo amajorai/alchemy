@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { AccountDeletionStatusDtoSchema } from "./account-deletion";
+import { AccountSecurityDtoSchema } from "./account-security";
 import { ActorTypeSchema, ApiKeyDtoSchema } from "./api-keys";
 import { BackupRecordDtoSchema } from "./backups-offsite";
 import { SubdomainSchema } from "./domains";
@@ -207,6 +208,19 @@ import { TurnstileTokenSchema } from "./turnstile";
  * staticIp; details: { version }), `consent_outdated` (409, accepting a
  * version that is not current), `deletion_pending` (403), `servers_busy`
  * (409), `confirmation_mismatch` (400), `waitlist_invalid` (400).
+ *
+ * ---- v6 ------------------------------------------------------------------
+ * (Registry entries: `V6_ROUTES` in `@alchemy/shared/openapi`.)
+ *   GET    /api/status                           -> PlatformStatusDto                       (public)   (L12/M16, `@alchemy/shared/observability`)
+ *   GET    /api/account/sessions                 -> AccountSessionsResponse                 (session)  (L8, `@alchemy/shared/account-security`)
+ *   DELETE /api/account/sessions/:sessionId      -> { ok }                                  (session)
+ *   POST   /api/account/sessions/revoke-others   -> RevokeOtherSessionsResponse             (session)
+ *   GET    /api/account/audit?format=json|csv    -> AccountAuditResponse | text/csv         (session)  (L8)
+ *   Password reset and 2FA are Better Auth routes under /api/auth/* (U6/L8).
+ *   POST /api/servers/:id/notifications accepts `kind: "slack"` (F1).
+ * Internal (no session; `Authorization: Bearer <METRICS_TOKEN>`, 404 when unset):
+ *   GET    /internal/metrics                     -> Prometheus text format (OBS-2/L13)
+ * v6 error codes: none new (`not_found` for a foreign session id).
  *
  * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
  * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
@@ -477,11 +491,19 @@ export const ActivityEntryDtoSchema = z.object({
 	actorType: ActorTypeSchema.optional(),
 	createdAt: z.string(),
 	id: z.string(),
+	/**
+	 * v6 L8: client IP of the request (cleared after
+	 * `ACTIVITY_IP_RETENTION_DAYS`). Only sent to the server owner and to
+	 * the actor themselves; absent from older APIs and system entries.
+	 */
+	ip: z.string().nullable().optional(),
 	/** v4 F3: the API key used (`actorType: "api_key"`). */
 	keyId: z.string().nullable().optional(),
 	message: z.string(),
 	metadata: z.record(z.string(), z.unknown()),
 	type: z.string(),
+	/** v6 L8: User-Agent of the request (same visibility and retention as `ip`). */
+	userAgent: z.string().nullable().optional(),
 	userId: z.string().nullable(),
 });
 export type ActivityEntryDto = z.infer<typeof ActivityEntryDtoSchema>;
@@ -856,6 +878,8 @@ export const AccountDtoSchema = z.object({
 	deletion: AccountDeletionStatusDtoSchema.optional(),
 	/** Listed in ADMIN_EMAILS (shows /admin). */
 	isAdmin: z.boolean(),
+	/** v6 L8: two-factor state; absent from older APIs (= 2FA unavailable). */
+	security: AccountSecurityDtoSchema.optional(),
 	trial: TrialStatusDtoSchema,
 	user: z.object({
 		email: z.string(),

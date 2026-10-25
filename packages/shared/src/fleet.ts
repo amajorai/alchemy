@@ -70,6 +70,33 @@ export const EgressStatusSchema = z.enum([
 ]);
 export type EgressStatus = z.infer<typeof EgressStatusSchema>;
 
+/**
+ * v6 H1: source NAT of container egress to the server's Floating IP, so
+ * game traffic (Steam master servers, auth) leaves from the stable
+ * address. cloud-init writes {@link SNAT_ENV_KEY} into
+ * {@link EGRESS_ENV_PATH} only when the server has a static IP;
+ * `alchemy-egress` then installs the `nat` chain {@link SNAT_CHAIN}
+ * (`-s GAME_NETWORK_SUBNET -j SNAT --to-source $ALCHEMY_SNAT_IPV4`) and
+ * jumps to it from POSTROUTING ahead of Docker's MASQUERADE.
+ */
+export const SnatStatusSchema = z.enum([
+	/** The SNAT chain and its POSTROUTING jump are installed. */
+	"active",
+	/** {@link SNAT_ENV_KEY} is set but the chain or jump is missing. */
+	"missing",
+	/** No static IP: {@link SNAT_ENV_KEY} is unset, egress uses the VM IPv4. */
+	"off",
+	/** Not checkable (process runtime, no iptables, not root). */
+	"unknown",
+]);
+export type SnatStatus = z.infer<typeof SnatStatusSchema>;
+/** Env key in {@link EGRESS_ENV_PATH}: the Floating IPv4 to SNAT game egress to. */
+export const SNAT_ENV_KEY = "ALCHEMY_SNAT_IPV4";
+/** iptables `nat` chain installed by `alchemy-egress` when SNAT is on. */
+export const SNAT_CHAIN = "ALCHEMY-SNAT";
+/** EnvironmentFile of `alchemy-egress.service` (written by cloud-init). */
+export const EGRESS_ENV_PATH = "/etc/alchemy/egress.env";
+
 /** `GameServer.agent`, persisted from `hello` (and `health` events). */
 export const AgentInfoSchema = z.object({
 	buildId: z.string().nullable(),
@@ -80,6 +107,8 @@ export const AgentInfoSchema = z.object({
 	features: z.array(z.string()),
 	hostname: z.string(),
 	protocolVersion: z.number(),
+	/** v6 H1: SNAT state from `hello`/`health` (absent from older agents). */
+	snat: SnatStatusSchema.nullable().optional(),
 	version: z.string(),
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;

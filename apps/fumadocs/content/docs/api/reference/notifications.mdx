@@ -149,7 +149,10 @@ Add a channel.
         ]
       }
     },
-    "kind": { "type": "string", "enum": ["discord", "webhook", "email"] },
+    "kind": {
+      "type": "string",
+      "enum": ["discord", "slack", "webhook", "email"]
+    },
     "name": { "type": "string", "minLength": 1, "maxLength": 64 },
     "target": { "type": "string", "maxLength": 2048 }
   },

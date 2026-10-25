@@ -4,7 +4,7 @@ import {
 	BackupUploadParamsSchema,
 	BackupUploadResultSchema,
 } from "./backups-offsite";
-import { EgressStatusSchema } from "./fleet";
+import { EgressStatusSchema, SnatStatusSchema } from "./fleet";
 import {
 	CapabilitySchema,
 	DEFAULT_CONTAINER_CAP_ADD,
@@ -108,6 +108,13 @@ export const AGENT_FEATURES = [
 	 * listed "agent-requests" in `welcome.controlFeatures`.
 	 */
 	"agent-requests",
+	/**
+	 * v6 M1: `host.prepareShutdown` / `host.cancelShutdown`. The control
+	 * plane calls `host.prepareShutdown` before it deletes the VM
+	 * (hibernate, destroy, plan change, full redeploy) so the game stops
+	 * gracefully and the Volume is synced and unmounted cleanly.
+	 */
+	"prepare-shutdown",
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -410,6 +417,39 @@ const Empty = z.object({});
 const PathParam = z.object({ path: z.string() });
 const Ok = z.object({ ok: z.literal(true) });
 
+/** Why the control plane is about to delete the VM (v6 M1). */
+export const PrepareShutdownReasonSchema = z.enum([
+	"hibernate",
+	"destroy",
+	"plan_change",
+	"redeploy",
+]);
+export type PrepareShutdownReason = z.infer<typeof PrepareShutdownReasonSchema>;
+
+/** Control-plane timeout of `host.prepareShutdown` (graceful stop + sync + umount). */
+export const PREPARE_SHUTDOWN_TIMEOUT_MS = 3 * 60_000;
+
+/**
+ * v6 M1 `host.prepareShutdown` result. Every step is best effort and
+ * reported; the control plane deletes the VM either way (a failed or
+ * timed-out call is logged on the job and the job continues as before v6).
+ */
+export const PrepareShutdownResultSchema = z.object({
+	durationMs: z.number().int().min(0),
+	ok: z.literal(true),
+	/** The game was running and was stopped gracefully (false: already stopped). */
+	stoppedGame: z.boolean(),
+	/** `sync` of the data filesystem completed. */
+	synced: z.boolean(),
+	/**
+	 * The filesystem holding the data dir was unmounted. False when
+	 * `unmount` was false, the data dir is not a separate mount (process
+	 * runtime, dev) or umount failed (the reason is in the agent log).
+	 */
+	unmounted: z.boolean(),
+});
+export type PrepareShutdownResult = z.infer<typeof PrepareShutdownResultSchema>;
+
 export const RpcMethods = {
 	"backup.create": {
 		params: z.object({
@@ -567,6 +607,34 @@ export const RpcMethods = {
 		params: z.object({ wipeData: z.boolean().default(false) }),
 		result: Ok,
 	},
+	/**
+	 * v6 M1 (feature "prepare-shutdown"): undo `host.prepareShutdown` when
+	 * the VM is not deleted after all (the job failed before the delete).
+	 * Remounts the data dir and leaves the game stopped; the agent accepts
+	 * mutating RPCs again.
+	 */
+	"host.cancelShutdown": {
+		params: Empty,
+		result: z.object({ ok: z.literal(true), remounted: z.boolean() }),
+	},
+	/**
+	 * v6 M1 (feature "prepare-shutdown"): the VM is about to be deleted.
+	 * The agent stops the game gracefully (as `power.stop`), stops crash
+	 * restarts and timers (players poll, du, backups), runs `sync`, and
+	 * with `unmount` (default) unmounts the filesystem holding the data
+	 * dir. Until `host.cancelShutdown` it answers every other mutating RPC
+	 * (power.*, fs writes, backups, worlds, config.apply, game.reinstall)
+	 * with `busy`; reads, `status.get` and `console.history` still work.
+	 * Idempotent: a second call returns the same shape without redoing
+	 * finished steps.
+	 */
+	"host.prepareShutdown": {
+		params: z.object({
+			reason: PrepareShutdownReasonSchema,
+			unmount: z.boolean().default(true),
+		}),
+		result: PrepareShutdownResultSchema,
+	},
 	/** Online players (see `@alchemy/shared/players`). Requires feature "players". */
 	"players.list": { params: Empty, result: PlayersSnapshotSchema },
 	"power.kill": { params: Empty, result: Ok },
@@ -621,6 +689,8 @@ export type RpcMethod = keyof typeof RpcMethods;
 export const RPC_METHOD_FEATURES = {
 	"backup.fetch": "offsite-backups",
 	"backup.upload": "offsite-backups",
+	"host.cancelShutdown": "prepare-shutdown",
+	"host.prepareShutdown": "prepare-shutdown",
 	"players.list": "players",
 	"sftp.revoke": "sftp",
 	"sftp.status": "sftp",
@@ -730,6 +800,8 @@ export const AgentHealthEventSchema = z.object({
 	event: z.literal("health"),
 	/** Null when the agent has no SFTP support enabled. */
 	sftp: SftpStatusSchema.nullable(),
+	/** v6 H1: SNAT of game egress to the Floating IP (absent from older agents). */
+	snat: SnatStatusSchema.optional(),
 });
 export type AgentHealthEvent = z.infer<typeof AgentHealthEventSchema>;
 
@@ -786,6 +858,8 @@ export const AgentToControlMessageSchema = z.discriminatedUnion("type", [
 		publicIpv4: z.ipv4().nullable(),
 		publicIpv6: z.ipv6().nullable(),
 		serverId: z.string().max(ID_MAX_CHARS),
+		/** v6 H1: SNAT state at connect time (absent from older agents). */
+		snat: SnatStatusSchema.optional(),
 		state: PowerStateSchema,
 		type: z.literal("hello"),
 	}),

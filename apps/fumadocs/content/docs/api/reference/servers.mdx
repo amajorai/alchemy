@@ -1563,6 +1563,7 @@ Activity log.
           },
           "createdAt": { "type": "string" },
           "id": { "type": "string" },
+          "ip": { "type": ["string", "null"] },
           "keyId": { "type": ["string", "null"] },
           "message": { "type": "string" },
           "metadata": {
@@ -1571,6 +1572,7 @@ Activity log.
             "additionalProperties": {}
           },
           "type": { "type": "string" },
+          "userAgent": { "type": ["string", "null"] },
           "userId": { "type": ["string", "null"] }
         },
         "required": ["createdAt", "id", "message", "metadata", "type", "userId"],
