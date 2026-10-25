@@ -382,6 +382,9 @@ describe("L5b patched Alchemy SSH", () => {
 			const server = new ssh2.Server(
 				{ hostKeys: [hostA.privateOpenSsh] },
 				(connection) => {
+					// A pinned client that rejects the host key drops the socket
+					// mid-handshake (ECONNRESET): expected, not a test failure.
+					connection.on("error", () => undefined);
 					connection.on("authentication", (ctx) => ctx.accept());
 					connection.on("ready", () => {
 						connection.on("session", (acceptSession) => {

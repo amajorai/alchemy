@@ -234,11 +234,13 @@ re-prints the last run, and `--enforce` exits 1 below a floor (by default
 it only warns). A failing test suite always exits 1.
 
 The floors live in `packages/e2e/src/ci/coverage-floors.json`: per suite
-`{ lines, funcs }` about one point below the coverage measured when v7
-started, plus `exclude` globs, each with a reason (code that runs in a
+`{ lines, funcs }` about one point below the lcov totals (hit / found)
+measured with v7 merged, plus `exclude` globs, each with a reason (code that runs in a
 child process bun cannot instrument, generated files, test seams, a Bun
 line-coverage misreport). Raise a floor when a suite improves; never lower
-one to get a change through. The agent floor assumes the root run (the
+one to get a change through. The floors are lcov totals, not the "All
+files" row of bun's text reporter (that row averages per-file percentages
+and lists functions first), so compare with `bun run coverage` only. The agent floor assumes the root run (the
 uid-dropping tests skip otherwise), so expect an agent warning when you run
 it as a normal user.
 

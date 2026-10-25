@@ -84,13 +84,41 @@ describe("ci.yml fails closed", () => {
 		const runs = (ci.jobs["agent-root"]?.steps ?? [])
 			.map((step) => step.run ?? "")
 			.join("\n");
-		for (const pkg of ["git", "zip", "unzip", "python3", "procps"]) {
+		for (const pkg of [
+			"git",
+			"zip",
+			"unzip",
+			"python3",
+			"procps",
+			"openssh-client",
+		]) {
 			expect(runs).toMatch(new RegExp(`apt-get install[^\\n]*\\b${pkg}\\b`));
 		}
-		for (const bin of ["zip", "unzip", "python3", "pgrep", "pkill", "tar"]) {
+		for (const bin of [
+			"zip",
+			"unzip",
+			"python3",
+			"pgrep",
+			"pkill",
+			"tar",
+			"ssh",
+		]) {
 			expect(runs).toMatch(new RegExp(`for bin in [^\\n]*\\b${bin}\\b`));
 		}
 	});
+});
+
+test("agent-root runs the host-key pin test with REQUIRE_SSH_TESTS=1 (v7 L5b)", async () => {
+	const ci = await load("ci.yml");
+	const step = (ci.jobs["agent-root"]?.steps ?? []).find((s) =>
+		s.run?.includes("test/v7-host-keys.test.ts")
+	);
+	expect(step?.env?.REQUIRE_SSH_TESTS).toBe("1");
+	expect(
+		(step as { "working-directory"?: string } | undefined)?.[
+			"working-directory"
+		]
+	).toBe("packages/infra");
 });
 
 describe("e2e.yml", () => {

@@ -16,7 +16,9 @@ name: CI
 #               also exported for the test helpers that honour it).
 # - agent-root: the agent suite inside an oven/bun container running as
 #               root, so the uid-dropping file/SFTP/backup tests run; any
-#               skipped test fails the job (REQUIRE_ROOT_TESTS=1).
+#               skipped test fails the job (REQUIRE_ROOT_TESTS=1). It also
+#               runs infra's host-key pin test (real ssh, port 22) with
+#               REQUIRE_SSH_TESTS=1.
 # - build:      server, web, extension and docs builds.
 # - coverage:   lcov for server, agent, shared and web plus a summary table
 #               (v6 TEST-4) with the v7 floors table (totals without the
@@ -170,12 +172,12 @@ jobs:
       # pgrep/pkill (procps, integration tests). tar, find, nice and ionice
       # ship in the base image.
       - name: Install git and the tools the agent suite spawns
-        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates zip unzip python3 procps
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates zip unzip python3 procps openssh-client
       - uses: actions/checkout@v7
       - name: Required tools present
         shell: bash
         run: |
-          for bin in zip unzip python3 pgrep pkill tar find nice ionice; do
+          for bin in zip unzip python3 pgrep pkill tar find nice ionice ssh ssh-keygen; do
             command -v "$bin" >/dev/null || { echo "::error::agent-root image is missing $bin"; exit 1; }
           done
       - run: bun install --frozen-lockfile
@@ -192,6 +194,17 @@ jobs:
         run: |
           set -o pipefail
           bun test --timeout 60000 2>&1 | tee "$RUNNER_TEMP/agent-root.log"
+      # v7 L5b: the host-key pin test runs a real `ssh` against an ssh2 server
+      # on port 22, so it needs root and openssh-client; REQUIRE_SSH_TESTS=1
+      # turns its skip into a failure.
+      - name: Host-key pinning (ssh) as root
+        working-directory: packages/infra
+        env:
+          REQUIRE_SSH_TESTS: "1"
+        shell: bash
+        run: |
+          set -o pipefail
+          bun test test/v7-host-keys.test.ts 2>&1 | tee -a "$RUNNER_TEMP/agent-root.log"
       - name: No skipped root-only tests
         shell: bash
         run: |

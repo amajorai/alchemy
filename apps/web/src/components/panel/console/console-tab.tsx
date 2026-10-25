@@ -293,6 +293,8 @@ function useConsoleSearch() {
 	const show = useCallback(() => setOpen(true), []);
 
 	// Ctrl/Cmd+F opens the console search instead of the browser's find.
+	// Capture phase: xterm handles keydown on its focused textarea and stops
+	// it there, so a bubbling listener never sees the shortcut.
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (
@@ -304,9 +306,9 @@ function useConsoleSearch() {
 				setOpen(true);
 			}
 		};
-		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("keydown", onKeyDown, true);
 		return () => {
-			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("keydown", onKeyDown, true);
 			unsubscribeRef.current?.();
 		};
 	}, []);

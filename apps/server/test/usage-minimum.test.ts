@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test";
 import type { PolarClient } from "@alchemy/auth/lib/payments";
 import { closeDb, createDb, syncIndexes } from "@alchemy/db";
-import { toObjectId } from "@alchemy/db/ids";
 import { UsageMinimum } from "@alchemy/db/models/usage-minimum.model";
 import { UsageRecord } from "@alchemy/db/models/usage-record.model";
 import {
 	USAGE_MINIMUM_EVENT_NAME,
 	USAGE_MINIMUM_MONTHLY_CENTS,
 } from "@alchemy/shared/plans";
+import mongoose from "mongoose";
 
 import {
 	BACKOFF_BASE_MS,
@@ -201,7 +201,7 @@ describe("v7 M12: settleAndReportMinimums", () => {
 			minutesRunning,
 			periodStart: new Date("2026-08-10T10:00:00Z"),
 			planId: "spark",
-			serverId: toObjectId("64b000000000000000000001"),
+			serverId: new mongoose.Types.ObjectId(),
 			status: "sent",
 			userId,
 		});
