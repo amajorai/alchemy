@@ -56,7 +56,7 @@ function PackIcon({ hit }: { hit: ModpackHit }) {
 			// biome-ignore lint/performance/noImgElement: pack icons come from several CDNs that aren't next/image hosts.
 			<img
 				alt=""
-				className="size-12 shrink-0 rounded-lg border object-cover"
+				className="size-10 shrink-0 rounded-md object-cover"
 				height={48}
 				loading="lazy"
 				src={hit.iconUrl}
@@ -65,7 +65,7 @@ function PackIcon({ hit }: { hit: ModpackHit }) {
 		);
 	}
 	return (
-		<span className="flex size-12 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
+		<span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
 			<Package className="size-5" />
 		</span>
 	);
@@ -82,7 +82,7 @@ function PackCard({
 }) {
 	const install = useCallback(() => onInstall(hit), [hit, onInstall]);
 	return (
-		<li className="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:border-foreground/25">
+		<li className="flex flex-col gap-3 border-t pt-4">
 			<div className="flex gap-3">
 				<PackIcon hit={hit} />
 				<div className="min-w-0 flex-1">
@@ -105,19 +105,17 @@ function PackCard({
 					</p>
 				</div>
 			</div>
-			<div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+			<div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs tabular-nums">
 				<span className="inline-flex items-center gap-1">
 					<Download className="size-3" />
 					{formatCount(hit.downloads)}
 				</span>
-				{hit.gameVersions[0] ? (
-					<Badge variant="outline">{hit.gameVersions[0]}</Badge>
+				{hit.gameVersions[0] ? <span>{hit.gameVersions[0]}</span> : null}
+				{hit.loaders.length > 0 ? (
+					<span className="capitalize">
+						{hit.loaders.slice(0, 2).join(" · ")}
+					</span>
 				) : null}
-				{hit.loaders.slice(0, 2).map((loader) => (
-					<Badge className="capitalize" key={loader} variant="outline">
-						{loader}
-					</Badge>
-				))}
 				{hit.minMemoryMb ? (
 					<span>min {Math.round(hit.minMemoryMb / 1024)} GB</span>
 				) : null}
@@ -194,7 +192,7 @@ export function ModpacksSection() {
 		body = (
 			<div className="grid gap-3 md:grid-cols-2">
 				{["a", "b", "c", "d"].map((key) => (
-					<Skeleton className="h-44 rounded-xl" key={key} />
+					<Skeleton className="h-44 rounded-md" key={key} />
 				))}
 			</div>
 		);
@@ -212,7 +210,7 @@ export function ModpacksSection() {
 		);
 	} else {
 		body = (
-			<ul className="grid gap-3 md:grid-cols-2">
+			<ul className="grid gap-x-8 gap-y-5 md:grid-cols-2">
 				{search.data.hits.map((hit) => (
 					<PackCard
 						current={

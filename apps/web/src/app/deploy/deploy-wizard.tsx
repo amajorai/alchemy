@@ -42,7 +42,7 @@ import {
 	capacityUnavailable,
 	planStock,
 } from "@/lib/availability";
-import { firstBootText, MAX_FIRST_BOOT_MINUTES } from "@/lib/copy";
+import { firstBootText } from "@/lib/copy";
 import { errorMessage } from "@/lib/errors";
 import { eulaRequiredError, gameEula } from "@/lib/eula";
 import { type BillingMode, defaultPlanFor } from "@/lib/plans-view";
@@ -174,14 +174,13 @@ function TrialChecks({
 }) {
 	return (
 		<div className="mt-8 grid gap-4 border-t pt-6">
-			<h3 className="label-caps">Free trial</h3>
+			<h3 className="font-medium text-sm">Free trial</h3>
 			{emailVerified ? null : (
 				<Alert>
 					<MailWarning />
 					<AlertTitle>Verify your email first</AlertTitle>
 					<AlertDescription>
-						Free servers need a verified email address. Open the link we sent
-						you, then come back to deploy.
+						Open the link we sent you, then come back to deploy.
 					</AlertDescription>
 				</Alert>
 			)}
@@ -217,10 +216,7 @@ function withOfferedAddons(
 
 /** v5 H10: honest first-boot time instead of "under a minute". */
 function wizardSubtitle(game: GameDefinition | undefined): string {
-	const boot = game
-		? firstBootText(game)
-		: `up to ${MAX_FIRST_BOOT_MINUTES} minutes`;
-	return `Its own virtual machine. First boot takes ${boot}, including the game download.`;
+	return `Your own virtual machine, online in ${firstBootText(game)}.`;
 }
 
 /** v5 refusals of a create: capacity (waitlist) and a missing EULA acceptance. */
@@ -555,12 +551,14 @@ export function DeployWizard() {
 	const summaryBilling = isTrial ? "free" : billingMode;
 
 	return (
-		<div className="mx-auto w-full max-w-6xl px-4 pt-10 pb-32 sm:px-6 sm:pt-14 lg:pb-14">
-			<div className="mb-10">
-				<h1 className="font-semibold text-3xl tracking-[-0.04em] sm:text-4xl">
+		<div className="mx-auto w-full max-w-6xl px-4 pt-10 pb-32 sm:px-6 lg:pb-14">
+			<div className="mb-8">
+				<h1 className="font-semibold text-2xl tracking-tight">
 					Deploy a game server
 				</h1>
-				<p className="mt-2 text-muted-foreground">{wizardSubtitle(game)}</p>
+				<p className="mt-1 text-muted-foreground text-sm">
+					{wizardSubtitle(game)}
+				</p>
 			</div>
 
 			<Stepper
@@ -569,7 +567,7 @@ export function DeployWizard() {
 				onGoTo={setStep}
 			/>
 
-			<div className="mt-10 grid gap-8 lg:grid-cols-[1fr_340px] lg:gap-12">
+			<div className="mt-8 grid gap-8 lg:grid-cols-[1fr_320px] lg:gap-12">
 				<form
 					aria-label={DEPLOY_STEPS[step]}
 					className="min-w-0"
@@ -638,7 +636,6 @@ export function DeployWizard() {
 							<Button
 								className="hidden lg:inline-flex"
 								disabled={!canContinue}
-								size="lg"
 								type="submit"
 							>
 								Continue <ArrowRight />

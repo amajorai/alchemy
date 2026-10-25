@@ -71,13 +71,13 @@ function NumberField({
 function BatchPreview({ plan }: { plan: FleetRolloutDto }) {
 	if (plan.total === 0) {
 		return (
-			<p className="rounded-lg border border-dashed p-3 text-muted-foreground text-sm">
+			<p className="text-muted-foreground text-sm">
 				No running servers match. Nothing would be redeployed.
 			</p>
 		);
 	}
 	return (
-		<div className="grid gap-2 rounded-lg border p-3">
+		<div className="grid gap-2 rounded-md border p-3">
 			<p className="text-sm">
 				{plan.total} server{plan.total === 1 ? "" : "s"} in{" "}
 				{plan.batches.length} batch{plan.batches.length === 1 ? "" : "es"} to
@@ -87,7 +87,7 @@ function BatchPreview({ plan }: { plan: FleetRolloutDto }) {
 			<ol className="flex flex-wrap gap-1.5">
 				{plan.batches.map((batch) => (
 					<li
-						className="rounded-md border px-2 py-1 font-mono text-[11px]"
+						className="rounded-md border px-2 py-1 text-[11px] tabular-nums"
 						key={batch.index}
 					>
 						{batch.index === 0 && plan.input.canaryPercent > 0

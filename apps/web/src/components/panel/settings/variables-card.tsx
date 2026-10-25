@@ -211,7 +211,7 @@ function VariableField({
 		<div className="grid gap-1.5">
 			<div className="flex items-center gap-2">
 				<Label htmlFor={id}>{variable.label}</Label>
-				<code className="text-[10px] text-muted-foreground">
+				<code className="font-mono text-[11px] text-muted-foreground">
 					{variable.key}
 				</code>
 				{variable.userEditable ? null : (

@@ -81,10 +81,10 @@ export function FileIcon({
 	}
 	const ext = extension(entry.name);
 	if (isArchive(entry.name) || ext === "gz") {
-		return <FileArchive className={cn(base, "text-amber-500")} />;
+		return <FileArchive className={cn(base, "text-foreground/70")} />;
 	}
 	if (ext === "json") {
-		return <FileJson className={cn(base, "text-yellow-500")} />;
+		return <FileJson className={cn(base, "text-foreground/70")} />;
 	}
 	if (ext === "log") {
 		return <ScrollText className={cn(base, "text-muted-foreground")} />;
@@ -93,7 +93,7 @@ export function FileIcon({
 		return <FileCog className={cn(base, "text-foreground/70")} />;
 	}
 	if (CODE.has(ext)) {
-		return <FileCode className={cn(base, "text-emerald-500")} />;
+		return <FileCode className={cn(base, "text-foreground/70")} />;
 	}
 	if (IMAGES.has(ext)) {
 		return <FileImage className={cn(base, "text-foreground/70")} />;

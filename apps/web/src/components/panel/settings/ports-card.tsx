@@ -29,7 +29,7 @@ import {
 	SelectValue,
 } from "@alchemy/ui/components/select";
 import { Switch } from "@alchemy/ui/components/switch";
-import { Loader2, Network, Plus, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 
 import {
@@ -102,7 +102,7 @@ function CustomPortRow({
 	const key = inputKey(input);
 	const remove = useCallback(() => onRemove(key), [key, onRemove]);
 	return (
-		<li className="flex items-center justify-between gap-2 rounded-md border px-3 py-1.5">
+		<li className="flex items-center justify-between gap-2 py-1.5">
 			<span className="min-w-0 truncate text-sm">
 				{input.label}{" "}
 				<code className="font-mono text-muted-foreground text-xs">
@@ -192,9 +192,7 @@ export function PortsCard() {
 		return (
 			<Card className="scroll-mt-32" id="ports">
 				<CardHeader>
-					<CardTitle className="flex items-center gap-2">
-						<Network className="size-4 text-muted-foreground" /> Extra ports
-					</CardTitle>
+					<CardTitle>Extra ports</CardTitle>
 					<CardDescription>
 						Extra ports for plugins like Geyser or voice chat are available on
 						paid plans.
@@ -207,9 +205,7 @@ export function PortsCard() {
 	return (
 		<Card className="scroll-mt-32" id="ports">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<Network className="size-4 text-muted-foreground" /> Extra ports
-				</CardTitle>
+				<CardTitle>Extra ports</CardTitle>
 				<CardDescription>
 					Open up to {limit} more ports for plugins and mods that listen on
 					their own port. {inputs.length} of {limit} used.
@@ -230,7 +226,7 @@ export function PortsCard() {
 					</div>
 				) : null}
 				{custom.length > 0 ? (
-					<ul className="grid gap-1.5">
+					<ul className="divide-y">
 						{custom.map((input) => (
 							<CustomPortRow
 								input={input}

@@ -1,7 +1,4 @@
-"use client";
-
 import { cn } from "@alchemy/ui/lib/utils";
-import { useEffect, useState } from "react";
 
 interface Line {
 	text: string;
@@ -48,72 +45,57 @@ const TONES: Record<NonNullable<Line["tone"]>, string> = {
 	dim: "text-neutral-500",
 	game: "text-neutral-300",
 	info: "text-neutral-400",
-	ok: "text-emerald-400",
+	ok: "text-white",
 };
 
-const STEP_MS = 520;
-const RESTART_MS = 5000;
+/** Stagger between lines of the boot animation. */
+const STEP_MS = 110;
 
+/**
+ * Static mock of a deploy log. Every line is rendered on the server, so the
+ * box is sized by its content; with motion allowed, the lines fade in once
+ * in sequence (pure CSS, so nothing changes on hydration).
+ */
 export function TerminalDemo({ className }: { className?: string }) {
-	const [count, setCount] = useState(1);
-
-	useEffect(() => {
-		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			setCount(SCRIPT.length);
-			return;
-		}
-		const timer = window.setTimeout(
-			() => setCount((c) => (c >= SCRIPT.length ? 1 : c + 1)),
-			count >= SCRIPT.length ? RESTART_MS : STEP_MS
-		);
-		return () => window.clearTimeout(timer);
-	}, [count]);
-
 	return (
 		<div
 			className={cn(
-				"overflow-hidden rounded-xl border border-white/[0.12] bg-black text-left text-neutral-300",
+				"min-w-0 max-w-full overflow-hidden rounded-lg border border-white/[0.1] bg-[#0a0a0a] text-left text-neutral-300",
 				className
 			)}
 		>
-			<div className="flex items-center gap-2 border-white/[0.08] border-b px-4 py-3">
-				<span className="size-2.5 rounded-full border border-white/20" />
-				<span className="size-2.5 rounded-full border border-white/20" />
-				<span className="size-2.5 rounded-full border border-white/20" />
-				<span className="ml-auto font-mono text-[11px] text-neutral-500">
-					survival-smp — console
-				</span>
-				<span className="ml-auto flex items-center gap-1.5 font-mono text-[11px] text-neutral-500">
-					<span className="size-1.5 rounded-full bg-emerald-500" />
-					live
+			<div className="flex h-10 items-center justify-between border-white/[0.08] border-b px-4 text-[13px]">
+				<span className="text-neutral-200">survival-smp</span>
+				<span className="flex items-center gap-2 text-neutral-500">
+					<span className="size-1.5 rounded-full bg-success" />
+					Console
 				</span>
 			</div>
-			<div
+			<pre
 				aria-label="Example deployment log"
-				className="h-[316px] overflow-hidden p-4 font-mono text-[11px] leading-[1.7] sm:p-5 sm:text-[13px]"
+				className="min-w-0 max-w-full overflow-x-auto p-4 font-mono text-[12px] leading-[1.7] sm:p-5 sm:text-[13px]"
 				role="img"
 			>
-				{SCRIPT.slice(0, count).map((line, i) => (
-					<div
+				{SCRIPT.map((line, i) => (
+					<span
 						className={cn(
-							"fade-in slide-in-from-bottom-1 animate-in overflow-hidden text-ellipsis whitespace-pre duration-300 sm:whitespace-pre-wrap sm:break-all",
+							"motion-safe:fade-in block motion-safe:animate-in motion-safe:duration-300",
 							TONES[line.tone ?? "game"]
 						)}
 						key={line.text}
+						style={{
+							animationDelay: `${i * STEP_MS}ms`,
+							animationFillMode: "backwards",
+						}}
 					>
 						{line.text}
-						{i === count - 1 && count < SCRIPT.length ? (
-							<span className="ml-0.5 inline-block h-3.5 w-1.5 animate-caret bg-neutral-300 align-middle" />
-						) : null}
-					</div>
+					</span>
 				))}
-				{count >= SCRIPT.length ? (
-					<div className="mt-1 text-neutral-500">
-						&gt;{" "}
-						<span className="inline-block h-3.5 w-1.5 animate-caret bg-neutral-300 align-middle" />
-					</div>
-				) : null}
-			</div>
+				<span className="block text-neutral-500">
+					&gt;{" "}
+					<span className="inline-block h-3.5 w-1.5 animate-caret bg-neutral-300 align-middle" />
+				</span>
+			</pre>
 		</div>
 	);
 }

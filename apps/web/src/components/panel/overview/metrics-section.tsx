@@ -11,15 +11,13 @@ import { Button } from "@alchemy/ui/components/button";
 import {
 	Card,
 	CardAction,
-	CardContent,
 	CardDescription,
 	CardHeader,
 	CardTitle,
 } from "@alchemy/ui/components/card";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
-import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, CalendarClock, Loader2, TrendingUp } from "lucide-react";
+import { ArrowUpRight, Loader2 } from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -71,20 +69,20 @@ function ChartCard({
 	children: React.ReactNode;
 }) {
 	return (
-		<Card size="sm">
-			<CardHeader>
-				<CardDescription>{title}</CardDescription>
-				<CardTitle className="font-semibold text-2xl tabular-nums tracking-[-0.03em]">
+		<div className="min-w-0">
+			<p className="text-[13px] text-muted-foreground">{title}</p>
+			<p className="mt-1 flex items-baseline justify-between gap-2">
+				<span className="font-semibold text-2xl tabular-nums tracking-tight">
 					{value}
-				</CardTitle>
+				</span>
 				{sub ? (
-					<CardAction className="text-muted-foreground text-xs">
+					<span className="truncate text-[13px] text-muted-foreground tabular-nums">
 						{sub}
-					</CardAction>
+					</span>
 				) : null}
-			</CardHeader>
-			<CardContent>{children}</CardContent>
-		</Card>
+			</p>
+			<div className="mt-3">{children}</div>
+		</div>
 	);
 }
 
@@ -95,7 +93,7 @@ export function LiveCharts() {
 	const cpuMax = Math.max(1, plan.vcpu) * 100;
 	const last = statsHistory.at(-1);
 	return (
-		<div className="grid gap-4 md:grid-cols-3">
+		<div className="grid gap-x-8 gap-y-6 md:grid-cols-3">
 			<ChartCard
 				sub={`${plan.vcpu} vCPU`}
 				title="CPU"
@@ -144,7 +142,7 @@ function RangePicker({
 	onChange: (range: MetricsRange) => void;
 }) {
 	return (
-		<fieldset className="flex rounded-md border p-0.5">
+		<fieldset className="flex gap-0.5">
 			<legend className="sr-only">Time range</legend>
 			{METRICS_RANGE_OPTIONS.map((option) => (
 				<RangeButton
@@ -174,7 +172,7 @@ function RangeButton({
 	return (
 		<Button
 			aria-pressed={active}
-			className={cn("h-6 rounded-sm px-2 font-mono text-[11px]")}
+			className="tabular-nums"
 			onClick={onClick}
 			size="xs"
 			variant={active ? "secondary" : "ghost"}
@@ -218,7 +216,7 @@ function MetricChart({
 				max={grey}
 				top={Math.max(top, 1)}
 			/>
-			<div className="mt-1.5 flex justify-between font-mono text-[10px] text-muted-foreground">
+			<div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground tabular-nums">
 				<span>{rangeCaption(data.range)}</span>
 				<span>now</span>
 			</div>
@@ -237,10 +235,7 @@ function UpgradeSuggestion({
 	return (
 		<Card size="sm">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<TrendingUp className="size-4 text-muted-foreground" /> Running out of
-					memory
-				</CardTitle>
+				<CardTitle>Running out of memory</CardTitle>
 				<CardDescription>
 					Memory was above 90% for about {hours} hour{hours === 1 ? "" : "s"} in
 					the last day. {target.name} gives the game{" "}
@@ -304,14 +299,14 @@ function HibernateSuggestion({
 	return (
 		<Card size="sm">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<CalendarClock className="size-4 text-muted-foreground" /> Nobody
-					plays {formatHour(window.startHour)}–{formatHour(window.endHour)}
+				<CardTitle>
+					Nobody plays {formatHour(window.startHour)}–
+					{formatHour(window.endHour)}
 				</CardTitle>
 				<CardDescription>
 					{partial
-						? "One of the two quiet-hours schedules is missing. Finish the setup so the server hibernates and wakes again before players return."
-						: `Hibernate for those ${window.hours} hours every day (${window.timezone}) and wake up again before players return.`}
+						? "One of the two quiet-hours schedules is missing."
+						: `Hibernate for those ${window.hours} hours daily (${window.timezone}).`}
 				</CardDescription>
 				<CardAction>
 					<Button
@@ -388,9 +383,9 @@ export function MetricsSection({ live }: { live: boolean }) {
 	let charts: React.ReactNode;
 	if (query.isPending) {
 		charts = (
-			<div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+			<div className="grid gap-x-8 gap-y-6 md:grid-cols-2 xl:grid-cols-4">
 				{["cpu", "memory", "players", "network"].map((key) => (
-					<Skeleton className="h-36 rounded-xl" key={key} />
+					<Skeleton className="h-32 rounded-md" key={key} />
 				))}
 			</div>
 		);
@@ -404,7 +399,7 @@ export function MetricsSection({ live }: { live: boolean }) {
 		const memoryTop =
 			data.limits.memoryLimitBytes ?? seriesPeak(data.series.memory);
 		charts = (
-			<div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+			<div className="grid gap-x-8 gap-y-6 md:grid-cols-2 xl:grid-cols-4">
 				<MetricChart
 					data={data}
 					series="cpu"
@@ -443,16 +438,16 @@ export function MetricsSection({ live }: { live: boolean }) {
 		);
 	} else {
 		charts = (
-			<div className="flex h-36 items-center justify-center rounded-xl border border-dashed text-muted-foreground text-sm">
-				Collecting data…
-			</div>
+			<p className="text-muted-foreground text-sm">
+				Charts appear after a few minutes of uptime.
+			</p>
 		);
 	}
 
 	return (
-		<section aria-labelledby="metrics-heading" className="grid gap-3">
+		<section aria-labelledby="metrics-heading" className="grid gap-4">
 			<div className="flex items-center justify-between gap-3">
-				<h2 className="label-caps" id="metrics-heading">
+				<h2 className="font-medium text-sm" id="metrics-heading">
 					Metrics
 				</h2>
 				<RangePicker onChange={setRange} range={range} />

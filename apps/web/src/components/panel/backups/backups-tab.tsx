@@ -35,7 +35,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -51,7 +50,6 @@ import {
 } from "@alchemy/ui/components/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	Archive,
 	CloudUpload,
 	Download,
 	History,
@@ -180,7 +178,10 @@ function BackupRow({
 					</div>
 				) : null}
 				{backup.error ? (
-					<div className="truncate text-red-500 text-xs" title={backup.error}>
+					<div
+						className="truncate text-destructive text-xs"
+						title={backup.error}
+					>
 						{backup.error}
 					</div>
 				) : null}
@@ -271,7 +272,7 @@ function SlotsMeter({ view }: { view: BackupsResponse }) {
 		<div className="grid max-w-xs gap-1.5">
 			<div className="flex items-center justify-between text-muted-foreground text-xs">
 				<span>Offsite slots</span>
-				<span className="font-mono tabular-nums">
+				<span className="tabular-nums">
 					{offsite.slotsUsed} / {offsite.slots}
 				</span>
 			</div>
@@ -502,14 +503,9 @@ function BackupsBody({
 		return (
 			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<Archive />
-					</EmptyMedia>
 					<EmptyTitle>No backups yet</EmptyTitle>
 					<EmptyDescription>
-						Backups are full snapshots of your data folder, stored on the
-						server's disk
-						{view.offsite.enabled ? " and, if you choose, offsite" : ""}.
+						Full snapshots of your data folder.
 					</EmptyDescription>
 				</EmptyHeader>
 			</Empty>

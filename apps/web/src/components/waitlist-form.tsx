@@ -11,7 +11,7 @@ import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
 import { useMutation } from "@tanstack/react-query";
-import { BellRing, CheckCircle2, Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { TurnstileWidget } from "@/components/turnstile-widget";
@@ -137,8 +137,7 @@ export function WaitlistForm({
 			aria-label={title ?? `Waitlist for ${city}`}
 			className="m-0 grid min-w-0 gap-3 border-0 p-0"
 		>
-			<p className="flex items-center gap-1.5 font-medium text-sm">
-				<BellRing aria-hidden className="size-3.5 text-muted-foreground" />
+			<p className="font-medium text-sm">
 				{title ?? `Get notified when ${city} opens`}
 			</p>
 			<div className="grid gap-1.5">
@@ -185,7 +184,7 @@ export function WaitlistForm({
 					siteKey={siteKey}
 				/>
 			) : null}
-			<p className="text-[11px] text-muted-foreground">
+			<p className="text-muted-foreground text-xs">
 				We only use this address to tell you about availability.
 			</p>
 		</fieldset>

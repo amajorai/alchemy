@@ -11,7 +11,6 @@ import {
 	EmptyContent,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -25,9 +24,6 @@ import {
 	Loader2,
 	Plus,
 	Search,
-	SearchX,
-	Server,
-	ServerCrash,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -56,7 +52,7 @@ import {
 	wantsPlayerCount,
 } from "@/lib/dashboard";
 import { errorMessage } from "@/lib/errors";
-import { formatMemory, formatRelativeTime } from "@/lib/format";
+import { formatMemory, formatRate, formatRelativeTime } from "@/lib/format";
 import { panelKeys } from "@/lib/panel/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
@@ -96,20 +92,19 @@ function ServerCollection({
 }) {
 	if (pending) {
 		return (
-			<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+			<div className="divide-y border-y">
 				{[0, 1, 2].map((i) => (
-					<Skeleton className="h-48 rounded-xl" key={i} />
+					<div className="py-4" key={i}>
+						<Skeleton className="h-5 w-full" />
+					</div>
 				))}
 			</div>
 		);
 	}
 	if (error || !data) {
 		return (
-			<Empty className="rounded-xl border">
+			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<ServerCrash />
-					</EmptyMedia>
 					<EmptyTitle>Couldn't load your servers</EmptyTitle>
 					<EmptyDescription>{errorMessage(error)}</EmptyDescription>
 				</EmptyHeader>
@@ -123,22 +118,15 @@ function ServerCollection({
 	}
 	if (data.length === 0) {
 		return (
-			<Empty className="rounded-xl border border-dashed py-20">
+			<Empty className="py-20">
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<Server />
-					</EmptyMedia>
 					<EmptyTitle>No servers yet</EmptyTitle>
 					<EmptyDescription>
-						Deploy your first {shortGameNamesSentence()} server. It's ready in{" "}
-						{READY_IN}.
+						Deploy a {shortGameNamesSentence()} server. Ready in {READY_IN}.
 					</EmptyDescription>
 				</EmptyHeader>
 				<EmptyContent>
-					<Link
-						className={buttonVariants({ className: "rounded-full px-4" })}
-						href={routes.deploy()}
-					>
+					<Link className={buttonVariants()} href={routes.deploy()}>
 						<Plus /> Deploy a server
 					</Link>
 				</EmptyContent>
@@ -147,15 +135,10 @@ function ServerCollection({
 	}
 	if (visible.length === 0) {
 		return (
-			<Empty className="rounded-xl border border-dashed py-16">
+			<Empty className="py-16">
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<SearchX />
-					</EmptyMedia>
 					<EmptyTitle>No servers match</EmptyTitle>
-					<EmptyDescription>
-						Try another search or status filter.
-					</EmptyDescription>
+					<EmptyDescription>Try another search or filter.</EmptyDescription>
 				</EmptyHeader>
 				<EmptyContent>
 					<Button onClick={onClearFilters} variant="outline">
@@ -167,7 +150,7 @@ function ServerCollection({
 	}
 	if (view === "list") {
 		return (
-			<div className="divide-y overflow-hidden rounded-xl border">
+			<div className="divide-y border-y">
 				{visible.map((server) => (
 					<ServerRow key={server.id} server={server} />
 				))}
@@ -175,7 +158,7 @@ function ServerCollection({
 		);
 	}
 	return (
-		<div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+		<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			{visible.map((server) => (
 				<ServerCard key={server.id} server={server} />
 			))}
@@ -185,7 +168,7 @@ function ServerCollection({
 
 export function DashboardView() {
 	const { data: session } = authClient.useSession();
-	const [view, setView] = useState<View>("grid");
+	const [view, setView] = useState<View>("list");
 
 	useEffect(() => {
 		try {
@@ -263,32 +246,33 @@ export function DashboardView() {
 		[filters, servers.data]
 	);
 	const hasServers = (servers.data?.length ?? 0) > 0;
+	const greeting = session
+		? `Welcome back, ${session.user.name.split(" ")[0]}.`
+		: null;
 
 	return (
-		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6 sm:py-12">
-			<div className="flex flex-col justify-between gap-4 border-b pb-8 sm:flex-row sm:items-end">
+		<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6">
+			<div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
 				<div>
-					<h1 className="font-semibold text-3xl tracking-[-0.04em]">Servers</h1>
-					<p className="mt-1.5 text-muted-foreground text-sm">
-						{session
-							? `Welcome back, ${session.user.name.split(" ")[0]}.`
-							: null}{" "}
-						{servers.data
-							? `${servers.data.length} server${servers.data.length === 1 ? "" : "s"}`
-							: null}
+					<h1 className="font-semibold text-2xl tracking-tight">Servers</h1>
+					<p className="mt-1 text-muted-foreground text-sm tabular-nums">
+						{servers.data && hasServers ? (
+							<SummaryLine
+								summary={dashboardSummary(servers.data, billingEnabled)}
+							/>
+						) : (
+							greeting
+						)}
 					</p>
 				</div>
 				<div className="flex items-center gap-2">
 					<fieldset
-						className={
-							hasServers ? "hidden rounded-md border p-0.5 sm:flex" : "hidden"
-						}
+						className={hasServers ? "hidden gap-0.5 sm:flex" : "hidden"}
 					>
 						<legend className="sr-only">Layout</legend>
 						<Button
 							aria-label="Grid view"
 							aria-pressed={view === "grid"}
-							className="rounded-sm"
 							onClick={changeView}
 							size="icon-sm"
 							value="grid"
@@ -299,7 +283,6 @@ export function DashboardView() {
 						<Button
 							aria-label="List view"
 							aria-pressed={view === "list"}
-							className="rounded-sm"
 							onClick={changeView}
 							size="icon-sm"
 							value="list"
@@ -309,10 +292,7 @@ export function DashboardView() {
 						</Button>
 					</fieldset>
 					{hasServers ? (
-						<Link
-							className={buttonVariants({ size: "lg" })}
-							href={routes.deploy()}
-						>
+						<Link className={buttonVariants()} href={routes.deploy()}>
 							<Plus /> New server
 						</Link>
 					) : null}
@@ -320,10 +300,7 @@ export function DashboardView() {
 			</div>
 
 			{servers.data && hasServers ? (
-				<div className="mt-8 space-y-4">
-					<SummaryStrip
-						summary={dashboardSummary(servers.data, billingEnabled)}
-					/>
+				<div className="mt-8">
 					<FilterBar filters={filters} onQuery={onQuery} onStatus={onStatus} />
 				</div>
 			) : null}
@@ -345,31 +322,17 @@ export function DashboardView() {
 	);
 }
 
-function SummaryStrip({ summary }: { summary: DashboardSummary }) {
-	return (
-		<dl className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border bg-border">
-			<div className="bg-background px-4 py-3">
-				<dt className="label-caps">Running</dt>
-				<dd className="mt-1 font-mono text-lg tabular-nums">
-					{summary.running}
-				</dd>
-			</div>
-			<div className="bg-background px-4 py-3">
-				<dt className="label-caps">Hibernated</dt>
-				<dd className="mt-1 font-mono text-lg tabular-nums">
-					{summary.hibernated}
-				</dd>
-			</div>
-			<div className="bg-background px-4 py-3">
-				<dt className="label-caps">Est. per month</dt>
-				<dd className="mt-1 font-mono text-lg tabular-nums">
-					{summary.estimatedMonthlyCents === null
-						? "Free"
-						: formatCents(summary.estimatedMonthlyCents)}
-				</dd>
-			</div>
-		</dl>
-	);
+/** One quiet line under the title: counts plus the monthly estimate. */
+function SummaryLine({ summary }: { summary: DashboardSummary }) {
+	const parts = [
+		`${summary.total} server${summary.total === 1 ? "" : "s"}`,
+		`${summary.running} running`,
+		`${summary.hibernated} hibernated`,
+	];
+	if (summary.estimatedMonthlyCents !== null) {
+		parts.push(`~${formatCents(summary.estimatedMonthlyCents)}/mo`);
+	}
+	return <>{parts.join(" · ")}</>;
 }
 
 function StatusChip({
@@ -385,7 +348,6 @@ function StatusChip({
 	return (
 		<Button
 			aria-pressed={active}
-			className="rounded-full"
 			onClick={onClick}
 			size="sm"
 			variant={active ? "secondary" : "ghost"}
@@ -418,7 +380,7 @@ function FilterBar({
 					value={filters.q}
 				/>
 			</div>
-			<fieldset className="flex flex-wrap gap-1">
+			<fieldset className="-mx-4 flex min-w-0 gap-0.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
 				<legend className="sr-only">Status</legend>
 				{STATUS_FILTERS.map((value) => (
 					<StatusChip
@@ -452,7 +414,7 @@ function CardFooterStatus({ server }: { server: GameServerDto }) {
 		wakerAvailable
 	);
 	return (
-		<span className="text-[11px] text-muted-foreground">
+		<span className="text-[13px] text-muted-foreground tabular-nums">
 			{text ??
 				(server.lastSeenAt
 					? `Seen ${formatRelativeTime(server.lastSeenAt)}`
@@ -474,10 +436,22 @@ function serverMeta(server: GameServerDto) {
 	};
 }
 
+/** The server's rate (hourly on usage billing); null when it is free. */
+function priceLabel(server: GameServerDto): string | null {
+	const plan = getPlan(server.planId);
+	if (!plan || server.trial || server.billing.mode === "free") {
+		return null;
+	}
+	if (server.billing.mode === "subscription") {
+		return `${formatCents(plan.priceMonthlyCents)}/mo`;
+	}
+	return `${formatRate(plan.priceHourlyCents)}/h`;
+}
+
 function ConnectAddress({ server }: { server: GameServerDto }) {
 	if (!server.connectAddress) {
 		return (
-			<span className="font-mono text-muted-foreground text-xs">
+			<span className="text-[13px] text-muted-foreground">
 				{server.status === "pending_payment"
 					? "Awaiting payment"
 					: "Address pending…"}
@@ -486,7 +460,7 @@ function ConnectAddress({ server }: { server: GameServerDto }) {
 	}
 	return (
 		<span className="flex min-w-0 items-center gap-1">
-			<code className="truncate font-mono text-xs">
+			<code className="truncate font-mono text-[13px]">
 				{server.connectAddress}
 			</code>
 			<CopyButton label="Copy address" value={server.connectAddress} />
@@ -494,27 +468,45 @@ function ConnectAddress({ server }: { server: GameServerDto }) {
 	);
 }
 
+function StatusMessage({ server }: { server: GameServerDto }) {
+	const failing =
+		server.status === "error" ||
+		server.status === "unreachable" ||
+		server.status === "suspended";
+	if (!(server.statusMessage && failing)) {
+		return null;
+	}
+	return (
+		<p className="flex items-start gap-1.5 text-[13px] text-destructive">
+			<AlertTriangle className="mt-0.5 size-3 shrink-0" />
+			{server.statusMessage}
+		</p>
+	);
+}
+
 function ServerCard({ server }: { server: GameServerDto }) {
 	const { game, location, planLabel } = serverMeta(server);
+	const price = priceLabel(server);
 	return (
-		<article className="group relative flex flex-col rounded-xl border bg-background transition-colors hover:border-foreground/25 hover:bg-foreground/[0.02]">
-			<div className="flex items-start justify-between gap-3 p-5">
-				<div className="flex min-w-0 items-center gap-3">
-					<GameIcon className="size-10" gameId={server.gameId} />
-					<div className="min-w-0">
-						<h2 className="truncate font-medium text-sm">
-							<Link
-								className="after:absolute after:inset-0"
-								href={routes.server(server.id)}
-							>
-								{server.name}
-							</Link>
-						</h2>
-						<p className="truncate text-muted-foreground text-xs">
-							{game?.name ?? server.gameId}
-						</p>
-						<CardBadges server={server} />
-					</div>
+		<article className="group relative flex flex-col rounded-md border bg-card transition-colors hover:border-foreground/20">
+			<div className="flex items-start justify-between gap-3 p-4">
+				<div className="min-w-0">
+					<h2 className="flex min-w-0 items-center gap-2 font-medium text-sm">
+						<GameIcon
+							className="size-4 shrink-0 text-muted-foreground"
+							gameId={server.gameId}
+						/>
+						<Link
+							className="truncate after:absolute after:inset-0"
+							href={routes.server(server.id)}
+						>
+							{server.name}
+						</Link>
+					</h2>
+					<p className="mt-0.5 truncate text-[13px] text-muted-foreground">
+						{game?.name ?? server.gameId}
+					</p>
+					<CardBadges server={server} />
 				</div>
 				<ServerStatusBadge
 					live={false}
@@ -522,23 +514,15 @@ function ServerCard({ server }: { server: GameServerDto }) {
 					status={server.status}
 				/>
 			</div>
-			<div className="relative z-10 space-y-2 px-5 pb-4 text-sm">
+			<div className="relative z-10 space-y-1.5 px-4 pb-4">
 				<ConnectAddress server={server} />
-				<p className="truncate font-mono text-[11px] text-muted-foreground">
-					{planLabel} · {location ? location.city : server.location}{" "}
-					<span className="uppercase">{server.location}</span>
+				<p className="truncate text-[13px] text-muted-foreground tabular-nums">
+					{planLabel} · {location ? location.city : server.location}
+					{price ? ` · ${price}` : null}
 				</p>
-				{server.statusMessage &&
-				(server.status === "error" ||
-					server.status === "unreachable" ||
-					server.status === "suspended") ? (
-					<p className="flex items-start gap-1.5 text-destructive text-xs">
-						<AlertTriangle className="mt-0.5 size-3 shrink-0" />
-						{server.statusMessage}
-					</p>
-				) : null}
+				<StatusMessage server={server} />
 			</div>
-			<div className="relative z-10 mt-auto flex min-h-12 items-center justify-between gap-2 border-t px-5 py-2.5">
+			<div className="relative z-10 mt-auto flex min-h-12 items-center justify-between gap-2 border-t px-4 py-2">
 				<CardFooterStatus server={server} />
 				<ServerActionsOrLink server={server} />
 			</div>
@@ -638,12 +622,16 @@ function ServerActionsOrLink({ server }: { server: GameServerDto }) {
 
 function ServerRow({ server }: { server: GameServerDto }) {
 	const { game, location, planLabel } = serverMeta(server);
+	const price = priceLabel(server);
 	return (
-		<div className="relative flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-foreground/[0.03] md:flex-row md:items-center">
-			<div className="flex min-w-0 flex-1 items-center gap-3">
-				<GameIcon className="size-8" gameId={server.gameId} />
+		<div className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3.5 transition-colors hover:bg-foreground/[0.02] md:grid-cols-[minmax(0,1fr)_200px_120px_auto]">
+			<div className="col-start-1 row-start-1 flex min-w-0 items-start gap-3">
+				<GameIcon
+					className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+					gameId={server.gameId}
+				/>
 				<div className="min-w-0">
-					<span className="flex min-w-0 items-center gap-1.5">
+					<span className="flex min-w-0 items-center gap-2">
 						<Link
 							className="truncate font-medium text-sm after:absolute after:inset-0"
 							href={routes.server(server.id)}
@@ -652,20 +640,25 @@ function ServerRow({ server }: { server: GameServerDto }) {
 						</Link>
 						<SharedBadge server={server} />
 					</span>
-					<p className="truncate font-mono text-[11px] text-muted-foreground">
-						{game?.shortName} · {planLabel} · {location?.city}
+					<p className="truncate text-[13px] text-muted-foreground tabular-nums">
+						{game?.shortName ?? server.gameId} · {planLabel}
+						{location ? ` · ${location.city}` : null}
+						{price ? ` · ${price}` : null}
 					</p>
+					<StatusMessage server={server} />
 				</div>
 			</div>
-			<div className="relative z-10 w-full md:w-64">
+			<div className="relative z-10 col-start-1 row-start-2 min-w-0 pl-7 md:col-start-2 md:row-start-1 md:pl-0">
 				<ConnectAddress server={server} />
 			</div>
-			<div className="relative z-10 flex items-center justify-between gap-3 md:w-72 md:justify-end">
+			<div className="col-start-2 row-start-1 justify-self-end md:col-start-3 md:justify-self-start">
 				<ServerStatusBadge
 					live={false}
 					powerState={server.powerState}
 					status={server.status}
 				/>
+			</div>
+			<div className="relative z-10 col-start-2 row-start-2 flex items-center justify-end gap-3 md:col-start-4 md:row-start-1 md:min-w-44">
 				<ServerActionsOrLink server={server} />
 			</div>
 		</div>
@@ -691,9 +684,9 @@ function billingDescription(
 		return "Billing details are unavailable right now.";
 	}
 	if (subscriptionCount > 0) {
-		return `${subscriptionCount} active subscription${subscriptionCount === 1 ? "" : "s"}. Manage payment methods, invoices and cancellations in the Polar portal.`;
+		return `${subscriptionCount} active subscription${subscriptionCount === 1 ? "" : "s"}. Invoices and payment methods live in the Polar portal.`;
 	}
-	return "No active subscriptions. Payments are processed securely by Polar.";
+	return "No active subscriptions.";
 }
 
 function BillingSection() {
@@ -721,26 +714,26 @@ function BillingSection() {
 	}, []);
 
 	return (
-		<section aria-labelledby="billing-heading" className="mt-16">
-			<h2 className="label-caps" id="billing-heading">
-				Billing
-			</h2>
-			<div className="mt-4 flex flex-col justify-between gap-4 rounded-xl border p-5 sm:flex-row sm:items-center">
-				<div className="flex items-start gap-3">
-					<div className="flex size-9 shrink-0 items-center justify-center rounded-lg border">
-						<CreditCard className="size-4 text-muted-foreground" />
-					</div>
-					<div>
-						<p className="font-medium text-sm">Subscriptions & invoices</p>
-						<p className="text-muted-foreground text-xs">
-							{billingDescription(customer.status, subscriptions.length)}
-						</p>
-					</div>
-				</div>
-				<Button disabled={opening} onClick={openPortal} variant="outline">
-					Open billing portal
-				</Button>
+		<section
+			aria-labelledby="billing-heading"
+			className="mt-16 flex flex-col justify-between gap-4 border-t pt-6 sm:flex-row sm:items-center"
+		>
+			<div>
+				<h2 className="font-medium text-sm" id="billing-heading">
+					Billing
+				</h2>
+				<p className="mt-0.5 text-[13px] text-muted-foreground">
+					{billingDescription(customer.status, subscriptions.length)}
+				</p>
 			</div>
+			<Button
+				disabled={opening}
+				onClick={openPortal}
+				size="sm"
+				variant="outline"
+			>
+				Open billing portal
+			</Button>
 		</section>
 	);
 }

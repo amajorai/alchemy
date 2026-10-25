@@ -4,8 +4,7 @@ import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Cpu, Loader2, MapPin, Pencil, X } from "lucide-react";
-import { usePathname } from "next/navigation";
+import { Check, Loader2, Pencil, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
@@ -26,7 +25,6 @@ import { cpuLabel, shortPlanName } from "@/lib/plans-view";
 import { queryKeys } from "@/lib/query-keys";
 
 import { MeterBar } from "./charts";
-import { GetHelp } from "./get-help";
 import { usePanel } from "./panel-context";
 import { PowerControls } from "./power-controls";
 
@@ -90,7 +88,7 @@ function InlineRename() {
 	if (!(editing && can("settings"))) {
 		return (
 			<div className="group flex min-w-0 items-center gap-1">
-				<h1 className="truncate font-semibold text-xl tracking-[-0.04em] sm:text-2xl">
+				<h1 className="truncate font-semibold text-xl tracking-tight sm:text-2xl">
 					{server.name}
 				</h1>
 				{can("settings") ? (
@@ -114,7 +112,7 @@ function InlineRename() {
 				aria-invalid={invalid}
 				aria-label="Server name"
 				autoFocus
-				className="h-8 w-56 max-w-full font-semibold text-base"
+				className="w-56 max-w-full font-semibold text-base"
 				maxLength={48}
 				onChange={onChange}
 				onKeyDown={onKeyDown}
@@ -151,18 +149,17 @@ function MiniMeter({
 	percent: number | null;
 }) {
 	return (
-		<div className="min-w-0 space-y-1.5 bg-background px-3 py-2.5 sm:space-y-2.5 sm:p-4">
-			<span className="label-caps block">{label}</span>
-			<span className="block truncate font-mono text-xs tabular-nums sm:text-[13px]">
-				{value}
-			</span>
+		<div className="min-w-0 space-y-2">
+			<div className="flex items-baseline justify-between gap-2">
+				<span className="text-[13px] text-muted-foreground">{label}</span>
+				<span className="truncate text-[13px] tabular-nums">{value}</span>
+			</div>
 			<MeterBar percent={percent ?? 0} />
 		</div>
 	);
 }
 
-const METER_GRID =
-	"grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-4";
+const METER_GRID = "grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4";
 
 function LiveMeters({ className }: { className?: string }) {
 	const { plan } = usePanel();
@@ -183,7 +180,11 @@ function LiveMeters({ className }: { className?: string }) {
 		stats.memoryLimitBytes > 0
 			? (stats.memoryBytes / stats.memoryLimitBytes) * 100
 			: 0;
-	const diskTotal = displayDiskTotal(stats.diskTotalBytes, plan.volumeGb);
+	// The capped plan volume only makes sense while usage fits in it; past
+	// that the agent measured a larger filesystem, so show its real size.
+	const cappedTotal = displayDiskTotal(stats.diskTotalBytes, plan.volumeGb);
+	const diskTotal =
+		stats.diskUsedBytes > cappedTotal ? stats.diskTotalBytes : cappedTotal;
 	const diskPct = diskTotal > 0 ? (stats.diskUsedBytes / diskTotal) * 100 : 0;
 	const { players } = stats;
 	return (
@@ -217,21 +218,16 @@ function LiveMeters({ className }: { className?: string }) {
 }
 
 export function PanelHeader() {
-	const { server, game, plan, location, basePath } = usePanel();
-	const pathname = usePathname();
-	// Overview has its own charts (v4 U8), so the meters only show on other
-	// tabs, and only from sm up so phones start above the fold.
-	const onOverview = pathname === basePath || pathname === `${basePath}/`;
+	const { server, game, plan, location } = usePanel();
 	const socket = useServerSocket();
 	// Only a lost connection is worth a chip; "connecting" on first load is not.
 	const reconnecting = socket.status !== "open" && socket.reconnectAttempt > 0;
 	const powerState = socket.powerState ?? server.powerState;
 	return (
-		<header className="space-y-4 pt-1 sm:space-y-6 sm:pt-2">
+		<header className="space-y-5 pt-1 sm:space-y-6 sm:pt-2">
 			<div className="flex flex-col gap-3 sm:gap-4 lg:flex-row lg:items-start lg:justify-between">
 				<div className="flex min-w-0 items-start gap-3">
-					<GameIcon className="size-10 sm:size-14" gameId={server.gameId} />
-					<div className="min-w-0 space-y-2">
+					<div className="min-w-0 space-y-1.5">
 						<div className="flex flex-wrap items-center gap-2">
 							<InlineRename />
 							<ServerStatusBadge
@@ -244,7 +240,7 @@ export function PanelHeader() {
 								aria-live="polite"
 								className={
 									reconnecting
-										? "inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground"
+										? "inline-flex items-center gap-1.5 text-muted-foreground text-xs"
 										: "sr-only"
 								}
 								data-connection-status=""
@@ -259,23 +255,22 @@ export function PanelHeader() {
 							</span>
 						</div>
 						{/* Below sm the meta collapses to one truncated line. */}
-						<p className="truncate font-mono text-muted-foreground text-xs sm:hidden">
-							{game.shortName} · {location.city} · {shortPlanName(plan)}
+						<p className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground text-sm sm:hidden">
+							<GameIcon className="size-4" gameId={server.gameId} />
+							<span className="truncate">
+								{game.shortName} · {location.city} · {shortPlanName(plan)}
+							</span>
 						</p>
-						<div className="hidden flex-wrap items-center gap-x-4 gap-y-1 font-mono text-muted-foreground text-xs sm:flex">
-							<span>{game.name}</span>
-							<span className="inline-flex items-center gap-1">
-								<MapPin className="size-3" />
-								{location.city} <span className="uppercase">{location.id}</span>
+						<p className="hidden min-w-0 items-center gap-1.5 text-muted-foreground text-sm sm:flex">
+							<GameIcon className="size-4" gameId={server.gameId} />
+							<span className="truncate">
+								{game.name} · {location.city} · {plan.name} · {cpuLabel(plan)} ·{" "}
+								{formatMemory(plan.memoryMb)}
 							</span>
-							<span className="inline-flex items-center gap-1">
-								<Cpu className="size-3" />
-								{plan.name} · {cpuLabel(plan)} · {formatMemory(plan.memoryMb)}
-							</span>
-						</div>
+						</p>
 						{server.connectAddress ? (
 							<div className="flex items-center gap-1">
-								<code className="truncate rounded-md border px-2 py-0.5 font-mono text-xs">
+								<code className="truncate font-mono text-[13px] text-foreground">
 									{server.connectAddress}
 								</code>
 								<CopyButton
@@ -289,10 +284,11 @@ export function PanelHeader() {
 				</div>
 				<div className="flex flex-wrap items-start gap-2 lg:justify-end">
 					<PowerControls />
-					<GetHelp />
 				</div>
 			</div>
-			{server.status === "active" && !onOverview ? (
+			{/* Same strip on every tab so the tab bar never moves; from sm up so
+			    phones start above the fold. */}
+			{server.status === "active" ? (
 				<LiveMeters className="hidden sm:grid" />
 			) : null}
 		</header>

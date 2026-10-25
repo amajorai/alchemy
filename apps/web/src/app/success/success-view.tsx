@@ -6,14 +6,7 @@ import { LOCATIONS } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
-import {
-	AlertTriangle,
-	ArrowRight,
-	Check,
-	CircleDashed,
-	Clock,
-	Loader2,
-} from "lucide-react";
+import { Check, Circle, Clock, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -54,24 +47,14 @@ export function SuccessView() {
 	if (!serverId) {
 		return (
 			<div className="mx-auto flex w-full max-w-xl flex-col items-center px-4 py-24 text-center">
-				<span className="flex size-12 items-center justify-center rounded-full border">
-					<Check className="size-5" />
-				</span>
-				<h1 className="mt-8 font-semibold text-3xl tracking-[-0.04em]">
+				<h1 className="font-semibold text-3xl tracking-[-0.03em]">
 					Payment successful
 				</h1>
-				<p className="mt-3 text-muted-foreground">
-					Thanks! Your server will appear on your dashboard as soon as
-					provisioning starts.
+				<p className="mt-2 text-muted-foreground text-sm">
+					Your server appears on the dashboard once provisioning starts.
 				</p>
-				<Link
-					className={cn(
-						buttonVariants({ size: "lg" }),
-						"mt-8 rounded-full px-5"
-					)}
-					href={routes.dashboard}
-				>
-					Go to dashboard <ArrowRight />
+				<Link className={cn(buttonVariants(), "mt-6")} href={routes.dashboard}>
+					Go to dashboard
 				</Link>
 			</div>
 		);
@@ -129,7 +112,7 @@ function StepIcon({
 	if (waiting) {
 		return <Clock className="size-3.5 text-muted-foreground" />;
 	}
-	return <CircleDashed className="size-3.5 text-muted-foreground" />;
+	return <Circle className="size-3.5 text-muted-foreground/50" />;
 }
 
 function useNow(intervalMs: number) {
@@ -177,7 +160,7 @@ function ProvisioningLog({
 	return (
 		<div
 			aria-label="Provisioning log"
-			className="max-h-64 overflow-auto border-t bg-black p-4"
+			className="mt-6 max-h-64 overflow-auto rounded-md border bg-[#0a0a0a] p-4"
 			ref={logRef}
 			role="log"
 		>
@@ -204,7 +187,10 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 	if (server.isPending) {
 		return (
 			<div className="flex justify-center py-24" role="status">
-				<Loader2 aria-hidden className="animate-spin text-muted-foreground" />
+				<Loader2
+					aria-hidden
+					className="size-4 animate-spin text-muted-foreground"
+				/>
 				<span className="sr-only">Loading server</span>
 			</div>
 		);
@@ -213,8 +199,7 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 	if (server.isError) {
 		return (
 			<div className="mx-auto max-w-xl px-4 py-24 text-center">
-				<AlertTriangle className="mx-auto size-8 text-destructive" />
-				<h1 className="mt-4 font-semibold text-2xl">
+				<h1 className="font-semibold text-2xl tracking-[-0.02em]">
 					We couldn't find that server
 				</h1>
 				<p className="mt-2 text-muted-foreground text-sm">
@@ -244,53 +229,41 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 	const copy = progressCopy(data, slowPayment);
 
 	return (
-		<div className="mx-auto w-full max-w-3xl px-4 py-14 sm:px-6">
-			<div className="flex items-center gap-4">
-				<GameIcon className="size-12" gameId={data.gameId} />
+		<div className="mx-auto w-full max-w-2xl px-4 py-14 sm:px-6">
+			<div className="flex items-start justify-between gap-4">
 				<div className="min-w-0">
-					<p className="font-mono text-muted-foreground text-xs">
-						{game?.name} · {location.city}{" "}
-						<span className="uppercase">{location.id}</span>
-					</p>
-					<h1 className="truncate font-semibold text-3xl tracking-[-0.04em]">
+					<h1 className="truncate font-semibold text-3xl tracking-[-0.03em]">
 						{data.name}
 					</h1>
+					<p className="mt-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
+						<GameIcon className="size-4" gameId={data.gameId} />
+						{game?.name} · {location.city}
+					</p>
 				</div>
 				<ServerStatusBadge
-					className="ml-auto"
+					className="mt-2 shrink-0"
 					powerState={data.powerState}
 					status={data.status}
 				/>
 			</div>
 
-			<div
-				aria-live="polite"
-				className="mt-10 overflow-hidden rounded-xl border"
-			>
-				<div className="border-b p-5">
-					<h2 className="font-medium">{copy.title}</h2>
-					<p
-						className={cn(
-							"mt-1 text-sm",
-							failed ? "text-destructive" : "text-muted-foreground"
-						)}
-					>
-						{copy.body}
-					</p>
-				</div>
-				<ol className="space-y-4 p-5">
+			<div aria-live="polite" className="mt-10">
+				<h2 className="font-medium">{copy.title}</h2>
+				<p
+					className={cn(
+						"mt-1 text-sm",
+						failed ? "text-destructive" : "text-muted-foreground"
+					)}
+				>
+					{copy.body}
+				</p>
+				<ol className="mt-6 space-y-3">
 					{PROVISION_STEPS.map((step, i) => {
 						const done = stepIndex > i || ready;
 						const active = !(failed || done) && stepIndex === i;
 						return (
 							<li className="flex items-center gap-3 text-sm" key={step.status}>
-								<span
-									className={cn(
-										"flex size-6 items-center justify-center rounded-full border",
-										done && "border-foreground bg-foreground text-background",
-										active && "border-amber-500/60 text-amber-500"
-									)}
-								>
+								<span className="flex size-4 items-center justify-center">
 									<StepIcon
 										active={active}
 										done={done}
@@ -308,8 +281,10 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 				</ol>
 				<ProvisioningLog enabled={provisioning} serverId={serverId} />
 				{ready && data.connectAddress ? (
-					<div className="flex flex-wrap items-center justify-between gap-3 border-t p-5">
-						<span className="label-caps">Connect address</span>
+					<div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5">
+						<span className="text-[13px] text-muted-foreground">
+							Connect address
+						</span>
 						<span className="flex min-w-0 items-center gap-1">
 							<code className="truncate font-mono text-sm">
 								{data.connectAddress}
@@ -319,12 +294,12 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 					</div>
 				) : null}
 				{staticIpCheckoutPending(data) && data.status !== "pending_payment" ? (
-					<div className="flex flex-wrap items-center justify-between gap-3 border-t p-5">
+					<div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-5">
 						<div className="min-w-0 max-w-md">
 							<p className="font-medium text-sm">
 								Next step: {STATIC_IP_TITLE}
 							</p>
-							<p className="mt-1 text-muted-foreground text-xs">
+							<p className="mt-1 text-[13px] text-muted-foreground">
 								{STATIC_IP_PENDING_NOTE}
 							</p>
 						</div>
@@ -333,18 +308,17 @@ function ProvisioningProgress({ serverId }: { serverId: string }) {
 				) : null}
 			</div>
 
-			<div className="mt-8 flex flex-wrap gap-3">
+			<div className="mt-10 flex flex-wrap gap-2">
 				<Link
 					className={buttonVariants({
-						size: "lg",
 						variant: ready ? "default" : "outline",
 					})}
 					href={routes.server(data.id)}
 				>
-					Open server panel <ArrowRight />
+					Open server panel
 				</Link>
 				<Link
-					className={buttonVariants({ size: "lg", variant: "ghost" })}
+					className={buttonVariants({ variant: "ghost" })}
 					href={routes.dashboard}
 				>
 					Back to dashboard

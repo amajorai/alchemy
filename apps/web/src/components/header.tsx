@@ -22,6 +22,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { authClient } from "@/lib/auth-client";
 import { routes } from "@/lib/routes";
 import { DOCS_URL } from "@/lib/site";
 
@@ -33,9 +34,9 @@ import UserMenu from "./user-menu";
 const FOCUS_RING =
 	"outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
-const NAV_LINK = `rounded-md px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground ${FOCUS_RING}`;
+const NAV_LINK = `rounded-md px-2.5 py-1.5 text-muted-foreground text-sm transition-colors hover:text-foreground ${FOCUS_RING}`;
 
-const MOBILE_LINK = `rounded-md px-2 py-2 text-sm hover:bg-foreground/[0.05] aria-[current=page]:text-foreground aria-[current=page]:font-medium ${FOCUS_RING}`;
+const MOBILE_LINK = `rounded-md px-2 py-2 text-muted-foreground text-sm hover:text-foreground aria-[current=page]:text-foreground ${FOCUS_RING}`;
 
 function useActive() {
 	const pathname = usePathname();
@@ -51,11 +52,14 @@ function current(active: boolean): "page" | undefined {
 export default function Header() {
 	const isActive = useActive();
 	const dashboardActive = isActive("/dashboard") || isActive("/servers");
+	const { data: session, isPending } = authClient.useSession();
+	// Signed in, the dashboard's own "New server" is the create action.
+	const showDeploy = !(isPending || session);
 
 	return (
-		<header className="sticky top-0 z-40 border-b bg-background md:bg-background/90 md:backdrop-blur-xl md:backdrop-saturate-150 md:supports-[backdrop-filter]:bg-background/85">
+		<header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur-md">
 			<div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-				<div className="flex items-center gap-5">
+				<div className="flex items-center gap-6">
 					<Link
 						aria-label="Alchemy home"
 						className={cn("rounded-md", FOCUS_RING)}
@@ -77,21 +81,16 @@ export default function Header() {
 							>
 								Games <ChevronDown className="size-3 opacity-60" />
 							</DropdownMenuTrigger>
-							<DropdownMenuContent align="start" className="w-72">
+							<DropdownMenuContent align="start" className="w-60">
 								<DropdownMenuGroup>
 									{GAME_LIST.map((game) => (
 										<DropdownMenuItem
-											className="gap-3 py-2"
+											className="gap-2.5"
 											key={game.id}
 											render={<Link href={routes.game(game.id)} />}
 										>
-											<GameIcon className="size-8" gameId={game.id} />
-											<span className="flex flex-col">
-												<span className="font-medium">{game.name}</span>
-												<span className="font-mono text-[11px] text-muted-foreground">
-													{game.shortName}
-												</span>
-											</span>
+											<GameIcon className="size-4" gameId={game.id} />
+											{game.name}
 										</DropdownMenuItem>
 									))}
 								</DropdownMenuGroup>
@@ -127,18 +126,20 @@ export default function Header() {
 						</Link>
 					</nav>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex items-center gap-1.5">
 					<ModeToggle />
 					<UserMenu />
-					<Link
-						className={cn(
-							buttonVariants({ size: "sm" }),
-							"hidden h-8 rounded-full px-3.5 sm:inline-flex"
-						)}
-						href={routes.deploy()}
-					>
-						Deploy
-					</Link>
+					{showDeploy ? (
+						<Link
+							className={cn(
+								buttonVariants({ size: "sm" }),
+								"hidden sm:inline-flex"
+							)}
+							href={routes.deploy()}
+						>
+							Deploy
+						</Link>
+					) : null}
 					<MobileNav />
 				</div>
 			</div>
@@ -179,7 +180,9 @@ function MobileNav() {
 					</SheetTitle>
 				</SheetHeader>
 				<nav aria-label="Mobile" className="flex flex-col gap-1 px-4 pb-6">
-					<p className="label-caps px-2 pt-2 pb-1">Games</p>
+					<p className="px-2 pt-2 pb-1 text-[13px] text-muted-foreground">
+						Games
+					</p>
 					{GAME_LIST.map((game) => (
 						<Link
 							aria-current={current(pathname === routes.game(game.id))}
@@ -187,7 +190,7 @@ function MobileNav() {
 							href={routes.game(game.id)}
 							key={game.id}
 						>
-							<GameIcon className="size-6" gameId={game.id} />
+							<GameIcon className="size-4" gameId={game.id} />
 							{game.name}
 						</Link>
 					))}
@@ -219,10 +222,7 @@ function MobileNav() {
 					>
 						Dashboard
 					</Link>
-					<Link
-						className={cn(buttonVariants({ size: "lg" }), "mt-3 rounded-full")}
-						href={routes.deploy()}
-					>
+					<Link className={cn(buttonVariants(), "mt-3")} href={routes.deploy()}>
 						Deploy a server
 					</Link>
 				</nav>

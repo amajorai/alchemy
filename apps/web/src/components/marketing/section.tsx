@@ -12,7 +12,7 @@ export function Section({
 	return (
 		<section
 			className={cn(
-				"mx-auto w-full max-w-6xl px-4 py-20 sm:px-6 sm:py-28",
+				"mx-auto w-full max-w-6xl px-4 py-16 sm:px-6 sm:py-20",
 				className
 			)}
 			id={id}
@@ -23,7 +23,6 @@ export function Section({
 }
 
 export function SectionHeading({
-	eyebrow,
 	title,
 	description,
 	align = "left",
@@ -32,7 +31,6 @@ export function SectionHeading({
 }: {
 	/** Heading element; "h1" when the heading is the page's title. */
 	as?: "h1" | "h2";
-	eyebrow?: string;
 	title: React.ReactNode;
 	description?: React.ReactNode;
 	align?: "left" | "center";
@@ -41,19 +39,23 @@ export function SectionHeading({
 	return (
 		<div
 			className={cn(
-				"mb-12 max-w-2xl",
+				"mb-10 max-w-2xl",
 				align === "center" && "mx-auto text-center",
 				className
 			)}
 		>
-			{eyebrow ? <p className="label-caps mb-4">{eyebrow}</p> : null}
-			<Heading className="text-balance font-semibold text-3xl tracking-[-0.035em] sm:text-[40px] sm:leading-[1.1]">
+			<Heading
+				className={cn(
+					"font-semibold tracking-[-0.03em]",
+					Heading === "h1"
+						? "text-4xl sm:text-5xl sm:leading-[1.05]"
+						: "text-2xl sm:text-3xl"
+				)}
+			>
 				{title}
 			</Heading>
 			{description ? (
-				<p className="mt-4 text-balance text-base text-muted-foreground leading-relaxed">
-					{description}
-				</p>
+				<p className="mt-3 text-base text-muted-foreground">{description}</p>
 			) : null}
 		</div>
 	);

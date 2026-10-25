@@ -1,17 +1,8 @@
 "use client";
 
 import { Button } from "@alchemy/ui/components/button";
-import {
-	Card,
-	CardAction,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@alchemy/ui/components/card";
-import { cn } from "@alchemy/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Circle, X } from "lucide-react";
+import { Check, Circle, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
@@ -106,58 +97,59 @@ export function GettingStartedCard() {
 	}
 	const done = steps.filter((step) => step.done).length;
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Getting started</CardTitle>
-				<CardDescription>
-					{done} of {steps.length} done
-				</CardDescription>
-				<CardAction>
-					<Button
-						aria-label="Dismiss getting started"
-						onClick={dismiss}
-						size="icon-xs"
-						variant="ghost"
-					>
-						<X />
-					</Button>
-				</CardAction>
-			</CardHeader>
-			<CardContent>
-				<ol className="grid gap-2 sm:grid-cols-2">
-					{steps.map((step) => (
-						<li className="flex items-start gap-2.5" key={step.id}>
-							{step.done ? (
-								<CheckCircle2
-									aria-hidden
-									className="mt-0.5 size-4 shrink-0 text-foreground"
-								/>
-							) : (
-								<Circle
-									aria-hidden
-									className="mt-0.5 size-4 shrink-0 text-muted-foreground/60"
-								/>
-							)}
-							<div className="min-w-0">
-								<p
-									className={cn(
-										"font-medium text-sm",
-										step.done && "text-muted-foreground line-through"
-									)}
-								>
-									{step.label}
-									<span className="sr-only">
-										{step.done ? " (done)" : " (to do)"}
-									</span>
-								</p>
+		<section aria-labelledby="getting-started-heading">
+			<div className="flex items-center justify-between gap-3 pb-2">
+				<h2 className="font-medium text-sm" id="getting-started-heading">
+					Getting started
+					<span className="ml-2 font-normal text-muted-foreground tabular-nums">
+						{done} of {steps.length} done
+					</span>
+				</h2>
+				<Button
+					aria-label="Dismiss getting started"
+					onClick={dismiss}
+					size="icon-xs"
+					variant="ghost"
+				>
+					<X />
+				</Button>
+			</div>
+			<ol className="divide-y border-y">
+				{steps.map((step) => (
+					<li className="flex items-start gap-3 py-2.5" key={step.id}>
+						{step.done ? (
+							<Check
+								aria-hidden
+								className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+							/>
+						) : (
+							<Circle
+								aria-hidden
+								className="mt-0.5 size-4 shrink-0 text-muted-foreground/60"
+							/>
+						)}
+						<div className="min-w-0">
+							<p
+								className={
+									step.done
+										? "text-muted-foreground text-sm"
+										: "font-medium text-sm"
+								}
+							>
+								{step.label}
+								<span className="sr-only">
+									{step.done ? " (done)" : " (to do)"}
+								</span>
+							</p>
+							{step.done ? null : (
 								<p className="text-muted-foreground text-xs">
 									{step.description}
 								</p>
-							</div>
-						</li>
-					))}
-				</ol>
-			</CardContent>
-		</Card>
+							)}
+						</div>
+					</li>
+				))}
+			</ol>
+		</section>
 	);
 }

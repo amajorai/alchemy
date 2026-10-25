@@ -82,19 +82,17 @@ function ScreenFrame({
 	tone?: "default" | "danger" | "info";
 }) {
 	return (
-		<section className="flex flex-col items-center gap-4 rounded-xl border px-6 py-12 text-center">
+		<section className="flex flex-col items-center gap-4 px-6 py-16 text-center">
 			<div
 				className={cn(
-					"flex size-14 items-center justify-center rounded-full border",
-					tone === "danger" && "border-red-500/40 text-red-500",
-					tone === "info" && "text-foreground",
-					tone === "default" && "text-muted-foreground"
+					"[&_svg]:size-5",
+					tone === "danger" ? "text-destructive" : "text-muted-foreground"
 				)}
 			>
 				{icon}
 			</div>
-			<div className="max-w-lg space-y-2">
-				<h2 className="font-semibold text-lg tracking-[-0.02em]">{title}</h2>
+			<div className="max-w-md space-y-1.5">
+				<h2 className="font-semibold text-lg tracking-tight">{title}</h2>
 				<div className="text-muted-foreground text-sm leading-relaxed">
 					{children}
 				</div>
@@ -136,7 +134,6 @@ export function HibernatedScreen() {
 	} else if (can("power")) {
 		actions = (
 			<Button
-				className="h-11 px-6 text-sm"
 				disabled={wake.isPending || exhausted}
 				onClick={onWake}
 				size="lg"
@@ -155,29 +152,21 @@ export function HibernatedScreen() {
 			tone="info"
 		>
 			<p>
-				Idle servers scale to zero: the machine is shut down while your world
-				and configs stay on a persistent disk.
+				Your world is saved. Waking takes {READY_IN}
+				{hasStaticIp(server)
+					? " and keeps the same address."
+					: "; the address may change."}
 				{billingEnabled
-					? ` While hibernated you only pay for storage (${formatCents(plan.priceHibernatedHourlyCents * 730)}/mo equivalent).`
+					? ` Storage only while asleep (${formatCents(plan.priceHibernatedHourlyCents * 730)}/mo).`
 					: null}
 			</p>
-			<p className="mt-2">
-				Waking starts it again from that disk in {READY_IN}.{" "}
-				{hasStaticIp(server)
-					? "Players connect to the same address as before."
-					: "Without a static IP the address may change: check the Connect card after it wakes."}
-			</p>
 			{exhausted ? (
-				<p className="mt-3 text-foreground text-xs">
-					Your free hours are used up, so the server can't wake. Upgrade the
-					plan under Settings to start it again.
+				<p className="mt-2 text-foreground">
+					Free hours used up. Upgrade the plan in Settings to wake it.
 				</p>
 			) : null}
 			{autoWake && !waking ? (
-				<p className="mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-foreground text-xs">
-					<Sunrise className="size-3.5" />
-					Wakes automatically when a player joins
-				</p>
+				<p className="mt-2">Wakes automatically when a player joins.</p>
 			) : null}
 		</ScreenFrame>
 	);
@@ -290,9 +279,9 @@ export function ProvisioningScreen() {
 						<li className="flex items-center gap-2" key={step.status}>
 							<span
 								className={cn(
-									"flex size-5 shrink-0 items-center justify-center border text-[10px]",
-									done && "border-emerald-500 bg-emerald-500 text-white",
-									active && "border-amber-500 text-amber-500"
+									"flex size-5 shrink-0 items-center justify-center rounded-full border text-[11px] tabular-nums",
+									done && "border-foreground bg-foreground text-background",
+									active && "border-foreground text-foreground"
 								)}
 							>
 								{active ? (
@@ -309,12 +298,12 @@ export function ProvisioningScreen() {
 				})}
 			</ol>
 			{install ? (
-				<p className="mt-3 text-xs">
+				<p className="mt-3 tabular-nums">
 					{install.message} · {Math.round(install.progress * 100)}%
 				</p>
 			) : null}
 			{server.statusMessage ? (
-				<p className="mt-3 text-xs">{server.statusMessage}</p>
+				<p className="mt-3">{server.statusMessage}</p>
 			) : null}
 		</ScreenFrame>
 	);

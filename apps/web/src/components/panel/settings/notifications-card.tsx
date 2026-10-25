@@ -151,7 +151,7 @@ function KindPicker({
 	return (
 		<fieldset className="grid gap-1.5">
 			<legend className="mb-1.5 font-medium text-sm">Send to</legend>
-			<div className="inline-flex w-fit rounded-lg border p-0.5">
+			<div className="inline-flex w-fit rounded-md border p-0.5">
 				{DELIVERABLE_NOTIFICATION_KINDS.map((kind) => {
 					const Icon = KIND_ICONS[kind];
 					return (
@@ -510,9 +510,10 @@ function ChannelRow({
 		<li className="grid gap-2 py-4 first:pt-0 last:pb-0">
 			<div className="flex flex-col gap-3 sm:flex-row sm:items-start">
 				<div className="flex min-w-0 flex-1 items-start gap-3">
-					<span className="flex size-8 shrink-0 items-center justify-center rounded-md border text-muted-foreground">
-						<Icon aria-hidden className="size-4" />
-					</span>
+					<Icon
+						aria-hidden
+						className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+					/>
 					<div className="min-w-0 space-y-1">
 						<p className="flex flex-wrap items-center gap-2 font-medium text-sm">
 							{title}
@@ -526,8 +527,9 @@ function ChannelRow({
 								{status.label}
 							</Badge>
 						</p>
-						<p className="truncate font-mono text-muted-foreground text-xs">
-							{KIND_INFO[channel.kind].label} · {channel.targetPreview}
+						<p className="truncate text-muted-foreground text-xs">
+							{KIND_INFO[channel.kind].label} ·{" "}
+							<span className="font-mono">{channel.targetPreview}</span>
 						</p>
 						<p className="text-muted-foreground text-xs">
 							{eventsSummary(channel.events)}
@@ -689,10 +691,9 @@ export function NotificationsCard() {
 		);
 	} else if (channels.length === 0) {
 		body = (
-			<div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-4">
+			<div className="flex flex-col items-start gap-3">
 				<p className="text-muted-foreground text-sm">
-					No channels yet. Add a Discord or Slack webhook, a signed HTTPS
-					webhook or an email address.
+					No channels yet. Add a webhook or an email address.
 				</p>
 				<Button onClick={openNew} size="sm" variant="outline">
 					<Bell /> Add channel

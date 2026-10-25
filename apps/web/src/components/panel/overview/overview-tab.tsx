@@ -9,7 +9,7 @@ import {
 	CardTitle,
 } from "@alchemy/ui/components/card";
 import { Progress } from "@alchemy/ui/components/progress";
-import { ExternalLink, FileCog } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
 
@@ -27,19 +27,16 @@ import { MetricsSection } from "./metrics-section";
 function QuickConfigCard() {
 	const { game, basePath } = usePanel();
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<FileCog className="size-4 text-muted-foreground" /> Quick config
-				</CardTitle>
-				<CardDescription>Jump straight into the editor.</CardDescription>
+				<CardTitle>Quick config</CardTitle>
 			</CardHeader>
 			<CardContent>
-				<ul className="space-y-1">
+				<ul className="-mx-2">
 					{game.configFiles.map((file) => (
 						<li key={file.path}>
 							<Link
-								className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/[0.05]"
+								className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/[0.04]"
 								href={
 									filesHref(`${basePath}/files`, {
 										edit: file.path,
@@ -47,8 +44,8 @@ function QuickConfigCard() {
 									}) as Route
 								}
 							>
-								<span className="font-medium">{file.label}</span>
-								<code className="truncate text-muted-foreground text-xs">
+								<span>{file.label}</span>
+								<code className="truncate font-mono text-muted-foreground text-xs">
 									{file.path}
 								</code>
 							</Link>
@@ -57,7 +54,7 @@ function QuickConfigCard() {
 				</ul>
 				{game.docsUrl ? (
 					<a
-						className="mt-3 inline-flex items-center gap-1 text-muted-foreground text-xs hover:text-foreground"
+						className="mt-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
 						href={game.docsUrl}
 						rel="noopener noreferrer"
 						target="_blank"
@@ -77,7 +74,7 @@ function InstallProgressCard() {
 	}
 	const percent = Math.round(install.progress * 100);
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>Installing game files</CardTitle>
 				<CardDescription>{install.message}</CardDescription>
@@ -105,20 +102,18 @@ export function OverviewTab() {
 	const showMetrics =
 		can("console.read") && !NO_HISTORY_STATUSES.has(server.status);
 	return (
-		<div className="space-y-4">
+		<div className="space-y-10">
 			<CrashBanner />
 			{screen}
 			<InstallProgressCard />
 			{isOwner ? <GettingStartedCard /> : null}
+			<ConnectCard />
 			{showMetrics ? <MetricsSection live={live} /> : null}
-			<div className="grid gap-4 lg:grid-cols-3">
-				<div className="space-y-4 lg:col-span-2">
+			<div className="grid gap-10 lg:grid-cols-3">
+				<div className="lg:col-span-2">
 					<JobsTimeline />
 				</div>
-				<div className="space-y-4">
-					<ConnectCard />
-					<QuickConfigCard />
-				</div>
+				<QuickConfigCard />
 			</div>
 		</div>
 	);

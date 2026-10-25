@@ -6,22 +6,11 @@ import {
 	SELLABLE_PLAN_LIST,
 } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
-import { cn } from "@alchemy/ui/lib/utils";
-import {
-	ArrowRight,
-	BookOpen,
-	FileCog,
-	HardDrive,
-	Lock,
-	MemoryStick,
-	Network,
-	Star,
-} from "lucide-react";
+import { ArrowRight, Lock } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { GameIcon } from "@/components/game-icon";
 import { Section } from "@/components/marketing/section";
 import { SiteFooter } from "@/components/site-footer";
 import { firstBootText } from "@/lib/copy";
@@ -51,22 +40,31 @@ export async function generateMetadata({
 	};
 }
 
-const VARIABLE_TYPE_LABEL = {
-	boolean: "toggle",
-	enum: "choice",
-	number: "number",
-	secret: "secret",
-	string: "text",
-} as const;
+/** Sentence-case label for an option or default value ("PAPER" → "Paper"). */
+function humanize(value: string): string {
+	if (value !== value.toUpperCase()) {
+		return value;
+	}
+	const lower = value.toLowerCase().replaceAll("_", " ");
+	return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
 
 function variablePreview(variable: GameVariable): string {
 	if (variable.type === "secret") {
-		return "—";
+		return "Secret";
+	}
+	if (variable.type === "boolean") {
+		return variable.default === "true" ? "On by default" : "Off by default";
 	}
 	if (variable.options) {
-		return variable.options.join(" · ");
+		return variable.options
+			.map((option) => {
+				const label = humanize(option);
+				return label.charAt(0).toUpperCase() + label.slice(1);
+			})
+			.join(", ");
 	}
-	return variable.default || "—";
+	return variable.default ? humanize(variable.default) : "—";
 }
 
 export default async function GamePage({
@@ -92,35 +90,24 @@ export default async function GamePage({
 
 	return (
 		<>
-			<div className="relative overflow-hidden border-b">
-				<div
-					aria-hidden
-					className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
-				/>
-				<div className="relative mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-28">
-					<div className="flex items-center gap-3">
-						<GameIcon className="size-12" gameId={game.id} />
-						<span className="label-caps">{game.shortName} hosting</span>
-					</div>
-					<h1 className="mt-8 max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
+			<div className="border-b">
+				<div className="mx-auto max-w-6xl px-4 py-16 text-center sm:px-6 sm:py-24">
+					<h1 className="mx-auto max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.04em] sm:text-6xl">
 						{game.name} servers, online in {firstBootText(game)}
 					</h1>
-					<p className="mt-5 max-w-2xl text-base text-muted-foreground leading-relaxed sm:text-lg">
+					<p className="mx-auto mt-5 max-w-2xl text-balance text-base text-muted-foreground sm:text-lg">
 						{game.description}
 					</p>
-					<div className="mt-10 flex flex-wrap items-center gap-4">
+					<div className="mt-8 flex flex-wrap items-center justify-center gap-4">
 						<Link
-							className={cn(
-								buttonVariants({ size: "lg" }),
-								"h-10 rounded-full px-5 text-sm"
-							)}
+							className={buttonVariants({ size: "lg" })}
 							href={routes.deploy({ game: game.id })}
 						>
-							Deploy {game.shortName} server <ArrowRight />
+							Deploy {game.shortName} server
 						</Link>
 						{from === null ? null : (
-							<span className="font-mono text-muted-foreground text-xs">
-								from{" "}
+							<span className="text-muted-foreground text-sm tabular-nums">
+								From{" "}
 								<span className="text-foreground">{formatCents(from)}</span>
 								/mo
 							</span>
@@ -129,157 +116,126 @@ export default async function GamePage({
 				</div>
 			</div>
 
-			<Section className="grid gap-10 py-16 sm:py-20 lg:grid-cols-3">
+			<Section className="grid gap-12 py-12 sm:py-16 lg:grid-cols-3">
 				<div className="min-w-0 space-y-12 lg:col-span-2">
 					<div>
-						<h2 className="mb-2 font-semibold text-xl tracking-[-0.03em]">
+						<h2 className="font-semibold text-xl tracking-[-0.02em]">
 							Startup variables
 						</h2>
-						<p className="mb-4 text-muted-foreground text-sm">
-							Set these during deploy or change them any time from the panel.
-							Every other setting lives in editable config files.
+						<p className="mt-1 text-muted-foreground text-sm">
+							Set during deploy, editable any time from the panel.
 						</p>
-						<div className="divide-y overflow-hidden rounded-xl border">
+						<ul className="mt-4 divide-y border-y">
 							{game.variables.map((variable) => (
-								<div
-									className="flex flex-col gap-2 p-4 transition-colors hover:bg-foreground/[0.02] sm:flex-row sm:items-center sm:justify-between"
+								<li
+									className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
 									key={variable.key}
 								>
-									<div>
+									<div className="min-w-0">
 										<p className="flex items-center gap-2 font-medium text-sm">
 											{variable.type === "secret" ? (
 												<Lock className="size-3.5 text-muted-foreground" />
 											) : null}
 											{variable.label}
 										</p>
-										<p className="font-mono text-muted-foreground text-xs">
+										<code className="font-mono text-muted-foreground text-xs">
 											{variable.key}
-										</p>
-										{variable.description ? (
-											<p className="mt-1 text-muted-foreground text-xs">
-												{variable.description}
-											</p>
-										) : null}
-									</div>
-									<div className="flex items-center gap-2 text-xs">
-										<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] text-muted-foreground uppercase tracking-wider">
-											{VARIABLE_TYPE_LABEL[variable.type]}
-										</span>
-										<code className="max-w-64 truncate rounded-md border bg-foreground/[0.03] px-1.5 py-0.5 font-mono">
-											{variablePreview(variable)}
 										</code>
 									</div>
-								</div>
+									<p className="text-muted-foreground text-sm sm:max-w-72 sm:truncate sm:text-right">
+										{variablePreview(variable)}
+									</p>
+								</li>
 							))}
-						</div>
+						</ul>
 					</div>
 
 					<div>
-						<h2 className="mb-4 font-semibold text-xl tracking-[-0.03em]">
-							Quick config files
+						<h2 className="font-semibold text-xl tracking-[-0.02em]">
+							Config files
 						</h2>
-						<ul className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2">
+						<ul className="mt-4 divide-y border-y">
 							{game.configFiles.map((file) => (
 								<li
-									className="flex items-center gap-3 bg-background p-4 text-sm"
+									className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-3 text-sm"
 									key={file.path}
 								>
-									<FileCog
-										className="size-4 shrink-0 text-muted-foreground"
-										strokeWidth={1.5}
-									/>
-									<span>
-										{file.label}
-										<span className="block font-mono text-muted-foreground text-xs">
-											{file.path}
-										</span>
-									</span>
+									{file.label}
+									<code className="font-mono text-muted-foreground text-xs">
+										{file.path}
+									</code>
 								</li>
 							))}
 						</ul>
 					</div>
 				</div>
 
-				<aside className="space-y-6 lg:sticky lg:top-20 lg:self-start">
-					<div className="rounded-xl border p-5">
-						<h2 className="label-caps mb-5">Technical details</h2>
-						<dl className="space-y-3 text-sm">
-							<div className="flex items-start gap-3">
-								<Network className="mt-0.5 size-4 text-muted-foreground" />
-								<div>
-									<dt className="text-muted-foreground">Ports</dt>
-									<dd className="font-mono text-xs">
-										{game.ports.map((port) => (
-											<span
-												className="block"
-												key={`${port.name}-${port.protocol}`}
-											>
-												{port.port}/{port.protocol} · {port.name}
-												{port.public ? "" : " (private)"}
-											</span>
-										))}
-									</dd>
-								</div>
+				<aside className="space-y-10 lg:sticky lg:top-20 lg:self-start">
+					<div>
+						<h2 className="font-medium text-sm">Technical details</h2>
+						<dl className="mt-3 divide-y border-y text-sm">
+							<div className="flex justify-between gap-4 py-2.5">
+								<dt className="text-muted-foreground">Ports</dt>
+								<dd className="text-right font-mono text-xs leading-5">
+									{game.ports.map((port) => (
+										<span
+											className="block"
+											key={`${port.name}-${port.protocol}`}
+										>
+											{port.port}/{port.protocol.toLowerCase()} {port.name}
+											{port.public ? "" : " (private)"}
+										</span>
+									))}
+								</dd>
 							</div>
-							<div className="flex items-start gap-3">
-								<MemoryStick className="mt-0.5 size-4 text-muted-foreground" />
-								<div>
-									<dt className="text-muted-foreground">Minimum memory</dt>
-									<dd>{formatMemory(game.minMemoryMb)}</dd>
-								</div>
+							<div className="flex justify-between gap-4 py-2.5">
+								<dt className="text-muted-foreground">Minimum memory</dt>
+								<dd className="tabular-nums">
+									{formatMemory(game.minMemoryMb)}
+								</dd>
 							</div>
-							<div className="flex items-start gap-3">
-								<HardDrive className="mt-0.5 size-4 text-muted-foreground" />
-								<div>
-									<dt className="text-muted-foreground">Install size</dt>
-									<dd>≈ {game.installSizeGb} GB</dd>
-								</div>
+							<div className="flex justify-between gap-4 py-2.5">
+								<dt className="text-muted-foreground">Install size</dt>
+								<dd className="tabular-nums">≈ {game.installSizeGb} GB</dd>
 							</div>
 						</dl>
 						{game.docsUrl ? (
 							<a
-								className="mt-5 inline-flex items-center gap-1.5 text-[13px] text-foreground underline-offset-4 hover:underline"
+								className="mt-3 inline-flex text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
 								href={game.docsUrl}
 								rel="noopener"
 								target="_blank"
 							>
-								<BookOpen className="size-3.5" /> Upstream documentation
+								Upstream documentation
 							</a>
 						) : null}
 					</div>
 
-					<div className="rounded-xl border p-5">
-						<h2 className="label-caps mb-5">Compatible plans</h2>
-						<ul className="space-y-2">
+					<div>
+						<h2 className="font-medium text-sm">Compatible plans</h2>
+						<ul className="mt-3 divide-y border-y">
 							{featured.map((plan) => (
 								<li key={plan.id}>
 									<Link
-										className="flex items-center justify-between rounded-lg border p-3 text-sm transition-colors hover:border-foreground/25 hover:bg-foreground/[0.03]"
+										className="flex items-center justify-between gap-4 py-3 text-sm transition-colors hover:text-foreground"
 										href={routes.deploy({ game: game.id, plan: plan.id })}
 									>
 										<span>
-											<span className="flex items-center gap-1.5 font-medium">
-												{plan.name}
-												{isRecommendedPlan(plan, game) ? (
-													<span className="inline-flex items-center gap-1 rounded-full border border-foreground/30 px-1.5 py-0.5 font-normal text-[10px] text-foreground">
-														<Star
-															aria-hidden
-															className="size-2.5 fill-current"
-														/>
-														Recommended
-													</span>
-												) : null}
-											</span>
-											<span className="block text-muted-foreground text-xs">
+											<span className="font-medium">{plan.name}</span>
+											{isRecommendedPlan(plan, game) ? (
+												<span className="text-muted-foreground">
+													{" "}
+													· Recommended
+												</span>
+											) : null}
+											<span className="block text-[13px] text-muted-foreground">
 												{cpuLabel(plan)} · {formatMemory(gameMemoryMb(plan))}{" "}
 												for the game
 											</span>
 										</span>
-										<span className="text-right">
-											<span className="font-medium font-mono">
-												{formatCents(plan.priceMonthlyCents)}
-											</span>
-											<span className="block font-mono text-[11px] text-muted-foreground">
+										<span className="text-right tabular-nums">
+											{formatCents(plan.priceMonthlyCents)}
+											<span className="block text-[13px] text-muted-foreground">
 												or {formatRate(plan.priceHourlyCents)}/h
 											</span>
 										</span>
@@ -288,10 +244,10 @@ export default async function GamePage({
 							))}
 						</ul>
 						<Link
-							className="mt-4 inline-block text-muted-foreground text-xs hover:text-foreground"
+							className="mt-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
 							href={routes.pricing}
 						>
-							Compare all plans →
+							Compare all plans <ArrowRight className="size-3.5" />
 						</Link>
 					</div>
 				</aside>

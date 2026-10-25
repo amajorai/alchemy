@@ -32,10 +32,10 @@ function UploadRow({
 		<li className="space-y-1 px-3 py-2">
 			<div className="flex items-center gap-2 text-xs">
 				{item.status === "done" ? (
-					<CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+					<CheckCircle2 className="size-3.5 shrink-0 text-foreground" />
 				) : null}
 				{item.status === "error" ? (
-					<XCircle className="size-3.5 shrink-0 text-red-500" />
+					<XCircle className="size-3.5 shrink-0 text-destructive" />
 				) : null}
 				{item.status === "uploading" ? (
 					<Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -78,7 +78,9 @@ function UploadRow({
 					/>
 				</div>
 			) : null}
-			{item.error ? <p className="text-red-500 text-xs">{item.error}</p> : null}
+			{item.error ? (
+				<p className="text-destructive text-xs">{item.error}</p>
+			) : null}
 		</li>
 	);
 }
@@ -137,7 +139,7 @@ export function UploadQueue({
 	return (
 		<section
 			aria-label="Uploads"
-			className="fixed right-4 bottom-4 left-4 z-40 overflow-hidden rounded-xl border bg-popover shadow-2xl shadow-black/50 sm:right-auto sm:w-96"
+			className="fixed right-4 bottom-4 left-4 z-40 overflow-hidden rounded-md border bg-popover shadow-2xl shadow-black/50 sm:right-auto sm:w-96"
 			data-upload-queue=""
 			ref={measureRef}
 		>

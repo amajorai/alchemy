@@ -68,7 +68,7 @@ export function ConsoleFilterSelect({
 		<Select onValueChange={onValueChange} value={value}>
 			<SelectTrigger
 				aria-label="Filter console"
-				className="h-6 text-xs"
+				className="h-8 border-transparent text-xs hover:bg-accent"
 				size="sm"
 			>
 				<SelectValue>{filterLabel}</SelectValue>
@@ -309,29 +309,33 @@ export function FilteredLog({
 	useEffect(() => {
 		onCount(visible.length);
 	}, [onCount, visible.length]);
-	const endRef = useRef<HTMLLIElement>(null);
+	const listRef = useRef<HTMLOListElement>(null);
+	// Follow the newest line by scrolling the log itself, never the page.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: follow the newest line.
 	useEffect(() => {
-		endRef.current?.scrollIntoView({ block: "nearest" });
+		const list = listRef.current;
+		if (list) {
+			list.scrollTop = list.scrollHeight;
+		}
 	}, [visible]);
 	return (
 		<ol
 			aria-label={`Server console output, ${CONSOLE_FILTER_LABELS[filter].toLowerCase()}`}
 			aria-live="polite"
 			aria-relevant="additions"
-			className="h-[55vh] min-h-72 w-full overflow-y-auto bg-black p-3 font-mono text-[13px] text-neutral-200 leading-relaxed"
+			className="h-[55vh] min-h-72 w-full overflow-y-auto bg-black p-3 font-mono text-neutral-200 text-xs leading-relaxed sm:text-[13px]"
+			ref={listRef}
 			role="log"
 		>
 			{visible.length === 0 ? (
 				<li className="text-neutral-500">No matching console lines.</li>
 			) : null}
-			{visible.map((entry, index) => (
+			{visible.map((entry) => (
 				<li
 					className="whitespace-pre-wrap break-words"
 					// Absolute stream position: an evicted line's node leaves at the
 					// head and a new one is added at the tail (announced as an addition).
 					key={entry.id}
-					ref={index === visible.length - 1 ? endRef : undefined}
 				>
 					{entry.text}
 				</li>

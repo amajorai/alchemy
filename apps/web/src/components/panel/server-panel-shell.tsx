@@ -66,22 +66,19 @@ export function PanelSkeleton() {
 	return (
 		<div className="space-y-4">
 			<div className="space-y-6 pt-2">
-				<div className="flex items-center gap-3">
-					<Skeleton className="size-14 rounded-lg" />
-					<div className="space-y-2">
-						<Skeleton className="h-5 w-48" />
-						<Skeleton className="h-3 w-72" />
-					</div>
+				<div className="space-y-2">
+					<Skeleton className="h-7 w-48" />
+					<Skeleton className="h-4 w-72" />
 				</div>
-				<div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-					<Skeleton className="h-20 rounded-xl" />
-					<Skeleton className="h-20 rounded-xl" />
-					<Skeleton className="h-20 rounded-xl" />
-					<Skeleton className="h-20 rounded-xl" />
+				<div className="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
+					<Skeleton className="h-8" />
+					<Skeleton className="h-8" />
+					<Skeleton className="h-8" />
+					<Skeleton className="h-8" />
 				</div>
 			</div>
-			<Skeleton className="h-10 w-full" />
-			<Skeleton className="h-80 w-full rounded-xl" />
+			<Skeleton className="h-11 w-full" />
+			<Skeleton className="h-80 w-full" />
 		</div>
 	);
 }
@@ -98,11 +95,9 @@ function FullPageMessage({
 	action?: ReactNode;
 }) {
 	return (
-		<div className="flex flex-col items-center gap-3 rounded-xl border px-6 py-16 text-center">
-			<div className="flex size-12 items-center justify-center rounded-lg border text-muted-foreground">
-				{icon}
-			</div>
-			<h1 className="font-semibold text-lg tracking-[-0.02em]">{title}</h1>
+		<div className="flex flex-col items-center gap-3 px-6 py-20 text-center">
+			<div className="text-muted-foreground">{icon}</div>
+			<h1 className="font-semibold text-lg tracking-tight">{title}</h1>
 			<p className="max-w-md text-muted-foreground text-sm">{description}</p>
 			{action}
 		</div>
@@ -207,7 +202,7 @@ export function ServerPanelShell({
 		<ServerSocketContext.Provider value={socket}>
 			<PanelNavigationProvider>
 				<div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 sm:px-6">
-					<Breadcrumb className="font-mono text-xs">
+					<Breadcrumb className="text-[13px]">
 						<BreadcrumbList>
 							<BreadcrumbItem>
 								<BreadcrumbLink

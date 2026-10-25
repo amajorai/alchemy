@@ -52,7 +52,7 @@ export function CopyButton({
 			type="button"
 			variant="ghost"
 		>
-			{copied ? <Check className="text-emerald-500" /> : <Copy />}
+			{copied ? <Check className="text-foreground" /> : <Copy />}
 		</Button>
 	);
 }

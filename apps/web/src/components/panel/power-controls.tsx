@@ -36,6 +36,7 @@ import { canForceKill, visiblePowerActions } from "@/lib/panel/live-state";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 import { trialHoursUsedUp } from "@/lib/trial";
 
+import { GetHelp, GetHelpMenuItems } from "./get-help";
 import { agentAvailable, usePanel } from "./panel-context";
 import { usePanelActions } from "./use-panel-actions";
 
@@ -146,34 +147,37 @@ export function PowerControls() {
 	}, []);
 
 	if (!can("power")) {
-		return null;
+		return <GetHelp />;
 	}
 
 	if (server.status === "hibernated" || server.status === "suspended") {
 		return (
-			<Button
-				disabled={
-					wake.isPending ||
-					server.status === "suspended" ||
-					trialHoursUsedUp(server)
-				}
-				onClick={onWake}
-				ref={wakeRef}
-				size="sm"
-				title={
-					trialHoursUsedUp(server)
-						? "Free hours used up: upgrade to wake"
-						: undefined
-				}
-			>
-				{wake.isPending ? <Loader2 className="animate-spin" /> : <Sunrise />}
-				Wake
-			</Button>
+			<div className="flex flex-wrap items-center gap-1.5">
+				<Button
+					disabled={
+						wake.isPending ||
+						server.status === "suspended" ||
+						trialHoursUsedUp(server)
+					}
+					onClick={onWake}
+					ref={wakeRef}
+					size="sm"
+					title={
+						trialHoursUsedUp(server)
+							? "Free hours used up: upgrade to wake"
+							: undefined
+					}
+				>
+					{wake.isPending ? <Loader2 className="animate-spin" /> : <Sunrise />}
+					Wake
+				</Button>
+				<GetHelp />
+			</div>
 		);
 	}
 
 	if (server.status !== "active" || !agentAvailable(server)) {
-		return null;
+		return <GetHelp />;
 	}
 
 	const visible = POWER_BUTTONS.filter((b) =>
@@ -233,6 +237,8 @@ export function PowerControls() {
 								</DropdownMenuItem>
 							</>
 						) : null}
+						<DropdownMenuSeparator />
+						<GetHelpMenuItems />
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</div>

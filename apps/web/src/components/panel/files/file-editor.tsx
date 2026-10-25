@@ -110,7 +110,7 @@ function EditorFrame({
 	meta?: React.ReactNode;
 }) {
 	return (
-		<div className="flex flex-col rounded-xl border">
+		<div className="flex flex-col rounded-md border">
 			<div className="flex flex-wrap items-center gap-2 border-b px-2 py-2">
 				<Button
 					aria-label="Back to files"
@@ -146,11 +146,9 @@ function FallbackView({
 	action?: React.ReactNode;
 }) {
 	return (
-		<div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
-			<div className="flex size-12 items-center justify-center rounded-lg border text-muted-foreground">
-				{icon}
-			</div>
-			<h3 className="font-medium">{title}</h3>
+		<div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
+			<div className="text-muted-foreground [&_svg]:size-5">{icon}</div>
+			<h3 className="font-medium text-sm">{title}</h3>
 			<p className="max-w-md text-muted-foreground text-sm">{description}</p>
 			{action}
 		</div>

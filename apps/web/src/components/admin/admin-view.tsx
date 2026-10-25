@@ -21,7 +21,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -80,12 +79,12 @@ function Stat({
 	tone?: "default" | "warning";
 }) {
 	return (
-		<div className="min-w-0 bg-background px-4 py-3">
-			<span className="label-caps block">{label}</span>
+		<div className="min-w-0">
+			<span className="block text-[13px] text-muted-foreground">{label}</span>
 			<span
 				className={cn(
-					"mt-1 block font-mono text-lg tabular-nums",
-					tone === "warning" && "text-amber-500"
+					"mt-0.5 block font-semibold text-lg tabular-nums tracking-tight",
+					tone === "warning" && "text-warning"
 				)}
 			>
 				{value}
@@ -102,7 +101,7 @@ function SummaryStrip({ fleet }: { fleet: FleetResponse }) {
 			? formatRelativeTime(provisioner.hetznerBackoffUntil)
 			: null;
 	return (
-		<div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-3 lg:grid-cols-6">
+		<div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
 			<Stat label="Servers" value={summary.total} />
 			<Stat label="Connected" value={summary.connected} />
 			<Stat
@@ -146,13 +145,12 @@ function AgentRow({
 				>
 					{agent.name}
 				</Link>
-				<span className="block truncate font-mono text-muted-foreground text-xs">
+				<span className="block truncate text-muted-foreground text-xs">
 					{agent.slug} · {agent.ownerEmail ?? "no owner"}
 				</span>
 			</TableCell>
 			<TableCell className="hidden text-xs md:table-cell">
-				{game?.shortName ?? agent.gameId} ·{" "}
-				<span className="uppercase">{agent.location}</span>
+				{game?.shortName ?? agent.gameId} · <span>{agent.location}</span>
 				<div className="text-muted-foreground">{agent.status}</div>
 			</TableCell>
 			<TableCell>
@@ -193,7 +191,7 @@ function AgentRow({
 						aria-hidden
 						className={cn(
 							"size-1.5 rounded-full",
-							agent.agentConnected ? "bg-emerald-500" : "bg-muted-foreground/40"
+							agent.agentConnected ? "bg-success" : "bg-muted-foreground/40"
 						)}
 					/>
 					{agent.agentConnected
@@ -375,8 +373,9 @@ function RolloutRow({ rollout }: { rollout: FleetRolloutDto }) {
 				{rollout.batches.map((batch) => (
 					<li
 						className={cn(
-							"rounded border px-1.5 py-0.5 font-mono text-[10px]",
-							batch.status === "failed" && "border-red-500/50 text-red-500",
+							"rounded-md border px-1.5 py-0.5 text-[11px] tabular-nums",
+							batch.status === "failed" &&
+								"border-destructive/50 text-destructive",
 							batch.status === "running" && "border-foreground"
 						)}
 						key={batch.index}
@@ -386,7 +385,7 @@ function RolloutRow({ rollout }: { rollout: FleetRolloutDto }) {
 					</li>
 				))}
 			</ol>
-			{halted ? <p className="text-amber-500 text-xs">{halted}</p> : null}
+			{halted ? <p className="text-warning text-xs">{halted}</p> : null}
 		</li>
 	);
 }
@@ -416,11 +415,8 @@ function RolloutsCard({ rollouts }: { rollouts: FleetRolloutDto[] }) {
 function NotAnOperator() {
 	return (
 		<div className="mx-auto w-full max-w-6xl px-4 py-16 sm:px-6">
-			<Empty className="rounded-xl border py-16">
+			<Empty className="py-16">
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<ShieldAlert />
-					</EmptyMedia>
 					<EmptyTitle>Page not found</EmptyTitle>
 					<EmptyDescription>
 						This page doesn't exist or you don't have access to it.
@@ -449,7 +445,7 @@ export function AdminView() {
 	if (account.isPending) {
 		return (
 			<div className="mx-auto w-full max-w-6xl px-4 py-10 sm:px-6">
-				<Skeleton className="h-64 rounded-xl" />
+				<Skeleton className="h-64 rounded-md" />
 			</div>
 		);
 	}
@@ -458,10 +454,10 @@ export function AdminView() {
 	}
 	return (
 		<div className="mx-auto w-full max-w-6xl space-y-6 px-4 py-10 sm:px-6">
-			<div className="flex flex-col justify-between gap-4 border-b pb-6 sm:flex-row sm:items-end">
+			<div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
 				<div>
-					<h1 className="font-semibold text-3xl tracking-[-0.04em]">Fleet</h1>
-					<p className="mt-1.5 text-muted-foreground text-sm">
+					<h1 className="font-semibold text-2xl tracking-tight">Fleet</h1>
+					<p className="mt-1 text-muted-foreground text-sm">
 						Agent builds, egress rules and staged redeploys.
 					</p>
 				</div>
@@ -470,7 +466,7 @@ export function AdminView() {
 						aria-label="Refresh"
 						disabled={fleet.isFetching}
 						onClick={refresh}
-						size="icon"
+						size="icon-sm"
 						variant="outline"
 					>
 						{fleet.isFetching ? (
@@ -479,12 +475,12 @@ export function AdminView() {
 							<RefreshCw />
 						)}
 					</Button>
-					<Button onClick={openRedeploy}>
+					<Button onClick={openRedeploy} size="sm">
 						<Rocket /> Redeploy fleet
 					</Button>
 				</div>
 			</div>
-			{fleet.isPending ? <Skeleton className="h-64 rounded-xl" /> : null}
+			{fleet.isPending ? <Skeleton className="h-64 rounded-md" /> : null}
 			{fleet.isError ? (
 				<Card>
 					<CardHeader>

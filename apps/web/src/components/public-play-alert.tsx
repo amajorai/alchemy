@@ -30,16 +30,12 @@ export function PublicPlayAlert({
 	return (
 		<div className={className}>
 			{warnings.map((warning) => (
-				<Alert
-					className={
-						warning.severity === "blocking"
-							? "border-amber-500/40 text-amber-700 dark:text-amber-300"
-							: undefined
-					}
-					key={warning.key}
-					role="note"
-				>
-					{warning.severity === "blocking" ? <TriangleAlert /> : <Info />}
+				<Alert key={warning.key} role="note">
+					{warning.severity === "blocking" ? (
+						<TriangleAlert className="text-warning" />
+					) : (
+						<Info />
+					)}
 					<AlertTitle>{warning.title}</AlertTitle>
 					<AlertDescription>
 						<p>{warning.message}</p>

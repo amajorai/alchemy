@@ -67,15 +67,16 @@ export function DeploySummary({
 			aria-label="Order summary"
 			className="lg:sticky lg:top-20 lg:self-start"
 		>
-			<div className="overflow-hidden rounded-xl border">
-				<div className="border-b px-5 py-4">
-					<h2 className="label-caps">Summary</h2>
-				</div>
-				<dl className="divide-y text-sm">
+			<div>
+				<h2 className="pb-2 font-medium text-sm">Summary</h2>
+				<dl className="divide-y border-y text-sm">
 					<SummaryRow label="Game">
 						{game ? (
-							<span className="flex items-center justify-end gap-2">
-								<GameIcon className="size-5" gameId={game.id} />
+							<span className="flex items-center justify-end gap-1.5">
+								<GameIcon
+									className="size-4 text-muted-foreground"
+									gameId={game.id}
+								/>
 								{game.shortName}
 							</span>
 						) : null}
@@ -86,14 +87,7 @@ export function DeploySummary({
 							: null}
 					</SummaryRow>
 					<SummaryRow label="Region">
-						{location ? (
-							<span>
-								{location.city}{" "}
-								<span className="font-mono text-muted-foreground text-xs">
-									{location.id}
-								</span>
-							</span>
-						) : null}
+						{location ? <span>{location.city}</span> : null}
 					</SummaryRow>
 					<SummaryRow label="Name">{name.trim() || null}</SummaryRow>
 					{staticIp === null ? null : (
@@ -102,14 +96,14 @@ export function DeploySummary({
 						</SummaryRow>
 					)}
 				</dl>
-				<div className="border-t p-5">
+				<div className="py-4">
 					<PriceBlock
 						billingMode={billingMode}
 						plan={plan}
 						staticIp={staticIp === true}
 					/>
 					{isLastStep && eula ? (
-						<div className="mt-5 border-t pt-4">
+						<div className="mt-4 border-t pt-4">
 							<EulaCheckbox
 								checked={eula.checked}
 								error={eula.error}
@@ -120,10 +114,9 @@ export function DeploySummary({
 					) : null}
 					{isLastStep ? (
 						<Button
-							className="mt-5 hidden w-full lg:inline-flex"
+							className="mt-4 hidden w-full lg:inline-flex"
 							disabled={pending}
 							onClick={onSubmit}
-							size="lg"
 							type="button"
 						>
 							{pending ? <Loader2 className="animate-spin" /> : null}
@@ -157,7 +150,7 @@ function PriceBlock({
 			<div className="flex items-start justify-between gap-4">
 				<span className="text-muted-foreground text-sm">Total</span>
 				<PriceTag className="text-right" free showNote>
-					<span className="font-mono text-sm">
+					<span className="font-medium text-sm">
 						{formatCents(monthlyTotalCents(plan, staticIp))}/mo
 					</span>
 				</PriceTag>
@@ -169,21 +162,21 @@ function PriceBlock({
 			<>
 				<p className="flex items-baseline justify-between">
 					<span className="text-muted-foreground text-sm">Running</span>
-					<span className="font-semibold text-2xl tracking-[-0.04em]">
+					<span className="font-semibold text-xl tabular-nums tracking-tight">
 						{formatRate(runningHourlyCents(plan, staticIp))}/h
 					</span>
 				</p>
-				<p className="mt-1 flex items-baseline justify-between text-muted-foreground text-xs">
+				<p className="mt-1 flex items-baseline justify-between text-[13px] text-muted-foreground tabular-nums">
 					<span>Hibernated</span>
 					<span>{formatRate(hibernatedHourlyCents(plan, staticIp))}/h</span>
 				</p>
 				{staticIp ? (
-					<p className="mt-1 text-muted-foreground text-xs">
+					<p className="mt-1 text-[13px] text-muted-foreground">
 						Includes the static IP at{" "}
 						{formatRate(STATIC_IP_ADDON.priceHourlyCents)}/h.
 					</p>
 				) : null}
-				<p className="mt-2 text-muted-foreground text-xs">
+				<p className="mt-2 text-[13px] text-muted-foreground">
 					Metered via Polar. {BILLED_PER_STARTED_HOUR} {USAGE_MINIMUM_NOTE}
 				</p>
 			</>
@@ -194,20 +187,20 @@ function PriceBlock({
 			<p className="flex items-baseline justify-between">
 				<span className="text-muted-foreground text-sm">Total</span>
 				<span>
-					<span className="font-semibold text-2xl tracking-[-0.04em]">
+					<span className="font-semibold text-xl tabular-nums tracking-tight">
 						{formatCents(monthlyTotalCents(plan, staticIp))}
 					</span>
 					<span className="text-muted-foreground text-xs">/mo</span>
 				</span>
 			</p>
 			{staticIp ? (
-				<p className="mt-1 text-muted-foreground text-xs">
+				<p className="mt-1 text-[13px] text-muted-foreground">
 					{shortPlanName(plan)} {formatCents(plan.priceMonthlyCents)} + static
 					IP {formatCents(STATIC_IP_ADDON.priceMonthlyCents)}.{" "}
 					{STATIC_IP_SECOND_CHECKOUT_NOTE}
 				</p>
 			) : null}
-			<p className="mt-1 text-muted-foreground text-xs">
+			<p className="mt-1 text-[13px] text-muted-foreground">
 				Billed monthly via Polar. Cancel any time.
 			</p>
 		</>
@@ -222,7 +215,7 @@ function SummaryRow({
 	children: React.ReactNode;
 }) {
 	return (
-		<div className="flex items-center justify-between gap-4 px-5 py-3 text-[13px]">
+		<div className="flex items-center justify-between gap-4 py-2.5 text-[13px]">
 			<dt className="text-muted-foreground">{label}</dt>
 			<dd className="min-w-0 truncate text-right">
 				{children ?? <span className="text-muted-foreground">—</span>}
@@ -283,7 +276,7 @@ export function MobileDeployBar({
 							.filter(Boolean)
 							.join(" · ") || "Choose a game"}
 					</p>
-					<p className="truncate font-mono text-muted-foreground text-xs">
+					<p className="truncate text-muted-foreground tabular-nums">
 						{plan
 							? shortPrice(plan, billingMode, staticIp)
 							: "Pricing after a plan"}
@@ -293,7 +286,6 @@ export function MobileDeployBar({
 					className="shrink-0"
 					disabled={isLastStep ? pending : !canContinue}
 					form={formId}
-					size="lg"
 					type="submit"
 				>
 					{isLastStep && pending ? <Loader2 className="animate-spin" /> : null}

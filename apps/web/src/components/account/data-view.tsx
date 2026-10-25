@@ -68,7 +68,7 @@ function ExportCard({ userId }: { userId: string }) {
 	});
 	const onExport = useCallback(() => exportData.mutate(), [exportData]);
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>Export your data</CardTitle>
 				<CardDescription>
@@ -112,7 +112,7 @@ function ScheduledDeletionCard({ account }: { account: AccountDto }) {
 		return null;
 	}
 	return (
-		<Card className="ring-destructive/30">
+		<Card className="border-destructive/30">
 			<CardHeader>
 				<CardTitle className="text-destructive">
 					Deletion scheduled
@@ -189,7 +189,7 @@ function DeleteAccountCard({ email }: { email: string }) {
 		[matches, request]
 	);
 	return (
-		<Card className="ring-destructive/30">
+		<Card className="border-destructive/30">
 			<CardHeader>
 				<CardTitle className="text-destructive">Danger zone</CardTitle>
 				<CardDescription>
@@ -234,9 +234,8 @@ function DeleteAccountCard({ email }: { email: string }) {
 						</AlertDialogHeader>
 						<div className="grid gap-1.5">
 							<Label htmlFor={inputId}>
-								Type your email{" "}
-								<span className="font-mono font-semibold">{email}</span> to
-								confirm
+								Type your email <span className="font-semibold">{email}</span>{" "}
+								to confirm
 							</Label>
 							<Input
 								autoCapitalize="off"

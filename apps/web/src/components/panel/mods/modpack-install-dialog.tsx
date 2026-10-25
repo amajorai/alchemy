@@ -101,7 +101,7 @@ function PreflightView({ preflight }: { preflight: ModpackPreflight }) {
 		? getPlan(preflight.memory.suggestedPlanId)
 		: undefined;
 	return (
-		<div className="grid gap-3 rounded-lg border p-3">
+		<div className="grid gap-3 rounded-md border p-3">
 			<Bar bar={memoryBar(preflight)} label="Memory" />
 			{disk ? <Bar bar={disk} label="Disk" /> : null}
 			{suggested && !preflight.memory.ok ? (

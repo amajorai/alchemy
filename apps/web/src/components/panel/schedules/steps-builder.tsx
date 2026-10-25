@@ -280,8 +280,8 @@ function StepRow({
 	const remove = useCallback(() => onRemove(item.key), [item.key, onRemove]);
 	const meta = STEP_TYPES.find((t) => t.type === item.step.type);
 	return (
-		<li className="flex gap-3 rounded-lg border p-3">
-			<span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] text-muted-foreground">
+		<li className="flex gap-3 rounded-md border p-3">
+			<span className="mt-0.5 w-4 shrink-0 text-muted-foreground text-sm tabular-nums">
 				{index + 1}
 			</span>
 			<div className="grid min-w-0 flex-1 gap-2">

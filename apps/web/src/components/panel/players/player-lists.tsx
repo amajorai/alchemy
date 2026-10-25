@@ -127,7 +127,7 @@ export function PlayerLists() {
 					{lists.map((list) => (
 						<TabsTrigger key={list.key} value={list.key}>
 							{list.label}
-							<span className="font-mono text-[10px] opacity-60">
+							<span className="text-muted-foreground text-xs tabular-nums">
 								{list.entries.length}
 							</span>
 						</TabsTrigger>

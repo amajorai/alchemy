@@ -43,14 +43,7 @@ import {
 } from "@alchemy/ui/components/table";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-	Archive,
-	ArrowDown,
-	ArrowRight,
-	ArrowUp,
-	Loader2,
-	Star,
-} from "lucide-react";
+import { Archive, ArrowDown, ArrowRight, ArrowUp, Loader2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -104,16 +97,16 @@ function DiffTable({ rows }: { rows: PlanDiffRow[] }) {
 							<TableCell className="text-muted-foreground">
 								{row.label}
 							</TableCell>
-							<TableCell className="font-mono text-xs">{row.from}</TableCell>
-							<TableCell className="font-mono text-xs">
+							<TableCell className="tabular-nums">{row.from}</TableCell>
+							<TableCell className="tabular-nums">
 								<span className="inline-flex items-center gap-1">
 									{row.to}
 									<Icon
 										aria-label={row.direction}
 										className={cn(
 											"size-3",
-											row.direction === "up" && "text-emerald-500",
-											row.direction === "down" && "text-amber-500",
+											row.direction === "up" && "text-foreground",
+											row.direction === "down" && "text-muted-foreground",
 											row.direction === "same" && "text-muted-foreground"
 										)}
 									/>
@@ -156,9 +149,9 @@ function PlanChoice({
 		<button
 			aria-pressed={selected}
 			className={cn(
-				"flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors",
+				"flex flex-col items-start gap-1 rounded-md border p-3 text-left transition-colors",
 				"hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-				selected && "border-foreground bg-foreground/[0.04]",
+				selected && "border-foreground",
 				disabled && "cursor-not-allowed opacity-45 hover:border-border"
 			)}
 			disabled={disabled || current}
@@ -173,29 +166,16 @@ function PlanChoice({
 						{plan.sellable ? "Current" : "Current · retired"}
 					</Badge>
 				) : null}
-				{!current && recommended ? (
-					<Badge variant="outline">
-						<Star className="fill-current" /> Recommended
-					</Badge>
-				) : null}
 			</span>
-			<span className="font-mono text-[11px] text-muted-foreground">
+			<span className="text-[13px] text-muted-foreground tabular-nums">
 				{cpuLabel(plan)} · {formatMemory(plan.memoryMb)} · {plan.volumeGb} GB
+				{!current && recommended ? " · Recommended" : null}
 			</span>
-			{billingMode === "free" ? (
-				<span className="text-[11px]">
-					<del className="font-mono text-muted-foreground">
-						{planPrice(plan, billingMode)}
-					</del>{" "}
-					{FREE_PRICE_LABEL}
-				</span>
-			) : (
-				<span className="font-mono text-[11px]">
-					{planPrice(plan, billingMode)}
-				</span>
-			)}
+			<span className="text-[13px] tabular-nums">
+				{planPrice(plan, billingMode)}
+			</span>
 			{reason ? (
-				<span className="text-[11px] text-muted-foreground">{reason}</span>
+				<span className="text-[13px] text-muted-foreground">{reason}</span>
 			) : null}
 		</button>
 	);
@@ -284,8 +264,8 @@ export function PlanCard() {
 				<CardTitle>Plan</CardTitle>
 				<CardDescription>
 					{server.trial
-						? `You're on a free trial of ${plan.name}. Pick any plan to keep the server running without limits; billing starts then.`
-						: `You're on ${plan.name}. Upgrade or downgrade any time. The data disk can only grow, so plans with a smaller disk aren't offered.`}
+						? `You're on a free trial of ${plan.name}. Billing starts when you pick a plan.`
+						: `You're on ${plan.name}. Disks only grow, so smaller-disk plans aren't offered.`}
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="grid gap-4 py-4">
@@ -334,8 +314,13 @@ export function PlanCard() {
 				{target ? (
 					<DiffTable rows={planDiff(plan, target, mode, keepsLargerVolume)} />
 				) : null}
+				{mode === "free" ? (
+					<p className="text-[13px] text-muted-foreground">
+						{FREE_PRICE_LABEL}.
+					</p>
+				) : null}
 				{changeable || pendingPlan ? null : (
-					<p className="text-muted-foreground text-xs">
+					<p className="text-[13px] text-muted-foreground">
 						The plan can be changed once the server is running or hibernated.
 					</p>
 				)}

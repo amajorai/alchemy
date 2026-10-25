@@ -1,11 +1,12 @@
 import { cn } from "@alchemy/ui/lib/utils";
 
-import { FREE_PRICE_LABEL, FREE_PRICE_NOTE } from "@/lib/plans-view";
+import { FREE_PRICE_LABEL } from "@/lib/plans-view";
 
 /**
- * A price that is struck through and labelled "Free during beta" when the
- * deployment runs without billing (`billingMode === "free"`, v3 U1), so the
- * plans still show what they will cost without promising a charge today.
+ * A plan price. The real price is always shown once, in tabular figures.
+ * While billing is off (`billingMode === "free"`) the page should say
+ * "Free during beta" once as a single quiet line — pass `showNote` on the one
+ * PriceTag that should carry it, rather than repeating it on every row.
  */
 export function PriceTag({
 	free,
@@ -16,23 +17,17 @@ export function PriceTag({
 	free: boolean;
 	children: React.ReactNode;
 	className?: string;
-	/** Also show the "No card required" line under the label. */
+	/** Render the single "Free during beta" line under this price. */
 	showNote?: boolean;
 }) {
-	if (!free) {
-		return <div className={className}>{children}</div>;
-	}
+	const showFreeLine = free && showNote;
 	return (
-		<div className={cn("flex flex-col gap-0.5", className)}>
-			<div className="text-muted-foreground">
-				<span className="sr-only">Regular price </span>
-				<del className="decoration-1">{children}</del>
-			</div>
-			<span className="font-medium text-foreground text-sm">
-				{FREE_PRICE_LABEL}
-			</span>
-			{showNote ? (
-				<span className="text-muted-foreground text-xs">{FREE_PRICE_NOTE}</span>
+		<div className={cn("tabular-nums", className)}>
+			{children}
+			{showFreeLine ? (
+				<p className="mt-1 font-normal text-muted-foreground text-sm">
+					{FREE_PRICE_LABEL}
+				</p>
 			) : null}
 		</div>
 	);

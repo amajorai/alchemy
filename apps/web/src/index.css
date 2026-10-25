@@ -47,20 +47,29 @@
 	h2,
 	h3 {
 		letter-spacing: -0.02em;
+		text-wrap: balance;
 	}
 	::selection {
 		background: color-mix(in oklch, var(--foreground) 20%, transparent);
 	}
 }
 
-/* Small uppercase label in muted gray (Vercel-style section/field labels). */
+/* Small muted section/field label. Sentence case, sans, no tracking —
+   kept under the old name so existing call sites calm down in one place.
+   Prefer plain `text-muted-foreground text-[13px]` in new code. */
 @utility label-caps {
-	font-family: var(--font-mono);
-	font-size: 11px;
-	line-height: 1rem;
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.25rem;
 	color: var(--muted-foreground);
-	text-transform: uppercase;
-	letter-spacing: 0.08em;
+}
+
+/* Muted label for section headings and field names. */
+@utility label-muted {
+	font-size: 13px;
+	font-weight: 400;
+	line-height: 1.25rem;
+	color: var(--muted-foreground);
 }
 
 /* Radial fade for decorative backgrounds (use with bg-grid). */

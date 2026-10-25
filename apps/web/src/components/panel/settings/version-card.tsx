@@ -30,7 +30,7 @@ import {
 } from "@alchemy/ui/components/select";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Layers, Loader2, TriangleAlert } from "lucide-react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import { toast } from "sonner";
 
@@ -157,11 +157,11 @@ function VersionForm({
 	return (
 		<>
 			<CardContent className="grid gap-4 py-4">
-				<div className="grid gap-3 sm:grid-cols-2">
+				<div className="grid max-w-md gap-3 sm:grid-cols-2">
 					<div className="grid gap-1.5">
 						<Label htmlFor={typeId}>Software</Label>
 						<Select onValueChange={onType} value={type}>
-							<SelectTrigger id={typeId}>
+							<SelectTrigger className="w-full" id={typeId}>
 								<SelectValue>{typeLabel}</SelectValue>
 							</SelectTrigger>
 							<SelectContent>
@@ -179,7 +179,7 @@ function VersionForm({
 							<Skeleton className="h-8" />
 						) : (
 							<Select onValueChange={onVersion} value={version}>
-								<SelectTrigger id={versionId}>
+								<SelectTrigger className="w-full" id={versionId}>
 									<SelectValue>{versionLabel}</SelectValue>
 								</SelectTrigger>
 								<SelectContent>
@@ -209,7 +209,7 @@ function VersionForm({
 				</div>
 				<p className="text-muted-foreground text-xs">
 					World last saved with{" "}
-					<span className="font-mono">
+					<span className="tabular-nums">
 						{current.lastRunVersion ?? "unknown"}
 					</span>
 					. Mod and plugin jars are not updated for you.
@@ -292,9 +292,7 @@ export function VersionCard() {
 	return (
 		<Card className="scroll-mt-32" id="version">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<Layers className="size-4 text-muted-foreground" /> Version
-				</CardTitle>
+				<CardTitle>Version</CardTitle>
 				<CardDescription>
 					Switch the server software or Minecraft version. A backup is taken
 					first.

@@ -21,7 +21,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -43,13 +42,7 @@ import {
 	TableRow,
 } from "@alchemy/ui/components/table";
 import { useQuery } from "@tanstack/react-query";
-import {
-	Loader2,
-	MoreHorizontal,
-	RefreshCw,
-	UserPlus,
-	Users,
-} from "lucide-react";
+import { Loader2, MoreHorizontal, RefreshCw, UserPlus } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 
 import { api } from "@/lib/api";
@@ -334,11 +327,8 @@ function OnlinePlayers() {
 		);
 	} else if (snapshot.players.length === 0) {
 		body = (
-			<Empty className="border border-dashed py-10">
+			<Empty className="py-10">
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<Users />
-					</EmptyMedia>
 					<EmptyTitle>Nobody's online</EmptyTitle>
 					<EmptyDescription>
 						{snapshot.online > 0

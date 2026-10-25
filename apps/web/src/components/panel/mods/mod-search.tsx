@@ -86,7 +86,7 @@ function ProjectIcon({ hit }: { hit: ModSearchHit }) {
 			// biome-ignore lint/performance/noImgElement: Modrinth CDN icons aren't a configured next/image host.
 			<img
 				alt=""
-				className="size-12 shrink-0 rounded-lg border object-cover"
+				className="size-10 shrink-0 rounded-md object-cover"
 				height={48}
 				loading="lazy"
 				src={hit.iconUrl}
@@ -95,7 +95,7 @@ function ProjectIcon({ hit }: { hit: ModSearchHit }) {
 		);
 	}
 	return (
-		<span className="flex size-12 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
+		<span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
 			<Package className="size-5" />
 		</span>
 	);
@@ -123,7 +123,7 @@ function ResultCard({
 		.filter((category) => !loaders.has(category))
 		.slice(0, 3);
 	return (
-		<li className="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:border-foreground/25">
+		<li className="flex flex-col gap-3 border-t pt-4">
 			<div className="flex gap-3">
 				<ProjectIcon hit={hit} />
 				<div className="min-w-0 flex-1">
@@ -146,7 +146,7 @@ function ResultCard({
 					</p>
 				</div>
 			</div>
-			<div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+			<div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs tabular-nums">
 				<span className="inline-flex items-center gap-1">
 					<Download className="size-3" />
 					{formatCount(hit.downloads)}
@@ -157,11 +157,9 @@ function ResultCard({
 						{formatCount(hit.follows)}
 					</span>
 				) : null}
-				{categories.map((category) => (
-					<Badge className="capitalize" key={category} variant="outline">
-						{category}
-					</Badge>
-				))}
+				{categories.length > 0 ? (
+					<span className="capitalize">{categories.join(" · ")}</span>
+				) : null}
 			</div>
 			<div className="flex gap-1.5">
 				<Button
@@ -279,7 +277,7 @@ export function ModSearch({
 		body = (
 			<div className="grid gap-3 md:grid-cols-2">
 				{["a", "b", "c", "d"].map((k) => (
-					<Skeleton className="h-40 rounded-xl" key={k} />
+					<Skeleton className="h-40 rounded-md" key={k} />
 				))}
 			</div>
 		);
@@ -297,7 +295,7 @@ export function ModSearch({
 		);
 	} else {
 		body = (
-			<ul className="grid gap-3 md:grid-cols-2">
+			<ul className="grid gap-x-8 gap-y-5 md:grid-cols-2">
 				{data.hits.map((hit) => (
 					<ResultCard
 						hit={hit}

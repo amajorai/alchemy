@@ -7,19 +7,7 @@ import {
 	TRIAL,
 } from "@alchemy/shared/plans";
 import { buttonVariants } from "@alchemy/ui/components/button";
-import { cn } from "@alchemy/ui/lib/utils";
-import {
-	ArrowRight,
-	Bot,
-	Cpu,
-	DatabaseBackup,
-	FileCode2,
-	FolderUp,
-	MoonStar,
-	ShieldCheck,
-	SlidersHorizontal,
-	SquareTerminal,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 
 import { JsonLd } from "@/components/json-ld";
@@ -29,11 +17,7 @@ import { Section, SectionHeading } from "@/components/marketing/section";
 import { TerminalDemo } from "@/components/marketing/terminal-demo";
 import { SiteFooter } from "@/components/site-footer";
 import { comingSoonSummary } from "@/lib/availability";
-import {
-	gameNamesSentence,
-	MAX_FIRST_BOOT_MINUTES,
-	READY_IN,
-} from "@/lib/copy";
+import { gameNamesSentence, READY_IN } from "@/lib/copy";
 import { formatRate } from "@/lib/format";
 import { cpuLabel, POPULAR_PLAN_ID } from "@/lib/plans-view";
 import { routes } from "@/lib/routes";
@@ -45,78 +29,34 @@ const OPEN_LOCATIONS = LOCATION_LIST.filter((location) => !location.comingSoon);
 const FEATURES = [
 	{
 		description:
-			"Every server is its own virtual machine with its own RAM and a persistent disk for game data, not a container on a crowded host. Shared-vCPU plans share host CPU time.",
-		icon: Cpu,
+			"Each server is its own virtual machine with its own RAM and persistent disk.",
 		title: "A VM per server",
 	},
 	{
 		description:
-			"Idle servers hibernate automatically: the machine shuts down, your world stays on its disk, and it wakes on demand. Add a static IP to keep the address and wake when players join.",
-		icon: MoonStar,
-		title: "Scale-to-zero hibernation",
+			"Idle servers shut down, keep their world on disk and wake on demand.",
+		title: "Scale-to-zero",
 	},
 	{
 		description:
-			"A real-time console with command history, live CPU, memory and network graphs, and one-click power controls.",
-		icon: SquareTerminal,
-		title: "Live console & stats",
+			"Real-time console with history, live CPU, memory and network graphs.",
+		title: "Live console",
 	},
 	{
 		description:
-			"Browse, upload (drag folders in), download, compress and extract files. Pull mods and maps straight from a URL.",
-		icon: FolderUp,
-		title: "Full file manager",
+			"Upload folders, edit configs in the browser, pull mods from a URL.",
+		title: "Files and editor",
 	},
 	{
-		description:
-			"Edit server.properties, server.cfg and plugin configs in a Monaco editor with syntax highlighting.",
-		icon: FileCode2,
-		title: "In-browser editor",
-	},
-	{
-		description:
-			"Snapshot your world on demand and restore it in one click. Backups live on your own persistent volume.",
-		icon: DatabaseBackup,
+		description: "Snapshot your world on demand and restore it in one click.",
 		title: "Backups",
 	},
 	{
 		description:
-			"Change version, game mode, max players, passwords and tokens from a typed form instead of editing launch scripts.",
-		icon: SlidersHorizontal,
-		title: "Startup variables",
-	},
-	{
-		description:
-			"Ask the built-in assistant to read logs, tweak configs or diagnose a crash — it acts through the same panel APIs you do.",
-		icon: Bot,
-		title: "AI admin assistant",
-	},
-	{
-		description:
-			"Servers run on a network with always-on DDoS protection and a firewall that only opens your game's ports.",
-		icon: ShieldCheck,
-		title: "DDoS-protected network",
+			"An assistant that reads logs, tweaks configs and diagnoses crashes.",
+		title: "AI assistant",
 	},
 ] as const;
-
-const STEPS = [
-	{
-		body: "Minecraft Java or Bedrock, Counter-Strike 2 or Team Fortress 2. Sensible defaults, every variable editable.",
-		title: "Pick a game",
-	},
-	{
-		body: "Choose a plan sized for your community and the region closest to your players.",
-		title: "Choose plan & region",
-	},
-	{
-		body: "Pay through Polar. Alchemy sets up a firewall, a disk, an address and the machine, then installs the game.",
-		title: "Check out",
-	},
-	{
-		body: "Share the address and play. Manage everything from the panel — or let it hibernate when nobody's online.",
-		title: "Connect & play",
-	},
-];
 
 const FAQ: FaqItem[] = [
 	{
@@ -158,269 +98,123 @@ const FAQ: FaqItem[] = [
 ];
 
 export default function Home() {
-	const cheapest = Math.min(
-		...SELLABLE_PLAN_LIST.map((p) => p.priceMonthlyCents)
-	);
-	const cheapestHourly = Math.min(
-		...SELLABLE_PLAN_LIST.map((p) => p.priceHourlyCents)
-	);
 	const teaserPlans = SELLABLE_PLAN_LIST.slice(0, 3);
 
 	return (
 		<>
 			{/* Hero */}
-			<div className="relative overflow-hidden border-b">
-				<div
-					aria-hidden
-					className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
-				/>
-				<div className="relative mx-auto max-w-6xl px-4 pt-20 pb-16 text-center sm:px-6 sm:pt-28 sm:pb-24">
+			<div className="mx-auto w-full max-w-6xl px-4 pt-20 pb-16 text-center sm:px-6 sm:pt-28 sm:pb-20">
+				<h1 className="mx-auto max-w-3xl text-balance font-semibold text-4xl leading-[1.05] tracking-[-0.045em] sm:text-6xl">
+					Game servers that deploy like Vercel.
+				</h1>
+				<p className="mx-auto mt-6 max-w-xl text-balance text-base text-muted-foreground sm:text-lg">
+					Isolated machines, online in {READY_IN}, asleep when nobody plays.
+				</p>
+				<div className="mt-10 flex flex-wrap justify-center gap-3">
 					<Link
-						className="inline-flex items-center gap-2 rounded-full border bg-background px-3 py-1 text-muted-foreground text-xs transition-colors hover:border-foreground/25 hover:text-foreground"
+						className={buttonVariants({ size: "lg" })}
+						href={routes.deploy()}
+					>
+						Deploy a server
+					</Link>
+					<Link
+						className={buttonVariants({ size: "lg", variant: "outline" })}
 						href={routes.pricing}
 					>
-						<span className="size-1.5 rounded-full bg-emerald-500" />
-						Usage pricing from {formatRate(cheapestHourly)}/hour
-						<ArrowRight className="size-3" />
+						See pricing
 					</Link>
-					<h1 className="mx-auto mt-8 max-w-4xl text-balance font-semibold text-[44px] leading-[1.02] tracking-[-0.045em] sm:text-7xl">
-						Game servers that deploy like Vercel.
-					</h1>
-					<p className="mx-auto mt-6 max-w-xl text-balance text-base text-muted-foreground leading-relaxed sm:text-lg">
-						{gameNamesSentence()} on isolated machines, online within{" "}
-						{MAX_FIRST_BOOT_MINUTES} minutes. Full panel, live console,
-						scale-to-zero.
-					</p>
-					<div className="mt-10 flex flex-wrap justify-center gap-3">
-						<Link
-							className={cn(
-								buttonVariants({ size: "lg" }),
-								"h-10 rounded-full px-5 text-sm"
-							)}
-							href={routes.deploy()}
-						>
-							Deploy a server
-						</Link>
-						<Link
-							className={cn(
-								buttonVariants({ size: "lg", variant: "outline" }),
-								"h-10 rounded-full bg-transparent px-5 text-sm dark:bg-transparent"
-							)}
-							href={routes.pricing}
-						>
-							See pricing
-						</Link>
-					</div>
-					<dl className="mx-auto mt-12 flex max-w-md items-center justify-center divide-x font-mono text-xs">
-						<div className="px-5">
-							<dt className="sr-only">Starting at</dt>
-							<dd>
-								<span className="text-foreground">{formatCents(cheapest)}</span>
-								<span className="text-muted-foreground">/mo</span>
-							</dd>
-						</div>
-						<div className="px-5">
-							<dt className="sr-only">Regions</dt>
-							<dd>
-								<span className="text-foreground">{OPEN_LOCATIONS.length}</span>
-								<span className="text-muted-foreground"> EU regions</span>
-							</dd>
-						</div>
-						<div className="px-5">
-							<dt className="sr-only">Games</dt>
-							<dd>
-								<span className="text-foreground">{GAME_LIST.length}</span>
-								<span className="text-muted-foreground"> games</span>
-							</dd>
-						</div>
-					</dl>
-					<TerminalDemo className="mx-auto mt-16 max-w-3xl" />
 				</div>
+				<TerminalDemo className="mx-auto mt-16 min-w-0 max-w-3xl sm:mt-20" />
 			</div>
+
+			{/* Features */}
+			<Section id="features">
+				<SectionHeading
+					description={`${gameNamesSentence()}, on infrastructure you don't have to run.`}
+					title="Everything a server needs"
+				/>
+				<ul className="grid gap-x-10 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+					{FEATURES.map(({ title, description }) => (
+						<li key={title}>
+							<h3 className="font-medium text-[15px]">{title}</h3>
+							<p className="mt-1.5 text-muted-foreground text-sm">
+								{description}
+							</p>
+						</li>
+					))}
+				</ul>
+			</Section>
 
 			{/* Games */}
 			<Section id="games">
 				<SectionHeading
-					description="Opinionated defaults from the community's favourite images, with every startup variable and config file in reach."
-					eyebrow="Games"
+					description="Opinionated defaults for each game."
 					title="Pick your game"
 				/>
-				<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-4">
+				<div className="grid gap-x-10 divide-y sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4">
 					{GAME_LIST.map((game) => (
 						<GameCard game={game} key={game.id} />
 					))}
 				</div>
 			</Section>
 
-			{/* Features */}
-			<div className="border-t">
-				<Section id="features">
-					<SectionHeading
-						description="Everything you expect from a premium game host, rebuilt on infrastructure-as-code."
-						eyebrow="Platform"
-						title="A fully featured panel on dedicated infrastructure"
-					/>
-					<div className="grid gap-px overflow-hidden rounded-xl border bg-border sm:grid-cols-2 lg:grid-cols-3">
-						{FEATURES.map(({ icon: Icon, title, description }) => (
-							<div
-								className="bg-background p-6 transition-colors hover:bg-foreground/[0.02] sm:p-8"
-								key={title}
-							>
-								<Icon
-									className="size-5 text-muted-foreground"
-									strokeWidth={1.5}
-								/>
-								<h3 className="mt-5 font-medium text-[15px]">{title}</h3>
-								<p className="mt-2 text-muted-foreground text-sm leading-relaxed">
-									{description}
-								</p>
-							</div>
-						))}
-					</div>
-					<div className="mt-12 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-						<p className="label-caps">Deploy close to your players</p>
-						<ul className="flex flex-wrap gap-2">
-							{LOCATION_LIST.map((loc) => (
-								<li
-									className={cn(
-										"flex items-center gap-2 rounded-full border px-3 py-1 text-[13px]",
-										loc.comingSoon && "border-dashed text-muted-foreground"
-									)}
-									key={loc.id}
-								>
-									{loc.city}
-									<span className="font-mono text-muted-foreground text-xs">
-										{loc.comingSoon ? "soon" : loc.id}
-									</span>
-								</li>
-							))}
-						</ul>
-					</div>
-				</Section>
-			</div>
-
-			{/* How it works */}
-			<div className="border-t">
-				<Section id="how-it-works">
-					<SectionHeading
-						eyebrow="How it works"
-						title="From zero to online in four steps"
-					/>
-					<ol className="grid gap-px overflow-hidden rounded-xl border bg-border md:grid-cols-4">
-						{STEPS.map((step, i) => (
-							<li className="bg-background p-6 sm:p-8" key={step.title}>
-								<span className="font-mono text-muted-foreground text-xs">
-									0{i + 1}
-								</span>
-								<h3 className="mt-6 font-medium text-[15px]">{step.title}</h3>
-								<p className="mt-2 text-muted-foreground text-sm leading-relaxed">
-									{step.body}
-								</p>
-							</li>
-						))}
-					</ol>
-				</Section>
-			</div>
-
 			{/* Pricing teaser */}
-			<div className="border-t">
-				<Section id="pricing">
-					<SectionHeading
-						description="Flat monthly plans, or usage billing where you pay by the running hour and almost nothing while hibernated."
-						eyebrow="Pricing"
-						title="Simple, transparent pricing"
-					/>
-					<div className="grid gap-px overflow-hidden rounded-xl border bg-border md:grid-cols-3">
-						{teaserPlans.map((plan) => (
-							<div
-								className="relative flex flex-col bg-background p-6 sm:p-8"
-								key={plan.id}
-							>
-								<div className="flex items-center justify-between">
-									<h3 className="font-medium text-[15px]">{plan.name}</h3>
-									{plan.id === POPULAR_PLAN_ID ? (
-										<span className="rounded-full border px-2 py-0.5 font-mono text-[10px] text-foreground uppercase tracking-wider">
-											Popular
-										</span>
-									) : null}
-								</div>
-								<p className="mt-6 flex items-baseline gap-1">
-									<span className="font-semibold text-4xl tracking-[-0.04em]">
-										{formatCents(plan.priceMonthlyCents)}
-									</span>
-									<span className="text-muted-foreground text-sm">/mo</span>
-								</p>
-								<p className="mt-2 font-mono text-muted-foreground text-xs">
-									{formatRate(plan.priceHourlyCents)}/h running ·{" "}
-									{formatRate(plan.priceHibernatedHourlyCents)}/h hibernated
-								</p>
-								<ul className="mt-6 space-y-2 border-t pt-6 text-muted-foreground text-sm">
-									<li>{cpuLabel(plan)}</li>
-									<li>{plan.memoryMb / 1024} GB RAM</li>
-									<li>{plan.volumeGb} GB persistent volume</li>
-								</ul>
-							</div>
-						))}
-					</div>
-					<div className="mt-8">
-						<Link
-							className={cn(
-								buttonVariants({ variant: "outline" }),
-								"rounded-full bg-transparent px-4 dark:bg-transparent"
-							)}
-							href={routes.pricing}
+			<Section id="pricing">
+				<SectionHeading
+					description="Flat monthly plans, or pay by the running hour."
+					title="Simple pricing"
+				/>
+				<ul className="divide-y border-y">
+					{teaserPlans.map((plan) => (
+						<li
+							className="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-4"
+							key={plan.id}
 						>
-							Compare all {SELLABLE_PLAN_LIST.length} plans <ArrowRight />
-						</Link>
-					</div>
-				</Section>
-			</div>
+							<h3 className="w-24 font-medium text-[15px]">
+								{plan.name}
+								{plan.id === POPULAR_PLAN_ID ? (
+									<span className="sr-only"> (most popular)</span>
+								) : null}
+							</h3>
+							<span className="flex-1 text-muted-foreground text-sm">
+								{cpuLabel(plan)} · {plan.memoryMb / 1024} GB RAM ·{" "}
+								{plan.volumeGb} GB disk
+							</span>
+							<span className="text-sm tabular-nums">
+								{formatCents(plan.priceMonthlyCents)}
+								<span className="text-muted-foreground">/mo</span>
+							</span>
+						</li>
+					))}
+				</ul>
+				<Link
+					className="mt-6 inline-flex items-center gap-1 text-muted-foreground text-sm transition-colors hover:text-foreground"
+					href={routes.pricing}
+				>
+					Compare all {SELLABLE_PLAN_LIST.length} plans
+					<ArrowRight className="size-3.5" />
+				</Link>
+			</Section>
 
 			{/* FAQ */}
-			<div className="border-t">
-				<Section
-					className="grid gap-10 lg:grid-cols-[1fr_2fr] lg:gap-16"
-					id="faq"
-				>
-					<SectionHeading
-						className="mb-0"
-						eyebrow="FAQ"
-						title="Questions, answered"
-					/>
-					<Faq items={FAQ} />
-					<JsonLd data={faqJsonLd(FAQ)} />
-				</Section>
-			</div>
+			<Section
+				className="grid gap-10 lg:grid-cols-[1fr_2fr] lg:gap-16"
+				id="faq"
+			>
+				<SectionHeading className="mb-0" title="Questions" />
+				<Faq items={FAQ} />
+				<JsonLd data={faqJsonLd(FAQ)} />
+			</Section>
 
 			{/* CTA */}
-			<div className="border-t">
-				<Section>
-					<div className="relative overflow-hidden rounded-xl border px-6 py-20 text-center">
-						<div
-							aria-hidden
-							className="mask-radial-fade pointer-events-none absolute inset-0 bg-grid"
-						/>
-						<div className="relative">
-							<h2 className="text-balance font-semibold text-3xl tracking-[-0.04em] sm:text-5xl">
-								Your server is one click away.
-							</h2>
-							<p className="mx-auto mt-4 max-w-lg text-muted-foreground">
-								Pick a game, a plan and a region. We handle the VM, the
-								firewall, the volume and the install.
-							</p>
-							<Link
-								className={cn(
-									buttonVariants({ size: "lg" }),
-									"mt-8 h-10 rounded-full px-5 text-sm"
-								)}
-								href={routes.deploy()}
-							>
-								Deploy now <ArrowRight />
-							</Link>
-						</div>
-					</div>
-				</Section>
-			</div>
+			<Section className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
+				<h2 className="font-semibold text-2xl tracking-[-0.03em] sm:text-3xl">
+					Your server is one click away.
+				</h2>
+				<Link className={buttonVariants({ size: "lg" })} href={routes.deploy()}>
+					Deploy now
+				</Link>
+			</Section>
 
 			<SiteFooter />
 		</>

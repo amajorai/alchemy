@@ -2,10 +2,17 @@
 
 import type { GameId } from "@alchemy/shared/games";
 import { Button } from "@alchemy/ui/components/button";
+import {
+	DropdownMenu,
+	DropdownMenuCheckboxItem,
+	DropdownMenuContent,
+	DropdownMenuGroup,
+	DropdownMenuItem,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from "@alchemy/ui/components/dropdown-menu";
 import { Input } from "@alchemy/ui/components/input";
-import { Label } from "@alchemy/ui/components/label";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
-import { Switch } from "@alchemy/ui/components/switch";
 import {
 	Tooltip,
 	TooltipContent,
@@ -21,6 +28,7 @@ import {
 	FileText,
 	History,
 	Loader2,
+	MoreHorizontal,
 	Search,
 	Send,
 } from "lucide-react";
@@ -92,6 +100,21 @@ const EMPTY_SEARCH: ConsoleSearchState = {
 	term: "",
 };
 
+const NARROW_QUERY = "(max-width: 639px)";
+
+/** True below the `sm` breakpoint (phones). */
+function useNarrowViewport(): boolean {
+	const [narrow, setNarrow] = useState(false);
+	useEffect(() => {
+		const media = window.matchMedia(NARROW_QUERY);
+		const update = () => setNarrow(media.matches);
+		update();
+		media.addEventListener("change", update);
+		return () => media.removeEventListener("change", update);
+	}, []);
+	return narrow;
+}
+
 function historyKey(serverId: string) {
 	return `alchemy:console-history:${serverId}`;
 }
@@ -143,7 +166,7 @@ function QuickChip({
 	}, [command, onPick]);
 	const button = (
 		<Button
-			className="rounded-full font-mono"
+			className="font-mono"
 			disabled={disabled}
 			onClick={onClick}
 			size="xs"
@@ -432,7 +455,11 @@ function ConsolePanel() {
 	const [plainCount, setPlainCount] = useState(0);
 	const moreHistory = useMoreHistory(server.id, socket.loadConsoleHistory);
 	const searchTerm = consoleSearch.open ? consoleSearch.state.term : "";
-	const plainView = filter !== "all" || (screenReader && searchTerm !== "");
+	// Phones get the plain DOM log: it wraps at word boundaries, where the
+	// terminal canvas breaks lines at its column width mid-word.
+	const narrow = useNarrowViewport();
+	const plainView =
+		filter !== "all" || narrow || (screenReader && searchTerm !== "");
 	const plainSearch =
 		searchTerm && isValidConsoleSearch(searchTerm, consoleSearch.state)
 			? consoleSearch.state
@@ -588,89 +615,102 @@ function ConsolePanel() {
 			: null;
 
 	return (
-		<div className="flex flex-col overflow-hidden rounded-xl border">
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-				<div className="flex items-center gap-2 font-mono text-xs">
+		<div className="flex flex-col overflow-hidden rounded-md border">
+			<div className="flex items-center justify-between gap-2 border-b px-2 py-1.5 sm:px-3">
+				<div className="flex min-w-0 items-center gap-1.5 text-xs">
 					<span
 						aria-hidden
 						className={cn(
-							"size-1.5 rounded-full",
-							socket.connected ? "bg-emerald-500" : "bg-muted-foreground/50"
+							"size-1.5 shrink-0 rounded-full",
+							socket.connected ? "bg-success" : "bg-muted-foreground/50"
 						)}
 					/>
 					<span
 						aria-live="polite"
-						className="text-muted-foreground"
+						className="truncate text-muted-foreground"
 						role="status"
 					>
 						<span aria-hidden>
-							{socket.connected ? "Streaming live" : "Reconnecting…"}
+							{socket.connected ? "Live" : "Reconnecting…"}
 						</span>
 						<span className="sr-only">
 							{connectionAnnouncement(socket.connected)}
 						</span>
 					</span>
 				</div>
-				<div className="flex flex-wrap items-center gap-1">
-					<div className="mr-1 flex items-center gap-1.5">
-						<Switch
-							checked={screenReader}
-							id={screenReaderId}
-							onCheckedChange={onScreenReader}
-							size="sm"
-						/>
-						<Label className="font-normal text-xs" htmlFor={screenReaderId}>
-							Screen reader mode
-						</Label>
-					</div>
+				<div className="flex items-center gap-1">
 					<Button
 						aria-expanded={consoleSearch.open}
 						aria-keyshortcuts="Control+F Meta+F"
+						aria-label="Search"
 						onClick={consoleSearch.show}
 						ref={consoleSearch.triggerRef}
-						size="xs"
+						size="sm"
 						variant="ghost"
 					>
-						<Search /> Search
+						<Search />
+						<span className="hidden sm:inline">Search</span>
 					</Button>
 					<ConsoleFilterSelect onChange={setFilter} value={filter} />
-					{/* Stays mounted and focusable (aria-disabled) so focus survives loading. */}
 					<Button
-						aria-busy={moreHistory.state === "loading"}
-						aria-disabled={moreHistory.state !== "idle"}
-						className="aria-disabled:opacity-50"
-						onClick={
-							moreHistory.state === "idle" ? moreHistory.load : undefined
-						}
-						size="xs"
+						aria-label="Download log"
+						onClick={downloadLog}
+						size="sm"
 						variant="ghost"
 					>
-						{moreHistory.state === "loading" ? (
-							<Loader2 className="animate-spin" />
-						) : (
-							<History />
-						)}
-						{historyButtonLabel(moreHistory.state)}
+						<Download />
+						<span className="hidden sm:inline">Download log</span>
 					</Button>
-					{latestLogHref ? (
-						<Button
-							nativeButton={false}
-							render={<Link href={latestLogHref as Route} />}
-							size="xs"
-							variant="ghost"
+					<DropdownMenu>
+						<DropdownMenuTrigger
+							render={
+								<Button
+									aria-label="More console actions"
+									size="icon-sm"
+									variant="ghost"
+								/>
+							}
 						>
-							<FileText /> Open logs/latest.log
-						</Button>
-					) : null}
-					<Button onClick={copyLog} size="xs" variant="ghost">
-						<Copy /> Copy
-					</Button>
-					<Button onClick={downloadLog} size="xs" variant="ghost">
-						<Download /> Download log
-					</Button>
-					<Button onClick={onClear} size="xs" variant="ghost">
-						<Eraser /> Clear
-					</Button>
+							<MoreHorizontal />
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="w-56">
+							<DropdownMenuGroup>
+								<DropdownMenuCheckboxItem
+									checked={screenReader}
+									onCheckedChange={onScreenReader}
+								>
+									Screen reader mode
+								</DropdownMenuCheckboxItem>
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuItem
+									disabled={moreHistory.state !== "idle"}
+									onClick={moreHistory.load}
+								>
+									{moreHistory.state === "loading" ? (
+										<Loader2 className="animate-spin" />
+									) : (
+										<History />
+									)}
+									{historyButtonLabel(moreHistory.state)}
+								</DropdownMenuItem>
+								{latestLogHref ? (
+									<DropdownMenuItem
+										render={<Link href={latestLogHref as Route} />}
+									>
+										<FileText /> Open logs/latest.log
+									</DropdownMenuItem>
+								) : null}
+								<DropdownMenuItem onClick={copyLog}>
+									<Copy /> Copy
+								</DropdownMenuItem>
+								<DropdownMenuItem onClick={onClear}>
+									<Eraser /> Clear
+								</DropdownMenuItem>
+							</DropdownMenuGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
 				</div>
 			</div>
 			{consoleSearch.open ? (
@@ -717,7 +757,7 @@ function ConsolePanel() {
 							autoCapitalize="off"
 							autoComplete="off"
 							autoCorrect="off"
-							className="h-9 pl-7 font-mono"
+							className="pl-7 font-mono"
 							disabled={!canSend}
 							maxLength={4096}
 							onChange={onChange}
@@ -728,11 +768,7 @@ function ConsolePanel() {
 							value={input}
 						/>
 					</div>
-					<Button
-						className="h-9"
-						disabled={!canSend || sending || !input.trim()}
-						type="submit"
-					>
+					<Button disabled={!canSend || sending || !input.trim()} type="submit">
 						<Send /> Send
 					</Button>
 				</form>

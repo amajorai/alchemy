@@ -7,7 +7,6 @@ import {
 	Card,
 	CardAction,
 	CardContent,
-	CardDescription,
 	CardHeader,
 	CardTitle,
 } from "@alchemy/ui/components/card";
@@ -47,11 +46,11 @@ const ACTIVE_POLL_MS = 15_000;
 function StatusIcon({ status }: { status: ProvisionJobStatus }) {
 	switch (status) {
 		case "succeeded":
-			return <CheckCircle2 className="size-4 text-emerald-500" />;
+			return <CheckCircle2 className="size-4 text-muted-foreground" />;
 		case "failed":
-			return <XCircle className="size-4 text-red-500" />;
+			return <XCircle className="size-4 text-destructive" />;
 		case "running":
-			return <Loader2 className="size-4 animate-spin text-amber-500" />;
+			return <Loader2 className="size-4 animate-spin text-muted-foreground" />;
 		case "canceled":
 			return <XCircle className="size-4 text-muted-foreground" />;
 		default:
@@ -85,7 +84,7 @@ function JobLog({ log }: { log: string }) {
 	}, [log]);
 	return (
 		<pre
-			className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-black p-3 font-mono text-[11px] text-neutral-300 leading-relaxed"
+			className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-black p-3 font-mono text-[11px] text-neutral-300 leading-relaxed"
 			onScroll={onScroll}
 			ref={ref}
 		>
@@ -134,13 +133,13 @@ function JobDetailLog({ job }: { job: JobListItem }) {
 		return tail ? (
 			<JobLog log={tail} />
 		) : (
-			<Skeleton className="h-24 rounded-lg" />
+			<Skeleton className="h-24 rounded-md" />
 		);
 	}
 	return (
 		<>
 			{detail.data.error ? (
-				<p className="text-red-500 text-xs">{detail.data.error}</p>
+				<p className="text-destructive text-xs">{detail.data.error}</p>
 			) : null}
 			<JobLog log={detail.data.log} />
 		</>
@@ -167,7 +166,9 @@ function JobBody({ job }: { job: JobListItem }) {
 			{classLabel ? (
 				<p className="text-muted-foreground text-xs">{classLabel}</p>
 			) : null}
-			{job.error ? <p className="text-red-500 text-xs">{job.error}</p> : null}
+			{job.error ? (
+				<p className="text-destructive text-xs">{job.error}</p>
+			) : null}
 			{log}
 		</div>
 	);
@@ -320,12 +321,9 @@ export function JobsTimeline() {
 	}
 
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>Deployments</CardTitle>
-				<CardDescription>
-					Deploys, hibernation and wake-ups of this server.
-				</CardDescription>
 				{collapsible ? (
 					<CardAction>
 						<Button

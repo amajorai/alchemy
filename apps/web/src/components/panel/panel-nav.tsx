@@ -1,20 +1,13 @@
 "use client";
 
 import { supportsWorlds } from "@alchemy/shared/worlds";
-import { cn } from "@alchemy/ui/lib/utils";
 import {
-	Archive,
-	Bot,
-	CalendarClock,
-	FolderOpen,
-	Globe2,
-	History,
-	LayoutDashboard,
-	Puzzle,
-	Settings,
-	SquareTerminal,
-	Users,
-} from "lucide-react";
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "@alchemy/ui/components/popover";
+import { cn } from "@alchemy/ui/lib/utils";
+import { ChevronDown } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -23,19 +16,29 @@ import { canSeeTab } from "@/lib/panel/access";
 import { GuardedLink } from "./navigation-guard";
 import { usePanel } from "./panel-context";
 
+/**
+ * Panel sections. `more: true` tabs are rarely used and live under the
+ * "More" overflow so the strip stays at seven entries or fewer.
+ */
 const TABS = [
-	{ icon: LayoutDashboard, label: "Overview", segment: "" },
-	{ icon: SquareTerminal, label: "Console", segment: "console" },
-	{ icon: FolderOpen, label: "Files", segment: "files" },
-	{ icon: Users, label: "Players", segment: "players" },
-	{ icon: Puzzle, label: "Mods", segment: "mods" },
-	{ icon: Globe2, label: "Worlds", segment: "worlds" },
-	{ icon: CalendarClock, label: "Schedules", segment: "schedules" },
-	{ icon: Archive, label: "Backups", segment: "backups" },
-	{ icon: Settings, label: "Settings", segment: "settings" },
-	{ icon: History, label: "Activity", segment: "activity" },
-	{ icon: Bot, label: "Assistant", segment: "assistant" },
+	{ label: "Overview", more: false, segment: "" },
+	{ label: "Console", more: false, segment: "console" },
+	{ label: "Files", more: false, segment: "files" },
+	{ label: "Players", more: false, segment: "players" },
+	{ label: "Mods", more: false, segment: "mods" },
+	{ label: "Backups", more: false, segment: "backups" },
+	{ label: "Settings", more: false, segment: "settings" },
+	{ label: "Worlds", more: true, segment: "worlds" },
+	{ label: "Schedules", more: true, segment: "schedules" },
+	{ label: "Activity", more: true, segment: "activity" },
+	{ label: "Assistant", more: true, segment: "assistant" },
 ] as const;
+
+const TAB_LINK =
+	"relative flex h-11 items-center whitespace-nowrap text-muted-foreground text-sm outline-none transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-4";
+
+const ACTIVE_UNDERLINE =
+	"text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-foreground";
 
 /** Which edges of the scrollable tab strip have hidden tabs behind them. */
 function useEdgeFades(ref: React.RefObject<HTMLElement | null>) {
@@ -64,6 +67,75 @@ function useEdgeFades(ref: React.RefObject<HTMLElement | null>) {
 	return { edges, update };
 }
 
+/** Width of the edge fade that hints at tabs scrolled out of view. */
+const FADE = "32px";
+
+/** A mask that fades out whichever edge has hidden tabs behind it. */
+function edgeMask(edges: { end: boolean; start: boolean }): string | undefined {
+	if (!(edges.start || edges.end)) {
+		return;
+	}
+	const start = edges.start ? `transparent, black ${FADE}` : "black";
+	const end = edges.end ? `black calc(100% - ${FADE}), transparent` : "black";
+	return `linear-gradient(to right, ${start}, ${end})`;
+}
+
+interface NavTab {
+	active: boolean;
+	href: string;
+	label: string;
+	more: boolean;
+}
+
+function MoreTabs({ tabs }: { tabs: NavTab[] }) {
+	const [open, setOpen] = useState(false);
+	const pathname = usePathname();
+	const activeTab = tabs.find((tab) => tab.active);
+	const onOpenChange = useCallback((next: boolean) => setOpen(next), []);
+	const close = useCallback(() => setOpen(false), []);
+
+	// Close once a link inside has navigated.
+	useEffect(() => {
+		if (pathname) {
+			setOpen(false);
+		}
+	}, [pathname]);
+
+	return (
+		<Popover onOpenChange={onOpenChange} open={open}>
+			<PopoverTrigger
+				className={cn(
+					TAB_LINK,
+					"gap-1 bg-transparent",
+					activeTab && ACTIVE_UNDERLINE
+				)}
+			>
+				{activeTab ? activeTab.label : "More"}
+				<ChevronDown aria-hidden className="size-3.5 opacity-60" />
+			</PopoverTrigger>
+			<PopoverContent align="end" className="w-44 gap-0 p-1">
+				<ul aria-label="More sections" className="flex flex-col">
+					{tabs.map((tab) => (
+						<li key={tab.label}>
+							<GuardedLink
+								aria-current={tab.active ? "page" : undefined}
+								className={cn(
+									"flex h-8 items-center rounded-sm px-2 text-muted-foreground text-sm outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground",
+									tab.active && "text-foreground"
+								)}
+								href={tab.href}
+								onClick={close}
+							>
+								{tab.label}
+							</GuardedLink>
+						</li>
+					))}
+				</ul>
+			</PopoverContent>
+		</Popover>
+	);
+}
+
 export function PanelNav() {
 	const { access, basePath, game } = usePanel();
 	const pathname = usePathname();
@@ -78,16 +150,18 @@ export function PanelNav() {
 			),
 		[access, game.id]
 	);
-	const tabs = allowed.map((tab) => {
+	const tabs: NavTab[] = allowed.map((tab) => {
 		const href = tab.segment ? `${basePath}/${tab.segment}` : basePath;
 		const active = tab.segment
 			? pathname === href || pathname.startsWith(`${href}/`)
 			: pathname === basePath;
-		return { ...tab, active, href };
+		return { active, href, label: tab.label, more: tab.more };
 	});
-	const activeHref = tabs.find((tab) => tab.active)?.href;
+	const primary = tabs.filter((tab) => !tab.more);
+	const overflow = tabs.filter((tab) => tab.more);
+	const activeHref = primary.find((tab) => tab.active)?.href;
 
-	// Keep the active tab visible on narrow screens (e.g. deep links to Assistant).
+	// Keep the active tab visible on narrow screens.
 	useEffect(() => {
 		const el = scrollerRef.current;
 		const active = activeHref
@@ -108,48 +182,30 @@ export function PanelNav() {
 		>
 			<nav
 				aria-label="Server panel"
-				className="overflow-x-auto px-4 [scrollbar-width:none] sm:px-0 [&::-webkit-scrollbar]:hidden"
+				className="scroll-px-4 overflow-x-auto px-4 [scrollbar-width:none] sm:px-0 [&::-webkit-scrollbar]:hidden"
 				onScroll={update}
 				ref={scrollerRef}
+				style={{ maskImage: edgeMask(edges) }}
 			>
-				<ul className="flex min-w-max gap-0.5">
-					{tabs.map(({ active, href, ...tab }) => {
-						const Icon = tab.icon;
-						return (
-							<li key={tab.label}>
-								<GuardedLink
-									aria-current={active ? "page" : undefined}
-									className={cn(
-										"group relative flex h-11 items-center px-0.5 text-[13px] text-muted-foreground outline-none transition-colors hover:text-foreground",
-										active &&
-											"text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground"
-									)}
-									href={href}
-								>
-									<span className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 transition-colors group-hover:bg-foreground/[0.06] group-focus-visible:ring-2 group-focus-visible:ring-ring">
-										<Icon className="size-3.5 opacity-70" />
-										{tab.label}
-									</span>
-								</GuardedLink>
-							</li>
-						);
-					})}
+				<ul className="flex min-w-max gap-6">
+					{primary.map((tab) => (
+						<li key={tab.label}>
+							<GuardedLink
+								aria-current={tab.active ? "page" : undefined}
+								className={cn(TAB_LINK, tab.active && ACTIVE_UNDERLINE)}
+								href={tab.href}
+							>
+								{tab.label}
+							</GuardedLink>
+						</li>
+					))}
+					{overflow.length > 0 ? (
+						<li>
+							<MoreTabs tabs={overflow} />
+						</li>
+					) : null}
 				</ul>
 			</nav>
-			<div
-				aria-hidden
-				className={cn(
-					"pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-background to-transparent transition-opacity",
-					edges.start ? "opacity-100" : "opacity-0"
-				)}
-			/>
-			<div
-				aria-hidden
-				className={cn(
-					"pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-background to-transparent transition-opacity",
-					edges.end ? "opacity-100" : "opacity-0"
-				)}
-			/>
 		</div>
 	);
 }

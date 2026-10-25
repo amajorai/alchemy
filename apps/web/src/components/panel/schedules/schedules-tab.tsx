@@ -18,31 +18,14 @@ import {
 import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
 import {
-	Card,
-	CardAction,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@alchemy/ui/components/card";
-import {
 	Collapsible,
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "@alchemy/ui/components/collapsible";
-import {
-	Empty,
-	EmptyContent,
-	EmptyDescription,
-	EmptyHeader,
-	EmptyMedia,
-	EmptyTitle,
-} from "@alchemy/ui/components/empty";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { Switch } from "@alchemy/ui/components/switch";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	CalendarClock,
 	ChevronRight,
 	Loader2,
 	Pencil,
@@ -184,7 +167,7 @@ function ScheduleItem({
 		: schedule.enabled;
 
 	return (
-		<li className="grid gap-3 py-4 first:pt-0 last:pb-0">
+		<li className="grid gap-3 py-4">
 			<div className="flex flex-col gap-3 sm:flex-row sm:items-start">
 				<div className="min-w-0 flex-1 space-y-1">
 					<p className="flex items-center gap-2 font-medium text-sm">
@@ -354,28 +337,19 @@ function SchedulesPanel() {
 		);
 	} else if (schedules.length === 0) {
 		body = (
-			<Empty className="border border-dashed py-12">
-				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<CalendarClock />
-					</EmptyMedia>
-					<EmptyTitle>No schedules yet</EmptyTitle>
-					<EmptyDescription>
-						Automate nightly restarts with a warning, backups before updates, or
-						hibernating overnight.
-					</EmptyDescription>
-				</EmptyHeader>
-				<EmptyContent className="max-w-2xl gap-4">
-					<Button onClick={openNew}>
-						<Plus /> New schedule
-					</Button>
-					<TemplateList onPick={onTemplate} options={templates} />
-				</EmptyContent>
-			</Empty>
+			<div className="space-y-8">
+				<div>
+					<p className="font-medium text-sm">No schedules yet</p>
+					<p className="mt-1 text-muted-foreground text-sm">
+						Automate restarts, backups and overnight hibernation.
+					</p>
+				</div>
+				<TemplateList onPick={onTemplate} options={templates} />
+			</div>
 		);
 	} else {
 		body = (
-			<ul className="divide-y">
+			<ul className="divide-y border-y">
 				{schedules.map((schedule) => (
 					<ScheduleItem
 						key={schedule.id}
@@ -389,21 +363,21 @@ function SchedulesPanel() {
 	}
 
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Schedules</CardTitle>
-				<CardDescription>
-					Run power actions, commands, backups and hibernation on a timer. Times
-					use each schedule's time zone. {schedules.length}/
-					{MAX_SCHEDULES_PER_SERVER} used.
-				</CardDescription>
-				<CardAction>
-					<Button disabled={full} onClick={openNew} size="sm">
-						<Plus /> New schedule
-					</Button>
-				</CardAction>
-			</CardHeader>
-			<CardContent className="py-4">{body}</CardContent>
+		<section aria-labelledby="schedules-heading" className="space-y-6">
+			<div className="flex items-center justify-between gap-3">
+				<div>
+					<h2 className="font-medium text-base" id="schedules-heading">
+						Schedules
+					</h2>
+					<p className="text-muted-foreground text-sm tabular-nums">
+						{schedules.length} of {MAX_SCHEDULES_PER_SERVER} used
+					</p>
+				</div>
+				<Button disabled={full} onClick={openNew} size="sm">
+					<Plus /> New schedule
+				</Button>
+			</div>
+			{body}
 			{editor ? (
 				<ScheduleEditor
 					key={editor.schedule?.id ?? editor.template?.id ?? "new"}
@@ -431,7 +405,7 @@ function SchedulesPanel() {
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
-		</Card>
+		</section>
 	);
 }
 

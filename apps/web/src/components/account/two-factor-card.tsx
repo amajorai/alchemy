@@ -6,7 +6,6 @@ import {
 	AlertDescription,
 	AlertTitle,
 } from "@alchemy/ui/components/alert";
-import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
 import {
 	Card,
@@ -230,7 +229,7 @@ function TotpQr({ uri }: { uri: string }) {
 	return (
 		<svg
 			aria-labelledby={titleId}
-			className="size-44 rounded-lg"
+			className="size-44 rounded-md"
 			role="img"
 			shapeRendering="crispEdges"
 			viewBox={`0 0 ${qr.size} ${qr.size}`}
@@ -416,14 +415,10 @@ export function TwoFactorCard() {
 		const low = remaining !== null && remaining <= LOW_BACKUP_CODES;
 		body = (
 			<div className="grid gap-3">
-				<div className="flex flex-wrap items-center gap-2 text-sm">
-					<Badge variant="secondary">
-						<ShieldCheck /> On
-					</Badge>
-					<span className="text-muted-foreground">
-						Authenticator app · {backupCodesRemainingLabel(remaining)}
-					</span>
-				</div>
+				<p className="text-muted-foreground text-sm">
+					<span className="text-foreground">Two-factor is on</span> ·
+					Authenticator app · {backupCodesRemainingLabel(remaining)}
+				</p>
 				{low ? (
 					<Alert>
 						<ShieldAlert />
@@ -438,21 +433,16 @@ export function TwoFactorCard() {
 		);
 	} else {
 		body = (
-			<div className="flex flex-wrap items-center gap-2 text-sm">
-				<Badge variant="outline">
-					<ShieldOff /> Off
-				</Badge>
-				<span className="text-muted-foreground">
-					Add a code from your phone to every sign-in.
-				</span>
-			</div>
+			<p className="text-muted-foreground text-sm">
+				Two-factor is off. Add a code from your phone to every sign-in.
+			</p>
 		);
 	}
 
 	let footer: React.ReactNode = null;
 	if (security?.twoFactorEnabled) {
 		footer = (
-			<CardFooter className="justify-between gap-2">
+			<CardFooter className="gap-2">
 				<Button onClick={startDisable} variant="ghost">
 					<ShieldOff /> Turn off
 				</Button>
@@ -463,7 +453,7 @@ export function TwoFactorCard() {
 		);
 	} else if (security) {
 		footer = (
-			<CardFooter className="justify-end">
+			<CardFooter>
 				<Button onClick={startEnable}>
 					<ShieldCheck /> Turn on two-factor
 				</Button>
@@ -472,15 +462,14 @@ export function TwoFactorCard() {
 	}
 
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>Two-factor authentication</CardTitle>
 				<CardDescription>
-					Protect your account with a code from an authenticator app. API keys
-					keep working: they are created from a signed-in session.
+					Protect your account with a code from an authenticator app.
 				</CardDescription>
 			</CardHeader>
-			<CardContent className="py-4">{body}</CardContent>
+			<CardContent>{body}</CardContent>
 			{footer}
 			<Dialog
 				disablePointerDismissal={isCodesStep}

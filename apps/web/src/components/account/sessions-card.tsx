@@ -11,7 +11,6 @@ import {
 	AlertDialogHeader,
 	AlertDialogTitle,
 } from "@alchemy/ui/components/alert-dialog";
-import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
 import {
 	Card,
@@ -60,13 +59,16 @@ function SessionItem({
 	const revoke = useCallback(() => onRevoke(row), [onRevoke, row]);
 	return (
 		<li className="flex items-center gap-3 py-3">
-			<div className="flex size-8 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
-				<Icon aria-hidden className="size-4" />
-			</div>
+			<Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
 			<div className="min-w-0 flex-1">
-				<p className="flex flex-wrap items-center gap-2 text-sm">
-					<span className="truncate">{row.device}</span>
-					{row.current ? <Badge variant="secondary">This device</Badge> : null}
+				<p className="truncate text-sm">
+					{row.device}
+					{row.current ? (
+						<span className="text-muted-foreground">
+							{" · "}
+							<span>This device</span>
+						</span>
+					) : null}
 				</p>
 				<p className="text-muted-foreground text-xs">
 					<span className="font-mono">{row.ip}</span>
@@ -195,7 +197,7 @@ export function SessionsCard() {
 		);
 	} else {
 		body = (
-			<ul aria-label="Signed-in sessions" className="divide-y">
+			<ul aria-label="Signed-in sessions" className="divide-y border-y">
 				{rows.map((row) => (
 					<SessionItem
 						key={row.id}
@@ -209,7 +211,7 @@ export function SessionsCard() {
 	}
 
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>Sessions</CardTitle>
 				<CardDescription>

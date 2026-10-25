@@ -12,7 +12,7 @@ import {
 } from "@alchemy/ui/components/card";
 import { Label } from "@alchemy/ui/components/label";
 import { Switch } from "@alchemy/ui/components/switch";
-import { ExternalLink, Loader2, Radio } from "lucide-react";
+import { ExternalLink, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useId, useState } from "react";
 
@@ -88,7 +88,9 @@ function EmbedCode({ label, name }: { label: string; name: string }) {
 				{ code: html, title: "HTML" },
 			].map((item) => (
 				<div className="grid gap-1" key={item.title}>
-					<span className="label-caps">{item.title}</span>
+					<span className="text-[13px] text-muted-foreground">
+						{item.title}
+					</span>
 					<div className="flex items-start gap-1 rounded-md border px-2 py-1.5">
 						<code className="min-w-0 flex-1 break-all font-mono text-xs">
 							{item.code}
@@ -137,9 +139,7 @@ export function PublicStatusCard() {
 	return (
 		<Card>
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<Radio className="size-4 text-muted-foreground" /> Public status page
-				</CardTitle>
+				<CardTitle>Public status page</CardTitle>
 				<CardDescription>
 					Share a page showing whether the server is up and who is online.
 					Nothing private (owner, plan, server ID) is shown.

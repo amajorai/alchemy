@@ -34,12 +34,10 @@ export function ChoiceCard({
 	return (
 		<label
 			className={cn(
-				"relative flex cursor-pointer flex-col rounded-xl border bg-background p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-background",
-				checked
-					? "border-foreground bg-foreground/[0.03] ring-1 ring-foreground"
-					: "hover:border-foreground/25 hover:bg-foreground/[0.02]",
+				"relative flex cursor-pointer items-start gap-3 rounded-md border bg-background p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-background",
+				checked ? "border-foreground" : "hover:border-foreground/30",
 				disabled &&
-					"cursor-not-allowed border-dashed bg-transparent text-muted-foreground hover:border-border hover:bg-transparent",
+					"cursor-not-allowed text-muted-foreground hover:border-border",
 				className
 			)}
 			data-checked={checked || undefined}
@@ -54,20 +52,25 @@ export function ChoiceCard({
 				type="radio"
 				value={value}
 			/>
-			{checked ? (
-				<span className="absolute top-3 right-3 flex size-5 items-center justify-center rounded-full bg-foreground text-background">
-					<Check className="size-3" strokeWidth={3} />
-				</span>
-			) : null}
-			{children}
-			{reason ? (
-				<span
-					className="mt-2 text-amber-600 text-xs dark:text-amber-400"
-					id={reasonId}
-				>
-					{reason}
-				</span>
-			) : null}
+			<span
+				aria-hidden
+				className={cn(
+					"mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border",
+					checked
+						? "border-foreground bg-foreground text-background"
+						: "border-border"
+				)}
+			>
+				{checked ? <Check className="size-3" strokeWidth={3} /> : null}
+			</span>
+			<span className="flex min-w-0 flex-1 flex-col">
+				{children}
+				{reason ? (
+					<span className="mt-2 text-muted-foreground text-xs" id={reasonId}>
+						{reason}
+					</span>
+				) : null}
+			</span>
 		</label>
 	);
 }

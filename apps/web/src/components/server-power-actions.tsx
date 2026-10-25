@@ -17,7 +17,7 @@ import { trialHoursUsedUp } from "@/lib/trial";
 export type QuickAction = "start" | "stop" | "restart" | "wake";
 
 const ACTIONS = {
-	restart: { icon: RotateCw, label: "Restart", variant: "ghost" },
+	restart: { icon: RotateCw, label: "Restart", variant: "outline" },
 	start: { icon: Play, label: "Start", variant: "default" },
 	stop: { icon: Power, label: "Stop", variant: "outline" },
 	wake: { icon: Sunrise, label: "Wake", variant: "default" },

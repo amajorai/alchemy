@@ -16,7 +16,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
@@ -139,7 +138,7 @@ function ModrinthSection() {
 		);
 	}
 	if (query.isPending) {
-		return <Skeleton className="h-64 w-full rounded-xl" />;
+		return <Skeleton className="h-64 w-full rounded-md" />;
 	}
 	if (query.isError) {
 		return (
@@ -211,7 +210,7 @@ function ModpackCard() {
 			variables={variables}
 		>
 			<p className="flex items-start gap-1.5 text-muted-foreground text-xs">
-				<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+				<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
 				{active
 					? "This server runs a modpack. Changing the pack or switching the server type rebuilds the server files; back up your world first."
 					: "Switching the server type to a modpack type rebuilds the server files; back up your world first."}
@@ -267,11 +266,8 @@ function ModsContent() {
 		return <WorkshopCard />;
 	}
 	return (
-		<Empty className="rounded-xl border border-dashed py-16">
+		<Empty className="py-16">
 			<EmptyHeader>
-				<EmptyMedia variant="icon">
-					<Puzzle />
-				</EmptyMedia>
 				<EmptyTitle>No mod support for {game.shortName} yet</EmptyTitle>
 				<EmptyDescription>
 					Add-ons can still be uploaded through the Files tab.

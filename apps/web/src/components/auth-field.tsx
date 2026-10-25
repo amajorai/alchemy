@@ -88,12 +88,12 @@ export function AuthField({
 				) : null}
 			</div>
 			{hint ? (
-				<p className="text-muted-foreground text-xs" id={hintId}>
+				<p className="text-[13px] text-muted-foreground" id={hintId}>
 					{hint}
 				</p>
 			) : null}
 			{errors.length ? (
-				<p className="text-destructive text-xs" id={errorId}>
+				<p className="text-[13px] text-destructive" id={errorId}>
 					{errors.join(". ")}
 				</p>
 			) : null}
@@ -108,7 +108,7 @@ export function FormError({ message }: { message: string | null }) {
 	}
 	return (
 		<div
-			className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive text-sm"
+			className="rounded-md bg-destructive/10 px-3 py-2 text-destructive text-sm"
 			role="alert"
 		>
 			{message}

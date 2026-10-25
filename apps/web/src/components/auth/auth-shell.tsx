@@ -21,7 +21,7 @@ export function AuthShell({
 		<div className="px-4 pb-16">
 			<div className="mx-auto mt-16 w-full max-w-sm">
 				<LogoMark className="mx-auto mb-8 size-7" />
-				<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.04em]">
+				<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.03em]">
 					{title}
 				</h1>
 				{description ? (

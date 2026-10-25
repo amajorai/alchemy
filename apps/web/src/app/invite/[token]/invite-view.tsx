@@ -5,16 +5,7 @@ import type { InvitePreview } from "@alchemy/shared/permissions";
 import { Button } from "@alchemy/ui/components/button";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-	AlertTriangle,
-	ArrowRight,
-	Ban,
-	Check,
-	Clock,
-	Loader2,
-	LogIn,
-	MailX,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useState } from "react";
@@ -46,25 +37,20 @@ function Frame({ children }: { children: ReactNode }) {
 }
 
 function Notice({
-	icon,
 	title,
 	children,
 	action,
 }: {
-	icon: ReactNode;
 	title: string;
 	children: ReactNode;
 	action?: ReactNode;
 }) {
 	return (
 		<Frame>
-			<div className="flex flex-col items-center gap-4 rounded-xl border px-6 py-12 text-center">
-				<span className="flex size-12 items-center justify-center rounded-full border text-muted-foreground">
-					{icon}
-				</span>
-				<h1 className="font-semibold text-xl tracking-[-0.03em]">{title}</h1>
+			<div className="flex flex-col items-center gap-3 text-center">
+				<h1 className="font-semibold text-2xl tracking-[-0.03em]">{title}</h1>
 				<div className="max-w-sm text-muted-foreground text-sm">{children}</div>
-				{action}
+				{action ? <div className="mt-3">{action}</div> : null}
 			</div>
 		</Frame>
 	);
@@ -92,34 +78,30 @@ function PreviewCard({
 	const game = getGame(preview.gameId);
 	return (
 		<Frame>
-			<p className="label-caps text-center">Invitation</p>
-			<div className="mt-4 rounded-xl border">
-				<div className="flex items-center gap-3 border-b p-5">
+			<div>
+				<p className="text-[13px] text-muted-foreground">Invitation</p>
+				<h1 className="mt-1 truncate font-semibold text-2xl tracking-[-0.03em]">
+					{preview.serverName}
+				</h1>
+				<p className="mt-1 flex items-center gap-1.5 truncate text-[13px] text-muted-foreground">
 					{KNOWN_GAMES.has(preview.gameId) ? (
-						<GameIcon className="size-12" gameId={preview.gameId as GameId} />
+						<GameIcon className="size-4" gameId={preview.gameId as GameId} />
 					) : null}
-					<div className="min-w-0">
-						<h1 className="truncate font-semibold text-lg tracking-[-0.03em]">
-							{preview.serverName}
-						</h1>
-						<p className="truncate text-muted-foreground text-xs">
-							{game?.name ?? preview.gameId} · invited by {preview.invitedBy}
-						</p>
-					</div>
-				</div>
-				<div className="grid gap-3 p-5 text-sm">
+					{game?.name ?? preview.gameId} · invited by {preview.invitedBy}
+				</p>
+				<div className="mt-6 grid gap-3 border-t pt-6 text-sm">
 					<p className="text-muted-foreground">
 						{preview.invitedBy} invited{" "}
 						<span className="font-medium text-foreground">{preview.email}</span>{" "}
 						to help manage this server. You'll be able to:
 					</p>
 					<PermissionChips permissions={preview.permissions} />
-					<p className="text-muted-foreground text-xs">
+					<p className="text-[13px] text-muted-foreground">
 						Expires {formatAgo(preview.expiresAt)}. Billing and deleting the
 						server stay with the owner.
 					</p>
 				</div>
-				<div className="flex flex-wrap items-center justify-end gap-2 border-t p-4">
+				<div className="mt-6 flex flex-wrap items-center justify-end gap-2 border-t pt-4">
 					{children}
 				</div>
 			</div>
@@ -135,10 +117,9 @@ function SignedOut({ token }: { token: string }) {
 					nativeButton={false}
 					render={<Link href={routes.login(routes.invite(token))} />}
 				>
-					<LogIn /> Sign in to continue
+					Sign in to continue
 				</Button>
 			}
-			icon={<LogIn className="size-5" />}
 			title="You've been invited to a server"
 		>
 			Sign in or create an account with the email address the invitation was
@@ -153,7 +134,6 @@ function InvalidInvite({ error }: { error: unknown }) {
 		return (
 			<Notice
 				action={<DashboardLink />}
-				icon={<Clock className="size-5" />}
 				title="This invitation is no longer valid"
 			>
 				It expired or was revoked. Ask the server owner to send a new one.
@@ -162,22 +142,14 @@ function InvalidInvite({ error }: { error: unknown }) {
 	}
 	if (status === 404) {
 		return (
-			<Notice
-				action={<DashboardLink />}
-				icon={<MailX className="size-5" />}
-				title="Invitation not found"
-			>
+			<Notice action={<DashboardLink />} title="Invitation not found">
 				The link may be incomplete. Copy the whole link from the message you
 				received, or ask the owner for a new one.
 			</Notice>
 		);
 	}
 	return (
-		<Notice
-			action={<DashboardLink />}
-			icon={<AlertTriangle className="size-5" />}
-			title="Couldn't load the invitation"
-		>
+		<Notice action={<DashboardLink />} title="Couldn't load the invitation">
 			{errorMessage(error)}
 		</Notice>
 	);
@@ -192,11 +164,7 @@ function StateNotice({
 }) {
 	if (state === "accepted") {
 		return (
-			<Notice
-				action={<DashboardLink />}
-				icon={<Check className="size-5" />}
-				title="Invitation already accepted"
-			>
+			<Notice action={<DashboardLink />} title="Invitation already accepted">
 				{preview.serverName} is on your dashboard if you accepted it with this
 				account.
 			</Notice>
@@ -204,21 +172,13 @@ function StateNotice({
 	}
 	if (state === "revoked") {
 		return (
-			<Notice
-				action={<DashboardLink />}
-				icon={<Ban className="size-5" />}
-				title="This invitation was revoked"
-			>
+			<Notice action={<DashboardLink />} title="This invitation was revoked">
 				{preview.invitedBy} withdrew the invitation to {preview.serverName}.
 			</Notice>
 		);
 	}
 	return (
-		<Notice
-			action={<DashboardLink />}
-			icon={<Clock className="size-5" />}
-			title="This invitation has expired"
-		>
+		<Notice action={<DashboardLink />} title="This invitation has expired">
 			Invitations are valid for 7 days. Ask {preview.invitedBy} to invite you
 			again.
 		</Notice>
@@ -264,12 +224,11 @@ function AcceptActions({
 	if (state === "wrong_email") {
 		return (
 			<>
-				<p className="mr-auto flex items-start gap-1.5 text-amber-500 text-xs">
-					<AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+				<p className="mr-auto text-[13px] text-muted-foreground">
 					This invite was sent to a different email.
 				</p>
 				<Button disabled={switching} onClick={switchAccount} variant="outline">
-					{switching ? <Loader2 className="animate-spin" /> : <LogIn />}
+					{switching ? <Loader2 className="animate-spin" /> : null}
 					Switch account
 				</Button>
 			</>
@@ -286,7 +245,7 @@ function AcceptActions({
 			</Button>
 			<Button disabled={accept.isPending} onClick={onAccept}>
 				{accept.isPending ? <Loader2 className="animate-spin" /> : null}
-				Accept invitation <ArrowRight />
+				Accept invitation
 			</Button>
 		</>
 	);
@@ -306,7 +265,7 @@ export function InviteView({ token }: { token: string }) {
 	if (sessionPending || (signedIn && preview.isPending)) {
 		return (
 			<Frame>
-				<Skeleton className="h-72 w-full rounded-xl" />
+				<Skeleton className="h-72 w-full rounded-md" />
 			</Frame>
 		);
 	}

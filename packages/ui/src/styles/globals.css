@@ -7,9 +7,10 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+	/* Light mirrors dark: white canvas, #fafafa surfaces, hairline #ebebeb borders. */
 	--background: oklch(1 0 0);
 	--foreground: oklch(0.145 0 0);
-	--card: oklch(1 0 0);
+	--card: oklch(0.985 0 0);
 	--card-foreground: oklch(0.145 0 0);
 	--popover: oklch(1 0 0);
 	--popover-foreground: oklch(0.145 0 0);
@@ -18,11 +19,11 @@
 	--secondary: oklch(0.97 0 0);
 	--secondary-foreground: oklch(0.205 0 0);
 	--muted: oklch(0.97 0 0);
-	--muted-foreground: oklch(0.556 0 0);
-	--accent: oklch(0.97 0 0);
-	--accent-foreground: oklch(0.205 0 0);
+	--muted-foreground: oklch(0.52 0 0);
+	--accent: oklch(0.96 0 0);
+	--accent-foreground: oklch(0.145 0 0);
 	--destructive: oklch(0.58 0.22 27);
-	--border: oklch(0.92 0 0);
+	--border: oklch(0.93 0 0);
 	--input: oklch(0.9 0 0);
 	--ring: oklch(0.35 0 0);
 	--chart-1: oklch(0.145 0 0);
@@ -37,33 +38,34 @@
 	--sidebar-foreground: oklch(0.145 0 0);
 	--sidebar-primary: oklch(0.205 0 0);
 	--sidebar-primary-foreground: oklch(0.985 0 0);
-	--sidebar-accent: oklch(0.97 0 0);
-	--sidebar-accent-foreground: oklch(0.205 0 0);
-	--sidebar-border: oklch(0.922 0 0);
+	--sidebar-accent: oklch(0.96 0 0);
+	--sidebar-accent-foreground: oklch(0.145 0 0);
+	--sidebar-border: oklch(0.93 0 0);
 	--sidebar-ring: oklch(0.708 0 0);
 }
 
 .dark {
-	/* Vercel / X inspired: pure black canvas, hairline borders, white primary */
+	/* Vercel / X: #000 canvas, #0a0a0a surfaces, #1f1f1f hairlines,
+	   #ededed text, #a1a1a1 muted, white is the only accent. */
 	--background: oklch(0 0 0);
-	--foreground: oklch(0.985 0 0);
-	--card: oklch(0.145 0 0 / 0%);
-	--card-foreground: oklch(0.985 0 0);
+	--foreground: oklch(0.948 0 0);
+	--card: oklch(0.145 0 0);
+	--card-foreground: oklch(0.948 0 0);
 	--popover: oklch(0.145 0 0);
-	--popover-foreground: oklch(0.985 0 0);
-	--primary: oklch(1 0 0);
+	--popover-foreground: oklch(0.948 0 0);
+	--primary: oklch(0.948 0 0);
 	--primary-foreground: oklch(0 0 0);
 	--secondary: oklch(0.2 0 0);
-	--secondary-foreground: oklch(0.985 0 0);
-	--muted: oklch(0.16 0 0);
-	--muted-foreground: oklch(0.64 0 0);
+	--secondary-foreground: oklch(0.948 0 0);
+	--muted: oklch(0.18 0 0);
+	--muted-foreground: oklch(0.715 0 0);
 	--accent: oklch(0.2 0 0);
-	--accent-foreground: oklch(0.985 0 0);
+	--accent-foreground: oklch(0.948 0 0);
 	--destructive: oklch(0.65 0.22 25);
-	--border: oklch(1 0 0 / 12%);
-	--input: oklch(1 0 0 / 14%);
-	--ring: oklch(1 0 0 / 75%);
-	--chart-1: oklch(0.985 0 0);
+	--border: oklch(0.235 0 0);
+	--input: oklch(0.27 0 0);
+	--ring: oklch(1 0 0 / 70%);
+	--chart-1: oklch(0.948 0 0);
 	--chart-2: oklch(0.7 0 0);
 	--chart-3: oklch(0.5 0 0);
 	--chart-4: oklch(0.38 0 0);
@@ -71,17 +73,18 @@
 	--success: oklch(0.72 0.17 150);
 	--warning: oklch(0.8 0.15 80);
 	--sidebar: oklch(0 0 0);
-	--sidebar-foreground: oklch(0.985 0 0);
-	--sidebar-primary: oklch(1 0 0);
+	--sidebar-foreground: oklch(0.948 0 0);
+	--sidebar-primary: oklch(0.948 0 0);
 	--sidebar-primary-foreground: oklch(0 0 0);
 	--sidebar-accent: oklch(0.18 0 0);
-	--sidebar-accent-foreground: oklch(0.985 0 0);
-	--sidebar-border: oklch(1 0 0 / 12%);
+	--sidebar-accent-foreground: oklch(0.948 0 0);
+	--sidebar-border: oklch(0.235 0 0);
 	--sidebar-ring: oklch(1 0 0 / 40%);
 }
 
 @theme inline {
-	--font-sans: "Inter Variable", sans-serif;
+	--font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+	--font-mono: "Geist Mono", ui-monospace, monospace;
 	--color-sidebar-ring: var(--sidebar-ring);
 	--color-sidebar-border: var(--sidebar-border);
 	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);

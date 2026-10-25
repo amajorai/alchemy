@@ -30,6 +30,13 @@ import { authClient } from "@/lib/auth-client";
 import { routes } from "@/lib/routes";
 import { useAccount, useBillingEnabled, useFeatures } from "@/lib/use-billing";
 
+const AUTH_ROUTES = [
+	"/login",
+	"/sign-in",
+	"/forgot-password",
+	"/reset-password",
+] as const;
+
 export default function UserMenu() {
 	const router = useRouter();
 	const pathname = usePathname();
@@ -66,12 +73,15 @@ export default function UserMenu() {
 	}
 
 	if (!session) {
+		// No "Sign in" link while already on a sign-in or password page.
+		if (AUTH_ROUTES.some((route) => pathname.startsWith(route))) {
+			return null;
+		}
 		return (
 			<Link
 				className={buttonVariants({
-					className: "h-8 rounded-full px-3.5",
 					size: "sm",
-					variant: "outline",
+					variant: "ghost",
 				})}
 				href={routes.login(
 					pathname === "/" || pathname === "/login" ? undefined : pathname
@@ -95,17 +105,14 @@ export default function UserMenu() {
 				render={
 					<Button
 						aria-label="Account menu"
-						className="h-8 rounded-full pr-1 pl-1 sm:pr-3"
-						size="sm"
+						className="rounded-full"
+						size="icon-sm"
 						variant="ghost"
 					/>
 				}
 			>
-				<span className="flex size-6 items-center justify-center rounded-full border bg-foreground/[0.06] font-medium font-mono text-[10px] text-foreground">
+				<span className="flex size-7 items-center justify-center rounded-full bg-muted font-medium text-[11px] text-foreground">
 					{initials || "?"}
-				</span>
-				<span className="hidden max-w-32 truncate text-muted-foreground sm:inline">
-					{session.user.name}
 				</span>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="w-60">

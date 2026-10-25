@@ -34,7 +34,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -152,8 +151,8 @@ function WorldRow({
 						</Badge>
 					) : null}
 				</p>
-				<p className="truncate font-mono text-muted-foreground text-xs">
-					{world.path}
+				<p className="truncate text-muted-foreground text-xs tabular-nums">
+					<span className="font-mono">{world.path}</span>
 					{world.sizeBytes === null ? "" : ` · ${formatBytes(world.sizeBytes)}`}
 					{world.modifiedAt ? ` · played ${formatAgo(world.modifiedAt)}` : ""}
 					{world.seed ? ` · seed ${world.seed}` : ""}
@@ -426,7 +425,7 @@ function WorldsPanel() {
 		);
 	}
 	if (query.isPending) {
-		return <Skeleton className="h-48 rounded-xl" />;
+		return <Skeleton className="h-48 rounded-md" />;
 	}
 	if (query.isError) {
 		return (
@@ -457,9 +456,6 @@ function WorldsPanel() {
 				{data.worlds.length === 0 ? (
 					<Empty>
 						<EmptyHeader>
-							<EmptyMedia variant="icon">
-								<Globe2 />
-							</EmptyMedia>
 							<EmptyTitle>No worlds yet</EmptyTitle>
 							<EmptyDescription>
 								Start the server to generate one, or import a world archive.
@@ -495,11 +491,8 @@ export function WorldsTab() {
 	const { game } = usePanel();
 	if (!supportsWorlds(game.id)) {
 		return (
-			<Empty className="rounded-xl border border-dashed py-16">
+			<Empty className="py-16">
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<Globe2 />
-					</EmptyMedia>
 					<EmptyTitle>No world management for {game.shortName}</EmptyTitle>
 					<EmptyDescription>
 						Maps and saves can be managed in the Files tab.

@@ -53,7 +53,7 @@ export function BackupCodes({
 			</p>
 			<ul
 				aria-label="Backup codes"
-				className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-lg border bg-muted/30 px-4 py-3 font-mono text-sm"
+				className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-md border bg-muted/30 px-4 py-3 font-mono text-sm"
 			>
 				{codes.map((code) => (
 					<li key={code}>{code}</li>

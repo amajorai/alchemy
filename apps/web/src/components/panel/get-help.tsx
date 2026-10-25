@@ -29,8 +29,8 @@ import { useFeatures } from "@/lib/use-billing";
 
 import { usePanel } from "./panel-context";
 
-/** "Get help" (v5 H8): copy diagnostics, then reach a support channel. */
-export function GetHelp() {
+/** The "Get help" entries (v5 H8): copy diagnostics, then a support channel. */
+export function GetHelpMenuItems() {
 	const { server } = usePanel();
 	const channels = supportChannels(useFeatures());
 	const copy = useCallback(async () => {
@@ -57,50 +57,57 @@ export function GetHelp() {
 		}
 	}, [channels.email, server]);
 	return (
+		<DropdownMenuGroup>
+			<DropdownMenuItem onClick={copy}>
+				<ClipboardCopy /> Copy diagnostics
+			</DropdownMenuItem>
+			{channels.email ? (
+				<DropdownMenuItem onClick={email}>
+					<Mail /> Email support
+				</DropdownMenuItem>
+			) : null}
+			{channels.discordUrl ? (
+				<DropdownMenuItem
+					render={
+						<a
+							href={channels.discordUrl}
+							rel="noopener noreferrer"
+							target="_blank"
+						/>
+					}
+				>
+					<MessageCircle /> Discord
+				</DropdownMenuItem>
+			) : null}
+			{channels.troubleshootingUrl ? (
+				<DropdownMenuItem
+					render={
+						<a
+							href={channels.troubleshootingUrl}
+							rel="noopener noreferrer"
+							target="_blank"
+						/>
+					}
+				>
+					<BookOpen /> Troubleshooting guide
+				</DropdownMenuItem>
+			) : null}
+			<DropdownMenuItem render={<Link href={routes.support} />}>
+				<LifeBuoy /> Support page
+			</DropdownMenuItem>
+		</DropdownMenuGroup>
+	);
+}
+
+/** Standalone "Get help" menu, for states without the power actions menu. */
+export function GetHelp() {
+	return (
 		<DropdownMenu>
-			<DropdownMenuTrigger render={<Button size="sm" variant="ghost" />}>
+			<DropdownMenuTrigger render={<Button size="sm" variant="outline" />}>
 				<LifeBuoy /> Get help
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="w-60">
-				<DropdownMenuGroup>
-					<DropdownMenuItem onClick={copy}>
-						<ClipboardCopy /> Copy diagnostics
-					</DropdownMenuItem>
-					{channels.email ? (
-						<DropdownMenuItem onClick={email}>
-							<Mail /> Email support
-						</DropdownMenuItem>
-					) : null}
-					{channels.discordUrl ? (
-						<DropdownMenuItem
-							render={
-								<a
-									href={channels.discordUrl}
-									rel="noopener noreferrer"
-									target="_blank"
-								/>
-							}
-						>
-							<MessageCircle /> Discord
-						</DropdownMenuItem>
-					) : null}
-					{channels.troubleshootingUrl ? (
-						<DropdownMenuItem
-							render={
-								<a
-									href={channels.troubleshootingUrl}
-									rel="noopener noreferrer"
-									target="_blank"
-								/>
-							}
-						>
-							<BookOpen /> Troubleshooting guide
-						</DropdownMenuItem>
-					) : null}
-					<DropdownMenuItem render={<Link href={routes.support} />}>
-						<LifeBuoy /> Support page
-					</DropdownMenuItem>
-				</DropdownMenuGroup>
+				<GetHelpMenuItems />
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

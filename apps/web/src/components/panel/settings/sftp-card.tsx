@@ -14,7 +14,7 @@ import { Label } from "@alchemy/ui/components/label";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { Switch } from "@alchemy/ui/components/switch";
 import { useQuery } from "@tanstack/react-query";
-import { HardDriveUpload, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useId } from "react";
 
@@ -134,9 +134,7 @@ export function SftpCard() {
 	return (
 		<Card>
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<HardDriveUpload className="size-4 text-muted-foreground" /> SFTP
-				</CardTitle>
+				<CardTitle>SFTP</CardTitle>
 				<CardDescription>
 					Transfer files with your own SFTP client, as fast as your connection
 					allows.

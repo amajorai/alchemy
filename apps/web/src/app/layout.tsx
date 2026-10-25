@@ -62,7 +62,7 @@ export default function RootLayout({
 					>
 						Skip to content
 					</a>
-					<div className="grid min-h-svh grid-rows-[auto_1fr]">
+					<div className="grid min-h-svh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr]">
 						<Header />
 						<main
 							className="flex min-w-0 flex-col outline-none"

@@ -64,7 +64,7 @@ function ModRow({
 	return (
 		<li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center">
 			<div className="flex min-w-0 flex-1 items-center gap-3">
-				<span className="flex size-8 shrink-0 items-center justify-center rounded-md border text-muted-foreground">
+				<span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
 					<Package className="size-4" />
 				</span>
 				<div className="min-w-0">
@@ -89,9 +89,9 @@ function ModRow({
 							</Badge>
 						) : null}
 					</p>
-					<p className="truncate font-mono text-[11px] text-muted-foreground">
-						{mod.path} · {formatBytes(mod.sizeBytes)} · modified{" "}
-						{formatAgo(mod.modifiedAt)}
+					<p className="truncate text-muted-foreground text-xs tabular-nums">
+						<span className="font-mono">{mod.path}</span> ·{" "}
+						{formatBytes(mod.sizeBytes)} · modified {formatAgo(mod.modifiedAt)}
 					</p>
 				</div>
 			</div>
@@ -153,7 +153,7 @@ export function InstalledMods({
 			<CardHeader>
 				<CardTitle>
 					Installed {kind}
-					<span className="ml-2 font-mono font-normal text-muted-foreground text-xs">
+					<span className="ml-2 font-normal text-muted-foreground text-sm tabular-nums">
 						{mods.length}
 					</span>
 				</CardTitle>

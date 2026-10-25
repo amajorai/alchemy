@@ -1,14 +1,6 @@
 "use client";
 
-import { buttonVariants } from "@alchemy/ui/components/button";
-import { cn } from "@alchemy/ui/lib/utils";
-import {
-	Activity,
-	BookOpen,
-	ExternalLink,
-	Mail,
-	MessageCircle,
-} from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 
 import { StatusLink } from "@/components/status/status-link";
@@ -48,72 +40,73 @@ const TROUBLESHOOTING = [
 	},
 ] as const;
 
+const ROW =
+	"flex items-center justify-between gap-3 py-3 text-sm transition-colors hover:text-muted-foreground";
+
 export function SupportView() {
 	const channels = supportChannels(useFeatures());
 	return (
-		<div className="mx-auto w-full max-w-4xl px-4 py-12 sm:px-6 sm:py-16">
-			<h1 className="font-semibold text-3xl tracking-[-0.04em]">Support</h1>
-			<p className="mt-2 max-w-2xl text-muted-foreground">
-				On a server page, use <strong className="font-medium">Get help</strong>{" "}
-				to copy a diagnostics block and include it in your message. It contains
-				identifiers only, never passwords or tokens.
+		<div className="mx-auto w-full max-w-3xl px-4 py-12 sm:px-6 sm:py-16">
+			<h1 className="font-semibold text-3xl tracking-[-0.03em]">Support</h1>
+			<p className="mt-2 text-muted-foreground text-sm">
+				Use <strong className="font-medium text-foreground">Get help</strong> on
+				a server page to copy a diagnostics block for your message.
 			</p>
 
-			<div className="mt-8 grid gap-3 sm:grid-cols-2">
+			<ul className="mt-8 divide-y border-y">
 				{channels.email ? (
-					<a
-						className={cn(
-							buttonVariants({ variant: "outline" }),
-							"h-auto justify-start p-4"
-						)}
-						href={`mailto:${channels.email}`}
-					>
-						<Mail /> Email {channels.email}
-					</a>
+					<li>
+						<a className={ROW} href={`mailto:${channels.email}`}>
+							Email
+							<span className="text-muted-foreground">{channels.email}</span>
+						</a>
+					</li>
 				) : null}
 				{channels.discordUrl ? (
-					<a
-						className={cn(
-							buttonVariants({ variant: "outline" }),
-							"h-auto justify-start p-4"
-						)}
-						href={channels.discordUrl}
-						rel="noopener noreferrer"
-						target="_blank"
-					>
-						<MessageCircle /> Community Discord
-						<ExternalLink aria-hidden className="ml-auto size-3.5" />
-					</a>
+					<li>
+						<a
+							className={ROW}
+							href={channels.discordUrl}
+							rel="noopener noreferrer"
+							target="_blank"
+						>
+							Community Discord
+							<ArrowUpRight
+								aria-hidden
+								className="size-4 text-muted-foreground"
+							/>
+						</a>
+					</li>
 				) : null}
-				<StatusLink
-					className={cn(
-						buttonVariants({ variant: "outline" }),
-						"h-auto justify-start p-4"
-					)}
-				>
-					<Activity /> Platform status
-					{channels.statusPageUrl ? (
-						<ExternalLink aria-hidden className="ml-auto size-3.5" />
-					) : null}
-				</StatusLink>
+				<li>
+					<StatusLink className={ROW}>
+						Platform status
+						<ArrowUpRight
+							aria-hidden
+							className="size-4 text-muted-foreground"
+						/>
+					</StatusLink>
+				</li>
 				{channels.troubleshootingUrl ? (
-					<a
-						className={cn(
-							buttonVariants({ variant: "outline" }),
-							"h-auto justify-start p-4"
-						)}
-						href={channels.troubleshootingUrl}
-						rel="noopener noreferrer"
-						target="_blank"
-					>
-						<BookOpen /> Troubleshooting guide
-						<ExternalLink aria-hidden className="ml-auto size-3.5" />
-					</a>
+					<li>
+						<a
+							className={ROW}
+							href={channels.troubleshootingUrl}
+							rel="noopener noreferrer"
+							target="_blank"
+						>
+							Troubleshooting guide
+							<ArrowUpRight
+								aria-hidden
+								className="size-4 text-muted-foreground"
+							/>
+						</a>
+					</li>
 				) : null}
-			</div>
+			</ul>
 			{hasContactChannel(channels) ? null : (
-				<p className="mt-4 text-muted-foreground text-sm">
-					Contact details for this deployment are listed in the{" "}
+				<p className="mt-3 text-[13px] text-muted-foreground">
+					Contact details are listed in the{" "}
 					<Link
 						className="underline underline-offset-2"
 						href={routes.legal("terms")}
@@ -124,19 +117,17 @@ export function SupportView() {
 				</p>
 			)}
 
-			<h2 className="mt-14 font-semibold text-xl tracking-[-0.03em]">
+			<h2 className="mt-12 font-semibold text-xl tracking-[-0.02em]">
 				Common problems
 			</h2>
-			<dl className="mt-4 divide-y rounded-xl border">
+			<dl className="mt-4 divide-y border-y">
 				{TROUBLESHOOTING.map((item) => (
 					<div
-						className="grid gap-1 p-4 sm:grid-cols-[14rem_1fr] sm:gap-6"
+						className="grid gap-1 py-4 sm:grid-cols-[14rem_1fr] sm:gap-6"
 						key={item.symptom}
 					>
 						<dt className="font-medium text-sm">{item.symptom}</dt>
-						<dd className="text-muted-foreground text-sm leading-relaxed">
-							{item.fix}
-						</dd>
+						<dd className="text-muted-foreground text-sm">{item.fix}</dd>
 					</div>
 				))}
 			</dl>

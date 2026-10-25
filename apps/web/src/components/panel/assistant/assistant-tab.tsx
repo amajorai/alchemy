@@ -38,10 +38,8 @@ import {
 import {
 	AlertTriangle,
 	ArrowUp,
-	Bot,
 	Loader2,
 	RotateCw,
-	Sparkles,
 	Square,
 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -168,7 +166,7 @@ function SuggestionButton({
 	const onClick = useCallback(() => onPick(prompt), [onPick, prompt]);
 	return (
 		<button
-			className="rounded-xl border px-3 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.05] disabled:opacity-50"
+			className="rounded-md border px-3 py-2 text-left text-[13px] text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
 			disabled={disabled}
 			onClick={onClick}
 			type="button"
@@ -289,25 +287,19 @@ export function AssistantTab() {
 			<Suspense fallback={null}>
 				<PromptPrefill onPrompt={setInput} />
 			</Suspense>
-			<div className="flex h-[70vh] min-h-[28rem] flex-col rounded-xl border">
+			<div className="flex h-[70vh] min-h-[28rem] flex-col rounded-md border">
 				<header className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
-					<div className="flex min-w-0 items-center gap-2">
-						<div className="flex size-7 items-center justify-center rounded-lg border">
-							<Bot className="size-4" />
-						</div>
-						<div className="min-w-0">
-							<h2 className="font-medium text-sm">Server assistant</h2>
-							<p className="truncate text-muted-foreground text-xs">
-								Reads logs, edits configs and runs console commands on{" "}
-								{server.name}.
-							</p>
-						</div>
+					<div className="min-w-0">
+						<h2 className="font-medium text-sm">Server assistant</h2>
+						<p className="truncate text-muted-foreground text-xs">
+							Reads logs, edits configs and runs commands on {server.name}.
+						</p>
 					</div>
 					<Button
 						disabled={messages.length === 0 && !busy}
 						onClick={reset}
 						size="sm"
-						variant="outline"
+						variant="ghost"
 					>
 						<RotateCw /> New chat
 					</Button>
@@ -316,16 +308,12 @@ export function AssistantTab() {
 				<div className="min-h-0 flex-1">
 					{messages.length === 0 ? (
 						<div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center gap-4 overflow-auto px-4 py-6 text-center">
-							<div className="flex size-12 items-center justify-center rounded-lg border">
-								<Sparkles className="size-5" />
-							</div>
 							<div className="space-y-1">
-								<h3 className="font-medium">
+								<h3 className="font-medium text-sm">
 									Ask anything about your {game.shortName} server
 								</h3>
 								<p className="text-muted-foreground text-xs">
-									The assistant can act on your server — it shows every tool
-									call it makes.
+									It shows every action it takes on your server.
 								</p>
 							</div>
 							<div className="grid w-full gap-2 sm:grid-cols-2">

@@ -41,7 +41,6 @@ import { Label } from "@alchemy/ui/components/label";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	Link2,
 	Loader2,
 	LogOut,
 	Mail,
@@ -234,7 +233,7 @@ function InviteRow({
 	return (
 		<li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center">
 			<div className="flex min-w-0 flex-1 items-center gap-3">
-				<span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-dashed text-muted-foreground">
+				<span className="flex size-8 shrink-0 items-center justify-center rounded-full border text-muted-foreground">
 					<Mail className="size-3.5" />
 				</span>
 				<div className="min-w-0">
@@ -346,18 +345,16 @@ function InviteForm({
 
 function InviteLink({ result }: { result: CreateInviteResponse }) {
 	return (
-		<div className="grid gap-2 rounded-lg border border-dashed p-3">
-			<p className="flex items-center gap-1.5 font-medium text-sm">
-				<Link2 className="size-3.5" />
+		<div className="grid gap-1.5 rounded-md border p-3">
+			<p className="font-medium text-sm">
 				Invite link for {result.invite.email}
 			</p>
-			<p className="text-muted-foreground text-xs">
-				Share this link with them. It works once, only for that email address,
-				and expires {formatAgo(result.invite.expiresAt)}. It won't be shown
-				again.
+			<p className="text-[13px] text-muted-foreground">
+				Works once for that email, expires {formatAgo(result.invite.expiresAt)}.
+				Shown only now.
 			</p>
 			<div className="flex items-center gap-1">
-				<code className="min-w-0 flex-1 truncate rounded-md border px-2 py-1 font-mono text-xs">
+				<code className="min-w-0 flex-1 truncate font-mono text-xs">
 					{result.inviteUrl}
 				</code>
 				<CopyButton label="Copy invite link" value={result.inviteUrl} />
@@ -467,7 +464,7 @@ export function MembersCard() {
 				</ul>
 				{invites.length > 0 ? (
 					<div className="mt-4">
-						<h3 className="label-caps">Pending invitations</h3>
+						<h3 className="font-medium text-sm">Pending invitations</h3>
 						<ul className="divide-y">
 							{invites.map((invite) => (
 								<InviteRow

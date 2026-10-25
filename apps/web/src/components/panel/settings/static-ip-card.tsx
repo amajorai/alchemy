@@ -22,7 +22,7 @@ import {
 	CardTitle,
 } from "@alchemy/ui/components/card";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, MapPin } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
@@ -126,9 +126,7 @@ export function StaticIpCard() {
 	return (
 		<Card className="scroll-mt-32" id="static-ip">
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<MapPin className="size-4 text-muted-foreground" /> {STATIC_IP_TITLE}
-				</CardTitle>
+				<CardTitle>{STATIC_IP_TITLE}</CardTitle>
 				<CardDescription>{description}</CardDescription>
 				<CardAction>
 					<Badge variant={enabled ? "secondary" : "outline"}>
@@ -137,11 +135,9 @@ export function StaticIpCard() {
 				</CardAction>
 			</CardHeader>
 			<CardFooter className="flex-wrap justify-between gap-3">
-				<PriceTag free={mode === "free"}>
-					<span className="font-mono text-xs">
-						{staticIpPriceLabel(mode)}{" "}
-						<span className="text-muted-foreground">{billingNote}</span>
-					</span>
+				<PriceTag className="text-[13px]" free={mode === "free"}>
+					{staticIpPriceLabel(mode)}{" "}
+					<span className="text-muted-foreground">{billingNote}</span>
 				</PriceTag>
 				{pending ? (
 					<StaticIpCheckoutButton

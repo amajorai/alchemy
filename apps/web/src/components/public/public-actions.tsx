@@ -2,7 +2,7 @@
 
 import { TURNSTILE_ACTIONS } from "@alchemy/shared/turnstile";
 import { Button } from "@alchemy/ui/components/button";
-import { Loader2, Sunrise } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
@@ -75,14 +75,17 @@ export function WakeNow({
 				/>
 			) : null}
 			<Button
-				className="h-10 w-fit px-5"
+				className="w-fit"
 				disabled={pending || (needsToken && !token)}
 				onClick={wake}
 			>
-				{pending ? <Loader2 className="animate-spin" /> : <Sunrise />}
+				{pending ? <Loader2 className="animate-spin" /> : null}
 				Wake now
 			</Button>
-			<p aria-live="polite" className="min-h-4 text-muted-foreground text-xs">
+			<p
+				aria-live="polite"
+				className="min-h-4 text-[13px] text-muted-foreground"
+			>
 				{message}
 			</p>
 		</div>

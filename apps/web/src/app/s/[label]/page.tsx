@@ -57,7 +57,7 @@ export default async function PublicStatusPage({
 	if (result.kind === "unavailable") {
 		return (
 			<div className="mx-auto w-full max-w-2xl px-4 py-16 sm:px-6">
-				<h1 className="font-semibold text-2xl tracking-[-0.04em]">
+				<h1 className="font-semibold text-2xl tracking-[-0.03em]">
 					Status unavailable
 				</h1>
 				<p className="mt-2 text-muted-foreground text-sm">
@@ -78,48 +78,44 @@ export default async function PublicStatusPage({
 				active={isTransitionalState(status.state)}
 				intervalMs={REFRESH_MS}
 			/>
-			<header className="flex items-start gap-4">
-				<GameIcon className="size-14" gameId={status.gameId} />
-				<div className="min-w-0 space-y-1">
-					<h1 className="truncate font-semibold text-3xl tracking-[-0.04em]">
-						{status.name}
-					</h1>
-					<p className="text-muted-foreground text-sm">
-						{game.name}
-						{status.version ? ` · ${status.version}` : ""}
-					</p>
-				</div>
+			<header>
+				<h1 className="truncate font-semibold text-3xl tracking-[-0.03em]">
+					{status.name}
+				</h1>
+				<p className="mt-1 flex items-center gap-1.5 text-[13px] text-muted-foreground">
+					<GameIcon className="size-4" gameId={status.gameId} />
+					{game.name}
+					{status.version ? ` · ${status.version}` : ""}
+				</p>
 			</header>
 
-			<section aria-live="polite" className="grid gap-4 rounded-xl border p-5">
+			<section aria-live="polite" className="grid gap-3">
 				<div className="flex items-center gap-2">
 					<span
 						aria-hidden
 						className={cn(
-							"size-2 rounded-full",
-							online ? "bg-foreground" : "bg-muted-foreground/40",
+							"size-1.5 rounded-full",
+							online ? "bg-success" : "bg-muted-foreground/50",
 							isTransitionalState(status.state) && "animate-pulse"
 						)}
 					/>
-					<span className="font-medium">{STATE_LABELS[status.state]}</span>
+					<span className="font-medium text-sm">
+						{STATE_LABELS[status.state]}
+					</span>
 				</div>
 				<p className="text-muted-foreground text-sm">
 					{stateDescription(status)}
 				</p>
 				{status.motd ? (
-					<p className="font-mono text-muted-foreground text-xs">
-						{status.motd}
-					</p>
+					<p className="text-[13px] text-muted-foreground">{status.motd}</p>
 				) : null}
 				{status.players && status.players.sample.length > 0 ? (
-					<ul aria-label="Players online" className="flex flex-wrap gap-1.5">
+					<ul
+						aria-label="Players online"
+						className="flex flex-wrap gap-x-3 gap-y-1 text-[13px]"
+					>
 						{status.players.sample.map((player) => (
-							<li
-								className="rounded-full border px-2.5 py-0.5 font-mono text-xs"
-								key={player}
-							>
-								{player}
-							</li>
+							<li key={player}>{player}</li>
 						))}
 					</ul>
 				) : null}
@@ -133,9 +129,9 @@ export default async function PublicStatusPage({
 			</section>
 
 			{status.connectAddress ? (
-				<section className="grid gap-2">
-					<h2 className="label-caps">Address</h2>
-					<div className="flex items-center gap-1 rounded-xl border px-4 py-3">
+				<section className="grid gap-1 border-t pt-6">
+					<h2 className="text-[13px] text-muted-foreground">Address</h2>
+					<div className="flex items-center gap-1">
 						<code className="min-w-0 flex-1 truncate font-mono text-lg">
 							{status.connectAddress}
 						</code>
@@ -144,8 +140,8 @@ export default async function PublicStatusPage({
 				</section>
 			) : null}
 
-			<section className="grid gap-3">
-				<h2 className="label-caps">Badge</h2>
+			<section className="grid gap-3 border-t pt-6">
+				<h2 className="text-[13px] text-muted-foreground">Badge</h2>
 				{/* biome-ignore lint/performance/noImgElement: the badge is an SVG served by the API. */}
 				<img
 					alt={`${status.name} status`}
@@ -154,7 +150,7 @@ export default async function PublicStatusPage({
 					src={badgeUrl}
 					width={120}
 				/>
-				<div className="flex items-start gap-1 rounded-lg border px-3 py-2">
+				<div className="flex items-start gap-1 rounded-md border bg-card px-3 py-2">
 					<code className="min-w-0 flex-1 break-all font-mono text-xs">
 						{embed.markdown}
 					</code>
@@ -162,7 +158,7 @@ export default async function PublicStatusPage({
 				</div>
 			</section>
 
-			<p className="text-muted-foreground text-xs">
+			<p className="text-[13px] text-muted-foreground">
 				Updated{" "}
 				<time dateTime={status.updatedAt}>
 					{new Date(status.updatedAt).toUTCString()}

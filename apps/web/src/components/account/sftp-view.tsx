@@ -51,7 +51,7 @@ function PasswordReveal({ password }: { password: string }) {
 					Copy it now: it is shown only once. Generating a new one signs out
 					every open SFTP session.
 				</p>
-				<div className="flex items-center gap-1 rounded-lg border bg-background px-3 py-2">
+				<div className="flex items-center gap-1 rounded-md border bg-background px-3 py-2">
 					<code className="min-w-0 flex-1 break-all font-mono text-foreground text-sm">
 						{password}
 					</code>
@@ -156,7 +156,7 @@ export function SftpView() {
 		);
 	}
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>SFTP password</CardTitle>
 				<CardDescription>

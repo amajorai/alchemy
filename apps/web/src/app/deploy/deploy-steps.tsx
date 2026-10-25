@@ -18,6 +18,7 @@ import {
 	SELLABLE_PLAN_LIST,
 	TRIAL,
 } from "@alchemy/shared/plans";
+import { Badge } from "@alchemy/ui/components/badge";
 import { Button } from "@alchemy/ui/components/button";
 import { Input } from "@alchemy/ui/components/input";
 import { Label } from "@alchemy/ui/components/label";
@@ -30,7 +31,7 @@ import {
 } from "@alchemy/ui/components/select";
 import { Switch } from "@alchemy/ui/components/switch";
 import { cn } from "@alchemy/ui/lib/utils";
-import { BellRing, Check, Eye, EyeOff, Lock, Star } from "lucide-react";
+import { BellRing, Check, Eye, EyeOff, Lock } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 
 import { ChoiceCard } from "@/components/choice-card";
@@ -55,7 +56,6 @@ import {
 	cpuLabel,
 	isFreeBilling,
 	isRecommendedPlan,
-	POPULAR_PLAN_ID,
 	shortPlanName,
 } from "@/lib/plans-view";
 import {
@@ -117,7 +117,7 @@ function StepperItem({
 			<button
 				aria-current={active ? "step" : undefined}
 				className={cn(
-					"flex w-full flex-col gap-1.5 border-t pt-3 text-left text-[13px] transition-colors disabled:cursor-not-allowed",
+					"flex w-full flex-col gap-1 border-t pt-3 text-left text-[13px] transition-colors disabled:cursor-not-allowed",
 					active && "border-foreground text-foreground",
 					done && "border-foreground/40 text-foreground",
 					!(active || done) && "border-border text-muted-foreground"
@@ -126,8 +126,8 @@ function StepperItem({
 				onClick={onClick}
 				type="button"
 			>
-				<span className="font-mono text-muted-foreground text-xs">
-					{done ? <Check className="inline size-3" /> : `0${index + 1}`}
+				<span className="flex size-4 items-center text-muted-foreground text-xs tabular-nums leading-4">
+					{done ? <Check aria-hidden className="size-3.5" /> : `${index + 1}`}
 				</span>
 				<span className="truncate font-medium">{label}</span>
 			</button>
@@ -145,7 +145,7 @@ function StepHeading({
 	return (
 		<div className="mb-5">
 			<h2
-				className="scroll-mt-4 font-semibold text-xl tracking-[-0.03em] outline-none"
+				className="scroll-mt-4 font-semibold text-lg tracking-tight outline-none"
 				id={STEP_HEADING_ID}
 				tabIndex={-1}
 			>
@@ -169,11 +169,11 @@ export function StepGame({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description="You can change startup variables and every config file later."
+					description="Startup variables and config files can be changed later."
 					title="Choose a game"
 				/>
 			</legend>
-			<div className="grid gap-3 sm:grid-cols-2">
+			<div className="grid gap-2 sm:grid-cols-2">
 				{GAME_LIST.map((game) => (
 					<ChoiceCard
 						checked={selected === game.id}
@@ -182,18 +182,16 @@ export function StepGame({
 						onSelect={onSelect}
 						value={game.id}
 					>
-						<div className="flex items-center gap-3">
-							<GameIcon className="size-11" gameId={game.id} />
-							<div>
-								<p className="font-medium">{game.name}</p>
-								<p className="font-mono text-[11px] text-muted-foreground">
-									min {formatMemory(game.minMemoryMb)} · ≈{game.installSizeGb}{" "}
-									GB install · first boot {firstBootText(game)}
-								</p>
-							</div>
-						</div>
-						<p className="mt-3 text-muted-foreground text-sm">
-							{game.description}
+						<p className="flex items-center gap-2 font-medium text-sm">
+							<GameIcon
+								className="size-4 shrink-0 text-muted-foreground"
+								gameId={game.id}
+							/>
+							{game.name}
+						</p>
+						<p className="mt-1 text-[13px] text-muted-foreground tabular-nums">
+							Min {formatMemory(game.minMemoryMb)} · online in{" "}
+							{firstBootText(game)}
 						</p>
 					</ChoiceCard>
 				))}
@@ -237,23 +235,20 @@ function TrialChoice({
 			onSelect={onSelect}
 			value={TRIAL_CHOICE}
 		>
-			<div className="flex flex-col gap-3 pr-8 sm:flex-row sm:items-center sm:justify-between">
-				<div>
-					<p className="flex flex-wrap items-center gap-2 font-medium">
-						Start free
-						<span className="rounded-full border border-foreground/30 px-2 py-0.5 font-normal text-[11px] text-foreground">
-							No card needed
-						</span>
+			<div className="flex items-start justify-between gap-4">
+				<div className="min-w-0">
+					<p className="font-medium text-sm">Start free</p>
+					<p className="mt-1 text-[13px] text-muted-foreground tabular-nums">
+						{TRIAL.freeHours} free hours on {plan.name} · sleeps when idle
 					</p>
-					<p className="mt-1 text-muted-foreground text-xs">
-						{TRIAL.freeHours} running hours on {plan.name} ({cpuLabel(plan)} ·{" "}
-						{formatMemory(plan.memoryMb)}). Sleeps after {TRIAL.idleMinutes}{" "}
-						idle minutes and wakes when you start it. No static IP: the address
-						may change after it wakes. {TRIAL_INACTIVE_DELETION_NOTE} Upgrade
-						any time.
-					</p>
+					{checked ? (
+						<p className="mt-1 text-[13px] text-muted-foreground">
+							Sleeps after {TRIAL.idleMinutes} idle minutes, no static IP.{" "}
+							{TRIAL_INACTIVE_DELETION_NOTE}
+						</p>
+					) : null}
 				</div>
-				<p className="shrink-0 font-medium font-mono text-base sm:text-right">
+				<p className="shrink-0 text-right font-medium text-sm tabular-nums">
 					$0
 				</p>
 			</div>
@@ -309,11 +304,11 @@ export function StepPlan({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description={`Each server is its own virtual machine with its own memory and data volume. Shared vCPUs share host CPU time with other machines. Plans too small for ${game.name} are disabled.`}
+					description={`Each plan is its own virtual machine. Plans too small for ${game.name} are disabled.`}
 					title="Choose a plan"
 				/>
 			</legend>
-			<div className="grid gap-3">
+			<div className="grid gap-2">
 				{trial ? (
 					<TrialChoice
 						checked={selected === TRIAL_CHOICE}
@@ -337,43 +332,29 @@ export function StepPlan({
 							onSelect={onSelect}
 							value={plan.id}
 						>
-							<div className="flex flex-col gap-3 pr-8 sm:flex-row sm:items-center sm:justify-between">
-								<div>
-									<p className="flex flex-wrap items-center gap-2 font-medium">
+							<div className="flex items-start justify-between gap-4">
+								<div className="min-w-0">
+									<p className="flex flex-wrap items-center gap-2 font-medium text-sm">
 										{plan.name}
-										{recommended ? (
-											<span className="inline-flex items-center gap-1 rounded-full border border-foreground/30 px-2 py-0.5 font-normal text-[11px] text-foreground">
-												<Star className="size-3 fill-current" /> Recommended for{" "}
-												{game.shortName}
-											</span>
-										) : null}
-										{plan.id === POPULAR_PLAN_ID ? (
-											<span className="rounded-full border px-2 py-0.5 font-mono font-normal text-[10px] text-muted-foreground uppercase tracking-wider">
-												Popular
-											</span>
-										) : null}
 										{soldOutEverywhere ? (
-											<span className="rounded-full border border-amber-500/40 px-2 py-0.5 font-normal text-[11px] text-amber-700 dark:text-amber-300">
-												Sold out · waitlist
-											</span>
+											<Badge variant="outline">Sold out · waitlist</Badge>
 										) : null}
 									</p>
-									<p className="mt-1 text-muted-foreground text-xs">
-										{cpuLabel(plan)} · {formatMemory(plan.memoryMb)} RAM (
-										{formatMemory(gameMemoryMb(plan))} for the game) ·{" "}
+									<p className="mt-1 text-[13px] text-muted-foreground tabular-nums">
+										{cpuLabel(plan)} · {formatMemory(plan.memoryMb)} RAM ·{" "}
 										{plan.volumeGb} GB volume
+										{recommended
+											? ` · Recommended for ${game.shortName}`
+											: null}
 									</p>
 								</div>
-								<PriceTag className="shrink-0 sm:text-right" free={free}>
-									<p>
-										<span className="font-medium font-mono text-base">
-											{formatCents(plan.priceMonthlyCents)}
-										</span>
-										<span className="text-muted-foreground text-xs">/mo</span>
-									</p>
-									<p className="font-mono text-[11px] text-muted-foreground">
-										or {formatRate(plan.priceHourlyCents)}/h
-									</p>
+								<PriceTag
+									className="shrink-0 text-right font-medium text-sm tabular-nums"
+									free={free}
+								>
+									{billingMode === "usage"
+										? `${formatRate(plan.priceHourlyCents)}/h`
+										: `${formatCents(plan.priceMonthlyCents)}/mo`}
 								</PriceTag>
 							</div>
 						</ChoiceCard>
@@ -381,7 +362,7 @@ export function StepPlan({
 				})}
 			</div>
 			{billingMode === "usage" ? (
-				<p className="mt-3 text-muted-foreground text-xs">
+				<p className="mt-3 text-[13px] text-muted-foreground">
 					{BILLED_PER_STARTED_HOUR} {USAGE_MINIMUM_NOTE}
 				</p>
 			) : null}
@@ -411,12 +392,12 @@ export function StepRegion({
 		<fieldset>
 			<legend className="contents">
 				<StepHeading
-					description="Pick the location closest to most of your players. Servers stay in their region."
+					description="Pick the location closest to your players."
 					title="Choose a region"
 				/>
 			</legend>
 			{available.length > 0 ? (
-				<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 					{available.map(({ location }) => (
 						<RegionCard
 							checked={selected === location.id}
@@ -427,7 +408,7 @@ export function StepRegion({
 					))}
 				</div>
 			) : (
-				<p className="rounded-xl border border-dashed p-4 text-muted-foreground text-sm">
+				<p className="text-muted-foreground text-sm">
 					{plan
 						? `${shortPlanName(plan)} is sold out in every open region right now. Join a waitlist below or switch plan.`
 						: "No region is available right now."}
@@ -435,7 +416,7 @@ export function StepRegion({
 			)}
 			{plan && soldOut.length > 0 ? (
 				<RegionWaitlistGroup
-					description={`Our provider has no ${shortPlanName(plan)} capacity here right now. We'll email you when it's back.`}
+					description={`No ${shortPlanName(plan)} capacity here right now. We'll email you when it's back.`}
 					gameId={gameId}
 					locations={soldOut.map((option) => option.location)}
 					planId={plan.id}
@@ -458,7 +439,7 @@ export function StepRegion({
 							Switch plan
 						</Button>
 					</div>
-					<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+					<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
 						{unavailable.map((loc) => (
 							<RegionCard
 								checked={false}
@@ -473,7 +454,7 @@ export function StepRegion({
 			) : null}
 			{comingSoon.length > 0 ? (
 				<RegionWaitlistGroup
-					description={`We're launching in Europe first. ${comingSoonSummary()} are coming soon: join the waitlist and we'll email you when a region opens.`}
+					description={`${comingSoonSummary()} are coming soon. We'll email you when a region opens.`}
 					gameId={gameId}
 					locations={comingSoon}
 					reason="region_coming_soon"
@@ -502,8 +483,10 @@ function RegionWaitlistGroup({
 	return (
 		<section aria-label={title} className="mt-8 border-t pt-6">
 			<h3 className="font-medium text-sm">{title}</h3>
-			<p className="mt-1 mb-4 text-muted-foreground text-xs">{description}</p>
-			<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+			<p className="mt-1 mb-2 text-[13px] text-muted-foreground">
+				{description}
+			</p>
+			<div className="divide-y border-y">
 				{locations.map((location) => (
 					<WaitlistRegionCard
 						gameId={gameId}
@@ -533,16 +516,16 @@ function WaitlistRegionCard({
 	const [open, setOpen] = useState(false);
 	const show = useCallback(() => setOpen(true), []);
 	return (
-		<div className="flex flex-col rounded-xl border border-dashed p-4 text-muted-foreground">
-			<span className="flex items-center justify-between gap-2 font-mono text-[11px] uppercase">
-				{location.id}
-				<span className="rounded-full border px-2 py-0.5 font-sans text-[10px] normal-case">
+		<div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-start sm:justify-between">
+			<p className="text-sm">
+				<span className="font-medium">{location.city}</span>
+				<span className="text-muted-foreground">
+					{" "}
+					· {location.country} ·{" "}
 					{reason === "sold_out" ? "Sold out" : "Coming soon"}
 				</span>
-			</span>
-			<span className="mt-3 font-medium text-foreground">{location.city}</span>
-			<span className="text-xs">{location.country}</span>
-			<div className="mt-3">
+			</p>
+			<div className="sm:max-w-xs">
 				{open ? (
 					<WaitlistForm
 						focusOnMount
@@ -586,11 +569,10 @@ function RegionCard({
 			onSelect={onSelect}
 			value={location.id}
 		>
-			<span className="font-mono text-[11px] text-muted-foreground uppercase">
-				{location.id}
+			<span className="font-medium text-sm">{location.city}</span>
+			<span className="text-[13px] text-muted-foreground">
+				{location.country}
 			</span>
-			<span className="mt-3 font-medium">{location.city}</span>
-			<span className="text-muted-foreground text-xs">{location.country}</span>
 		</ChoiceCard>
 	);
 }
@@ -610,9 +592,9 @@ function StaticIpOption({ choice }: { choice: StaticIpChoice }) {
 	const note = choice.checked ? STATIC_IP_ON_NOTE : WITHOUT_STATIC_IP_NOTE;
 	const noteId = `${id}-note`;
 	return (
-		<div className="mt-10 border-t pt-8">
-			<h3 className="label-caps mb-5">Add-ons</h3>
-			<div className="flex items-start gap-3 rounded-xl border p-4">
+		<div className="mt-8 border-t pt-6">
+			<h3 className="mb-4 font-medium text-sm">Add-ons</h3>
+			<div className="flex items-start gap-3">
 				<Switch
 					aria-describedby={noteId}
 					checked={choice.checked}
@@ -624,16 +606,17 @@ function StaticIpOption({ choice }: { choice: StaticIpChoice }) {
 						<label className="font-medium text-sm" htmlFor={id}>
 							{STATIC_IP_TITLE}
 						</label>
-						<PriceTag free={isFreeBilling(choice.billingMode)}>
-							<span className="font-mono text-xs">
-								{staticIpPriceLabel(choice.billingMode)}
-							</span>
+						<PriceTag
+							className="text-[13px] text-muted-foreground"
+							free={isFreeBilling(choice.billingMode)}
+						>
+							{staticIpPriceLabel(choice.billingMode)}
 						</PriceTag>
 					</div>
-					<p className="text-muted-foreground text-xs">
+					<p className="text-[13px] text-muted-foreground">
 						{STATIC_IP_DESCRIPTION} {staticIpBillingNote(choice.billingMode)}
 					</p>
-					<p className="text-muted-foreground text-xs" id={noteId}>
+					<p className="text-[13px] text-muted-foreground" id={noteId}>
 						{note}
 					</p>
 				</div>
@@ -669,7 +652,7 @@ export function StepConfigure({
 	return (
 		<div>
 			<StepHeading
-				description="Name your server and set the key startup variables."
+				description="Name your server and set its startup variables."
 				title="Configure"
 			/>
 			<div className="space-y-2">
@@ -695,7 +678,9 @@ export function StepConfigure({
 				</p>
 			</div>
 
-			<h3 className="label-caps mt-10 mb-5 border-t pt-8">Startup variables</h3>
+			<h3 className="mt-8 mb-4 border-t pt-6 font-medium text-sm">
+				Startup variables
+			</h3>
 			<PublicPlayAlert
 				className="mb-5 grid gap-2"
 				game={game}
@@ -762,7 +747,7 @@ function VariableField({
 					<Lock className="size-3 text-muted-foreground" />
 				) : null}
 				{variable.label}
-				<span className="font-mono font-normal text-[10px] text-muted-foreground">
+				<span className="font-mono font-normal text-[11px] text-muted-foreground">
 					{variable.key}
 				</span>
 			</Label>

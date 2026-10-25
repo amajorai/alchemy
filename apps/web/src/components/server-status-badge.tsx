@@ -6,12 +6,12 @@ import { getStatusView, type StatusTone } from "@/lib/server-status";
 
 const TONE_CLASSES: Record<StatusTone, { badge: string; dot: string }> = {
 	danger: {
-		badge: "text-red-600 dark:text-red-400",
-		dot: "bg-red-500",
+		badge: "text-destructive",
+		dot: "bg-destructive",
 	},
 	// Hibernated / hibernating: neutral, like stopped (color only for meaning).
 	info: {
-		badge: "text-foreground/80",
+		badge: "text-muted-foreground",
 		dot: "bg-neutral-400",
 	},
 	muted: {
@@ -20,11 +20,11 @@ const TONE_CLASSES: Record<StatusTone, { badge: string; dot: string }> = {
 	},
 	success: {
 		badge: "text-foreground",
-		dot: "bg-emerald-500",
+		dot: "bg-success",
 	},
 	warning: {
 		badge: "text-foreground",
-		dot: "bg-amber-500",
+		dot: "bg-warning",
 	},
 };
 
@@ -49,7 +49,7 @@ export function ServerStatusBadge({
 		<span
 			aria-live={live ? "polite" : undefined}
 			className={cn(
-				"inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-medium text-xs",
+				"inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px]",
 				tone.badge,
 				className
 			)}
@@ -57,10 +57,10 @@ export function ServerStatusBadge({
 			role={live ? "status" : undefined}
 			title={status === "active" ? `VM online · game ${view.label}` : undefined}
 		>
-			<span aria-hidden className="relative flex size-2">
+			<span aria-hidden className="relative flex size-1.5">
 				<span
 					className={cn(
-						"relative inline-flex size-2 rounded-full",
+						"relative inline-flex size-1.5 rounded-full",
 						tone.dot,
 						view.pulse && "animate-status"
 					)}

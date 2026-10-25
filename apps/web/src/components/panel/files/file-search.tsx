@@ -89,7 +89,7 @@ export function FileSearchBox({
 		[onChange, state]
 	);
 	return (
-		<div className="relative">
+		<div className="relative min-w-0 flex-1 md:w-64 md:flex-none">
 			<FileSearch className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
 			<Input
 				aria-describedby={hintId}
@@ -98,11 +98,11 @@ export function FileSearchBox({
 				autoCapitalize="off"
 				autoComplete="off"
 				autoCorrect="off"
-				className="h-8 w-52 pl-7"
+				className="h-8 w-full pl-7"
 				maxLength={200}
 				onChange={onInput}
 				onKeyDown={onKeyDown}
-				placeholder="Search files (Enter: contents)"
+				placeholder="Filter files"
 				spellCheck={false}
 				type="search"
 				value={state.text}
@@ -309,7 +309,7 @@ export function FileSearchResults({
 	}
 
 	return (
-		<section aria-label="File search results" className="rounded-xl border">
+		<section aria-label="File search results" className="border-y">
 			<div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
 				<p
 					aria-live="polite"

@@ -19,45 +19,28 @@ export function startingPrice(game: GameDefinition): number | null {
 
 export function GameCard({ game }: { game: GameDefinition }) {
 	const from = startingPrice(game);
-	const gamePort = game.ports.find((p) => p.name === "game");
 	return (
-		<div className="group relative flex flex-col bg-background p-6 transition-colors hover:bg-foreground/[0.03]">
-			<div className="flex items-start justify-between">
-				<GameIcon className="size-10" gameId={game.id} />
-				<ArrowUpRight className="size-4 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground group-hover:opacity-100" />
+		<div className="group relative flex flex-col py-5">
+			<div className="flex items-center gap-2">
+				<GameIcon className="size-5" gameId={game.id} />
+				<h3 className="font-medium text-[15px]">
+					<Link
+						className="after:absolute after:inset-0"
+						href={routes.game(game.id)}
+					>
+						{game.name}
+					</Link>
+				</h3>
+				<ArrowUpRight className="ml-auto size-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
 			</div>
-			<h3 className="mt-6 font-medium text-[15px] tracking-[-0.01em]">
-				<Link
-					className="after:absolute after:inset-0"
-					href={routes.game(game.id)}
-				>
-					{game.name}
-				</Link>
-			</h3>
-			<p className="mt-2 line-clamp-3 flex-1 text-muted-foreground text-sm leading-relaxed">
+			<p className="mt-2 line-clamp-2 flex-1 text-muted-foreground text-sm">
 				{game.description}
 			</p>
-			<div className="mt-6 flex items-center justify-between font-mono text-muted-foreground text-xs">
-				<span>
-					{gamePort
-						? `${gamePort.port}/${gamePort.protocol.toLowerCase()}`
-						: null}
-				</span>
-				<span className="flex items-center gap-3">
-					{from === null ? null : (
-						<span>
-							from <span className="text-foreground">{formatCents(from)}</span>
-							/mo
-						</span>
-					)}
-					<Link
-						className="relative z-10 text-foreground underline-offset-4 hover:underline"
-						href={routes.deploy({ game: game.id })}
-					>
-						Deploy
-					</Link>
-				</span>
-			</div>
+			{from === null ? null : (
+				<p className="mt-3 text-[13px] text-muted-foreground tabular-nums">
+					From <span className="text-foreground">{formatCents(from)}</span>/mo
+				</p>
+			)}
 		</div>
 	);
 }

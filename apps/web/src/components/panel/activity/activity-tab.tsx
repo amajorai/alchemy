@@ -13,13 +13,12 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
-import { History, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
 import { activityIcon, actorVia } from "@/components/activity/activity-meta";
@@ -59,9 +58,7 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 	const Icon = activityIcon(entry);
 	return (
 		<li className="flex gap-3 py-2.5">
-			<div className="flex size-7 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
-				<Icon className="size-3.5" />
-			</div>
+			<Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 			<div className="min-w-0 flex-1">
 				<p className="break-words text-sm">{entry.message}</p>
 				<p className="text-muted-foreground text-xs">
@@ -81,7 +78,7 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 					) : null}
 					{actorVia(entry) ? <> · {actorVia(entry)}</> : null}
 					{" · "}
-					<code className="font-mono">{entry.type}</code>
+					<span>{entry.type}</span>
 					{entry.ip ? (
 						<>
 							{" · "}
@@ -154,9 +151,6 @@ export function ActivityTab() {
 		body = (
 			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<History />
-					</EmptyMedia>
 					<EmptyTitle>Activity log unavailable</EmptyTitle>
 					<EmptyDescription>
 						This API server doesn't expose an activity feed yet.
@@ -168,15 +162,11 @@ export function ActivityTab() {
 		body = (
 			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<History />
-					</EmptyMedia>
 					<EmptyTitle>
 						{filter ? "No matching events" : "No activity yet"}
 					</EmptyTitle>
 					<EmptyDescription>
-						Power actions, file changes, backups and billing events show up
-						here.
+						Power, file, backup and billing events show up here.
 					</EmptyDescription>
 				</EmptyHeader>
 			</Empty>

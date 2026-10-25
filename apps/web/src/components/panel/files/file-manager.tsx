@@ -23,7 +23,6 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@alchemy/ui/components/dropdown-menu";
-import { Input } from "@alchemy/ui/components/input";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { cn } from "@alchemy/ui/lib/utils";
 import { useQuery } from "@tanstack/react-query";
@@ -41,7 +40,6 @@ import {
 	Link as LinkIcon,
 	Plus,
 	RefreshCw,
-	Search,
 	Trash2,
 	Upload,
 	X,
@@ -272,8 +270,12 @@ function WriteMenus({
 	return (
 		<>
 			<DropdownMenu>
-				<DropdownMenuTrigger render={<Button size="sm" variant="outline" />}>
-					<Plus /> New <ChevronDown />
+				<DropdownMenuTrigger
+					render={<Button aria-label="New" size="sm" variant="outline" />}
+				>
+					<Plus />
+					<span className="hidden sm:inline">New</span>
+					<ChevronDown className="hidden sm:block" />
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end" className="w-44">
 					<DropdownMenuItem onClick={onNewFile}>
@@ -288,8 +290,10 @@ function WriteMenus({
 				</DropdownMenuContent>
 			</DropdownMenu>
 			<DropdownMenu>
-				<DropdownMenuTrigger render={<Button size="sm" />}>
-					<Upload /> Upload <ChevronDown />
+				<DropdownMenuTrigger render={<Button aria-label="Upload" size="sm" />}>
+					<Upload />
+					<span className="hidden sm:inline">Upload</span>
+					<ChevronDown className="hidden sm:block" />
 				</DropdownMenuTrigger>
 				<DropdownMenuContent align="end" className="w-44">
 					<DropdownMenuItem onClick={onPickFiles}>
@@ -377,7 +381,6 @@ function FileBrowser({
 		direction: "asc",
 		key: "name",
 	});
-	const [filter, setFilter] = useState("");
 	const [fileSearch, setFileSearchState] =
 		useState<FileSearchState>(initialSearch);
 	const setFileSearch = useCallback(
@@ -395,7 +398,7 @@ function FileBrowser({
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const folderInputRef = useDirectoryInput();
 
-	// Reset selection, filter and search when navigating (not on mount, so a
+	// Reset selection and search when navigating (not on mount, so a
 	// search restored after closing the editor survives).
 	const shownDir = useRef(dir);
 	useEffect(() => {
@@ -404,7 +407,6 @@ function FileBrowser({
 		}
 		shownDir.current = dir;
 		setSelectedSet(new Set());
-		setFilter("");
 		setFileSearch(EMPTY_FILE_SEARCH);
 	}, [dir, setFileSearch]);
 
@@ -425,14 +427,10 @@ function FileBrowser({
 	}, [uploads.active]);
 
 	const entries = listing.data?.entries;
-	const visible = useMemo(() => {
-		const all = entries ?? [];
-		const needle = filter.trim().toLowerCase();
-		const filtered = needle
-			? all.filter((e) => e.name.toLowerCase().includes(needle))
-			: all;
-		return sortEntries(filtered, sort);
-	}, [entries, filter, sort]);
+	const visible = useMemo(
+		() => sortEntries(entries ?? [], sort),
+		[entries, sort]
+	);
 	const selected = useMemo(
 		() => visible.filter((e) => selectedSet.has(e.path)).map((e) => e.path),
 		[selectedSet, visible]
@@ -521,11 +519,6 @@ function FileBrowser({
 		});
 	}, []);
 
-	const onFilterChange = useCallback(
-		(event: React.ChangeEvent<HTMLInputElement>) =>
-			setFilter(event.target.value),
-		[]
-	);
 	const onRefresh = useCallback(() => listing.refetch(), [listing]);
 	const openNewFile = useCallback(() => setDialog({ kind: "new-file" }), []);
 	const openNewFolder = useCallback(
@@ -653,9 +646,7 @@ function FileBrowser({
 				{visible.length === 0 ? (
 					<div className="flex flex-col items-center gap-2 px-6 py-12 text-center text-muted-foreground text-sm">
 						<Upload className="size-6" />
-						{filter
-							? `Nothing matches "${filter}".`
-							: emptyFolderText(canWrite)}
+						{emptyFolderText(canWrite)}
 					</div>
 				) : null}
 			</>
@@ -666,18 +657,8 @@ function FileBrowser({
 		<div className="space-y-3">
 			<div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
 				<PathBreadcrumb base={base} dir={dir} />
-				<div className="flex flex-wrap items-center gap-1.5">
+				<div className="flex min-w-0 items-center gap-1.5">
 					<FileSearchBox onChange={setFileSearch} state={fileSearch} />
-					<div className="relative">
-						<Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-						<Input
-							aria-label="Filter files"
-							className="h-8 w-40 pl-7"
-							onChange={onFilterChange}
-							placeholder="Filter"
-							value={filter}
-						/>
-					</div>
 					{canWrite ? (
 						<WriteMenus
 							onNewFile={openNewFile}
@@ -725,7 +706,7 @@ function FileBrowser({
 			) : null}
 			<ContextMenu>
 				<ContextMenuTrigger
-					className="relative block select-auto rounded-xl border"
+					className="relative block select-auto border-y"
 					hidden={searching}
 					onContextMenu={onBackgroundContext}
 					onDragEnter={onDragEnter}
@@ -745,7 +726,7 @@ function FileBrowser({
 					) : null}
 					{body}
 					{dragging ? (
-						<div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-xl border border-foreground/60 border-dashed bg-background/80 backdrop-blur-[1px]">
+						<div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-md border border-foreground/60 border-dashed bg-background/80 backdrop-blur-[1px]">
 							<Upload className="size-6 text-foreground" />
 							<p className="font-medium text-sm">Drop to upload to /{dir}</p>
 							<p className="text-muted-foreground text-xs">

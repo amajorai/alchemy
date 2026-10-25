@@ -228,7 +228,7 @@ function ApprovalPrompt({
 	}, [approvalId, onApprovalResponse]);
 	const detail = approvalDetail(name, input);
 	return (
-		<div className="w-full max-w-xl overflow-hidden rounded-lg border border-foreground/30 text-xs">
+		<div className="w-full max-w-xl overflow-hidden rounded-md border border-foreground/30 text-xs">
 			<div className="flex items-center gap-2 px-2.5 py-1.5">
 				<ShieldQuestion className="size-3.5 shrink-0 text-muted-foreground" />
 				<span className="min-w-0 flex-1 truncate font-mono">
@@ -292,7 +292,7 @@ export function ToolCard({
 	const Icon = view.icon;
 	const expandable = Boolean(view.detail) || failed;
 	return (
-		<div className="w-full max-w-xl overflow-hidden rounded-lg border text-xs">
+		<div className="w-full max-w-xl overflow-hidden rounded-md border text-xs">
 			<button
 				aria-expanded={expandable ? open : undefined}
 				className={cn(
@@ -307,7 +307,7 @@ export function ToolCard({
 					<Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
 				) : null}
 				{failed ? (
-					<AlertCircle className="size-3.5 shrink-0 text-red-500" />
+					<AlertCircle className="size-3.5 shrink-0 text-destructive" />
 				) : null}
 				{done ? (
 					<Icon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -325,7 +325,7 @@ export function ToolCard({
 			{open ? (
 				<div className="border-t p-2">
 					{failed ? (
-						<p className="text-red-500">
+						<p className="text-destructive">
 							{part.state === "output-error"
 								? part.errorText
 								: (part.approval?.reason ?? "Denied")}

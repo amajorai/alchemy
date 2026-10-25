@@ -21,7 +21,7 @@ import {
 } from "@alchemy/ui/components/collapsible";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
-import { Bot, ChevronRight, RefreshCw, ServerCrash } from "lucide-react";
+import { Bot, ChevronRight, RefreshCw } from "lucide-react";
 import type { Route } from "next";
 import Link from "next/link";
 import { useCallback } from "react";
@@ -56,7 +56,7 @@ function SignatureRow({ match }: { match: CrashSignatureMatchDto }) {
 		? crashActionTarget(match.action, basePath, game.id)
 		: null;
 	return (
-		<li className="grid gap-1 rounded-lg border p-3">
+		<li className="grid gap-1 border-l-2 pl-3">
 			<p className="font-medium text-sm">{match.title}</p>
 			<p className="text-muted-foreground text-xs">{match.advice}</p>
 			{target && can(target.permission) ? (
@@ -247,9 +247,7 @@ export function CrashesCard() {
 	return (
 		<Card className="scroll-mt-32" id={CRASHES_ANCHOR}>
 			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<ServerCrash className="size-4 text-muted-foreground" /> Crashes
-				</CardTitle>
+				<CardTitle>Crashes</CardTitle>
 				<CardDescription>
 					Why the game stopped unexpectedly, with likely causes and fixes.
 				</CardDescription>

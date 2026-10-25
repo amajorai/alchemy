@@ -2,21 +2,7 @@
 
 import { hasStaticIp } from "@alchemy/shared/api";
 import { Button } from "@alchemy/ui/components/button";
-import {
-	Card,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@alchemy/ui/components/card";
-import {
-	ExternalLink,
-	Gamepad2,
-	Info,
-	Loader2,
-	Sunrise,
-	Users,
-} from "lucide-react";
+import { ExternalLink, Loader2, Sunrise, Users } from "lucide-react";
 import { useCallback } from "react";
 
 import { CopyButton } from "@/components/copy-button";
@@ -44,11 +30,9 @@ function AddressField({
 }) {
 	return (
 		<div className="grid min-w-0 gap-1">
-			<span className="label-caps">{label}</span>
-			<div className="flex min-w-0 items-center gap-1 rounded-lg border bg-foreground/[0.02] px-3 py-2">
-				<code className="min-w-0 flex-1 truncate font-mono text-base sm:text-lg">
-					{value}
-				</code>
+			<span className="text-[13px] text-muted-foreground">{label}</span>
+			<div className="flex min-w-0 items-center gap-1">
+				<code className="min-w-0 truncate font-mono text-sm">{value}</code>
 				<CopyButton label={copyLabel} onCopied={announceCopied} value={value} />
 			</div>
 		</div>
@@ -61,7 +45,7 @@ function PlayersRow() {
 	const wakerAvailable = useWakerAvailable(server.location);
 	if (server.status === "hibernated") {
 		return wakerAvailable && server.autoWake?.enabled && hasStaticIp(server) ? (
-			<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
+			<p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
 				<Sunrise className="size-3.5" /> Asleep: wakes when a player joins
 			</p>
 		) : null;
@@ -72,14 +56,14 @@ function PlayersRow() {
 	}
 	if (players.online === 0) {
 		return (
-			<p className="flex items-center gap-1.5 text-muted-foreground text-xs">
+			<p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
 				<Loader2 aria-hidden className="size-3.5 animate-spin" />
 				Waiting for your first player…
 			</p>
 		);
 	}
 	return (
-		<p className="flex items-center gap-1.5 text-xs">
+		<p className="flex items-center gap-1.5 text-[13px]">
 			<Users className="size-3.5 text-muted-foreground" />
 			<span className="tabular-nums">
 				{players.online} / {players.max}
@@ -105,7 +89,7 @@ export function ConnectCard() {
 			break;
 		case "fields":
 			content = (
-				<div className="grid grid-cols-[1fr_auto] gap-2">
+				<div className="flex flex-wrap gap-x-8 gap-y-3">
 					<AddressField
 						copyLabel="Copy address"
 						label="Address"
@@ -117,7 +101,7 @@ export function ConnectCard() {
 			break;
 		case "command":
 			content = (
-				<>
+				<div className="flex flex-wrap items-end justify-between gap-3">
 					<AddressField
 						copyLabel="Copy connect command"
 						label="Console command"
@@ -132,42 +116,31 @@ export function ConnectCard() {
 					>
 						<ExternalLink /> Join via Steam
 					</Button>
-				</>
+				</div>
 			);
 			break;
 		default:
-			content = (
-				<AddressField
-					copyLabel="Copy address"
-					label="Address"
-					value={view.address}
-				/>
-			);
+			// The address itself is in the panel header; no second copy here.
+			content = null;
 	}
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle className="flex items-center gap-2">
-					<Gamepad2 className="size-4 text-muted-foreground" /> Connect
-				</CardTitle>
-				<CardDescription>{game.name}</CardDescription>
-			</CardHeader>
-			<CardContent className="grid gap-3">
-				{content}
-				{view.kind === "pending" ? null : (
-					<p className="text-muted-foreground text-xs">
-						{connectHint(server.gameId)}
-					</p>
-				)}
-				{hasStaticIp(server) ? null : (
-					<p className="flex items-start gap-1.5 text-muted-foreground text-xs">
-						<Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-						{addressMayChangeNote(server)}
-					</p>
-				)}
-				<PublicPlayAlert game={game} values={server.variables} />
-				<PlayersRow />
-			</CardContent>
-		</Card>
+		<section aria-labelledby="connect-heading" className="grid gap-3">
+			<h2 className="font-medium text-sm" id="connect-heading">
+				Connect
+			</h2>
+			{content}
+			{view.kind === "pending" ? null : (
+				<p className="text-[13px] text-muted-foreground">
+					{connectHint(server.gameId)}
+				</p>
+			)}
+			{hasStaticIp(server) ? null : (
+				<p className="text-[13px] text-muted-foreground">
+					{addressMayChangeNote(server)}
+				</p>
+			)}
+			<PublicPlayAlert game={game} values={server.variables} />
+			<PlayersRow />
+		</section>
 	);
 }

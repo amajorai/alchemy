@@ -17,7 +17,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import {
@@ -37,7 +36,7 @@ import {
 	TableRow,
 } from "@alchemy/ui/components/table";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Download, History, Loader2 } from "lucide-react";
+import { Download, Loader2 } from "lucide-react";
 import { useCallback, useId, useMemo, useState } from "react";
 
 import { activityIcon } from "@/components/activity/activity-meta";
@@ -77,9 +76,7 @@ function AuditRow({ entry }: { entry: AccountAuditEntryDto }) {
 					/>
 					<div className="min-w-0">
 						<p className="break-words">{entry.message}</p>
-						<code className="font-mono text-muted-foreground text-xs">
-							{entry.type}
-						</code>
+						<p className="text-muted-foreground text-xs">{entry.type}</p>
 					</div>
 				</div>
 			</TableCell>
@@ -177,9 +174,6 @@ export function AuditView() {
 		body = (
 			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<History />
-					</EmptyMedia>
 					<EmptyTitle>No activity yet</EmptyTitle>
 					<EmptyDescription>
 						Sign-ins, security changes and actions on your servers show up here.
@@ -226,7 +220,7 @@ export function AuditView() {
 	}
 
 	return (
-		<Card>
+		<Card variant="plain">
 			{/* Below sm the filter and CSV link wrap under the description
 			    instead of squeezing it into a narrow first column. */}
 			<CardHeader className="max-sm:grid-cols-1!">

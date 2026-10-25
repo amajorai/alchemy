@@ -1,6 +1,7 @@
 "use client";
 
 import type { ScheduleTemplateId } from "@alchemy/shared/schedule-templates";
+import { Button } from "@alchemy/ui/components/button";
 import { Label } from "@alchemy/ui/components/label";
 import {
 	Select,
@@ -9,7 +10,7 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@alchemy/ui/components/select";
-import { LayoutTemplate } from "lucide-react";
+import { cn } from "@alchemy/ui/lib/utils";
 import { useCallback, useId, useMemo } from "react";
 
 import { browserTimeZone } from "@/lib/panel/cron";
@@ -62,20 +63,24 @@ function TemplateButton({
 	const disabled = option.disabledReason !== null;
 	const count = option.drafts.length;
 	return (
-		<li>
-			<button
-				aria-describedby={reasonId}
-				className="flex h-full w-full flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors hover:bg-foreground/[0.05] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-				disabled={disabled}
-				onClick={onClick}
-				type="button"
-			>
-				<span className="font-medium text-sm">{option.template.label}</span>
-				<span className="text-muted-foreground text-xs" id={reasonId}>
+		<li className="flex items-center justify-between gap-4 py-3">
+			<div className={cn("min-w-0", disabled && "opacity-60")}>
+				<p className="font-medium text-sm">{option.template.label}</p>
+				<p className="truncate text-muted-foreground text-sm" id={reasonId}>
 					{option.disabledReason ?? option.template.description}
 					{!disabled && count > 1 ? ` Creates ${count} schedules.` : ""}
-				</span>
-			</button>
+				</p>
+			</div>
+			<Button
+				aria-describedby={reasonId}
+				aria-label={`Use ${option.template.label}`}
+				disabled={disabled}
+				onClick={onClick}
+				size="sm"
+				variant="ghost"
+			>
+				Use
+			</Button>
 		</li>
 	);
 }
@@ -93,15 +98,11 @@ export function TemplateList({
 		return null;
 	}
 	return (
-		<section aria-labelledby={headingId} className="grid w-full gap-2">
-			<h3
-				className="flex items-center gap-1.5 font-medium text-sm"
-				id={headingId}
-			>
-				<LayoutTemplate className="size-4 text-muted-foreground" /> Start from a
-				template
+		<section aria-labelledby={headingId} className="w-full">
+			<h3 className="pb-2 font-medium text-sm" id={headingId}>
+				Start from a template
 			</h3>
-			<ul className="grid gap-2 sm:grid-cols-2">
+			<ul className="divide-y border-y">
 				{options.map((option) => (
 					<TemplateButton
 						key={option.template.id}

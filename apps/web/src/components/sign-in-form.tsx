@@ -91,7 +91,7 @@ export default function SignInForm({
 	return (
 		<div className="mx-auto mt-16 w-full max-w-sm">
 			<LogoMark className="mx-auto mb-8 size-7" />
-			<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.04em]">
+			<h1 className="mb-2 text-center font-semibold text-2xl tracking-[-0.03em]">
 				Welcome back
 			</h1>
 			<p className="mb-8 text-center text-muted-foreground text-sm">

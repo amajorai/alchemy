@@ -45,7 +45,6 @@ import {
 	Empty,
 	EmptyDescription,
 	EmptyHeader,
-	EmptyMedia,
 	EmptyTitle,
 } from "@alchemy/ui/components/empty";
 import { Input } from "@alchemy/ui/components/input";
@@ -379,15 +378,15 @@ function NewKeyDialog({
 				</DialogHeader>
 				{keyValue ? (
 					<div className="grid gap-3">
-						<div className="flex items-center gap-1 rounded-lg border px-3 py-2">
+						<div className="flex items-center gap-1 rounded-md border px-3 py-2">
 							<code className="min-w-0 flex-1 break-all font-mono text-sm">
 								{keyValue}
 							</code>
 							<CopyButton label="Copy key" value={keyValue} />
 						</div>
 						<div className="grid gap-1">
-							<span className="label-caps">Try it</span>
-							<div className="flex items-start gap-1 rounded-lg border px-3 py-2">
+							<span className="text-[13px] text-muted-foreground">Try it</span>
+							<div className="flex items-start gap-1 rounded-md border px-3 py-2">
 								<code className="min-w-0 flex-1 break-all font-mono text-xs">
 									{curlExample(SERVER_URL, keyValue)}
 								</code>
@@ -568,9 +567,6 @@ export function ApiKeysView() {
 		body = (
 			<Empty>
 				<EmptyHeader>
-					<EmptyMedia variant="icon">
-						<KeyRound />
-					</EmptyMedia>
 					<EmptyTitle>No API keys</EmptyTitle>
 					<EmptyDescription>
 						Create a key to control your servers from scripts, bots or CI.
@@ -606,7 +602,7 @@ export function ApiKeysView() {
 	}
 
 	return (
-		<Card>
+		<Card variant="plain">
 			<CardHeader>
 				<CardTitle>API keys</CardTitle>
 				<CardDescription>

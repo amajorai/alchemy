@@ -254,7 +254,7 @@ function AutoHibernateCard() {
 							to choose your own timeout.
 						</p>
 					)}
-					<div className="grid max-w-xs gap-1.5">
+					<div className="grid max-w-md gap-1.5">
 						<Label htmlFor={minutesId}>Idle minutes before hibernating</Label>
 						<Input
 							aria-invalid={!valid}
@@ -563,9 +563,8 @@ function DeleteAction() {
 						</AlertDialogHeader>
 						<div className="grid gap-1.5">
 							<Label htmlFor={inputId}>
-								Type{" "}
-								<span className="font-mono font-semibold">{server.name}</span>{" "}
-								to confirm
+								Type <span className="font-semibold">{server.name}</span> to
+								confirm
 							</Label>
 							<Input
 								autoCapitalize="off"
@@ -608,7 +607,7 @@ function DangerZone() {
 		return null;
 	}
 	return (
-		<Card className="ring-destructive/30">
+		<Card className="border-destructive/30">
 			<CardHeader>
 				<CardTitle className="text-destructive">Danger zone</CardTitle>
 			</CardHeader>
