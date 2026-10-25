@@ -187,14 +187,12 @@ export function createAccountRoutes(deps: AppDeps) {
 	const signOutResponse = async (
 		headers: Headers
 	): Promise<Response | null> => {
-		const signOut = (
-			deps.auth.api as {
-				signOut?: (input: {
-					asResponse: true;
-					headers: Headers;
-				}) => Promise<Response>;
-			}
-		).signOut;
+		const { signOut } = deps.auth.api as {
+			signOut?: (input: {
+				asResponse: true;
+				headers: Headers;
+			}) => Promise<Response>;
+		};
 		if (!signOut) {
 			return null;
 		}

@@ -203,10 +203,10 @@ function pinnedPost(
 			(response) => {
 				const retryAfter = response.headers["retry-after"];
 				const status = response.statusCode ?? 0;
-				const finish = (text: string) => {
+				const finish = (received: string) => {
 					clearTimeout(deadline);
 					resolve({
-						body: text,
+						body: received,
 						retryAfter: typeof retryAfter === "string" ? retryAfter : null,
 						status,
 					});
@@ -280,6 +280,7 @@ const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const HTTP_GONE = 410;
 const SLACK_NO_SERVICE = "no_service";
+const WHITESPACE = /\s/;
 
 /** Any 2xx is a delivery (Discord answers 204, webhooks vary). */
 const acceptAny2xx: ResponseCheck = (result) => {
@@ -298,7 +299,7 @@ export const acceptSlack: ResponseCheck = (result) => {
 	if (result.status === HTTP_OK) {
 		return;
 	}
-	const word = result.body.trim().split(/\s/)[0] ?? "";
+	const word = result.body.trim().split(WHITESPACE)[0] ?? "";
 	if (
 		result.status === HTTP_GONE ||
 		(result.status === HTTP_NOT_FOUND && word === SLACK_NO_SERVICE)

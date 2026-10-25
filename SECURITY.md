@@ -17,7 +17,8 @@ https://<web app host>/.well-known/security.txt
 ```
 
 Its `Contact:` line is the address to use (the operator sets it with
-`SECURITY_CONTACT_EMAIL`, falling back to `SUPPORT_EMAIL`). If you can't reach
+`SECURITY_CONTACT_EMAIL`, falling back to `SUPPORT_EMAIL` and then the
+platform's support address). If you can't reach
 that address, use GitHub's private vulnerability reporting for this repository
 ("Report a vulnerability" on the Security tab) where it is enabled.
 

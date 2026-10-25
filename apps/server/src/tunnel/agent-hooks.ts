@@ -111,6 +111,27 @@ export function helloUpdate(
 	return set;
 }
 
+/**
+ * v5 B7: the agent reports why a game stayed stopped (e.g. "Minecraft
+ * EULA not accepted"); show it until the next state change.
+ */
+function eulaStatusMessage(
+	server: Pick<GameServerDoc, "status" | "statusMessage">,
+	event: { reason?: string | null; state: string }
+): { statusMessage?: string | null } {
+	if (event.state === "stopped" && event.reason && server.status === "active") {
+		return { statusMessage: event.reason };
+	}
+	if (
+		event.state === "running" &&
+		server.status === "active" &&
+		EULA_STOP_REASON.test(server.statusMessage ?? "")
+	) {
+		return { statusMessage: null };
+	}
+	return {};
+}
+
 /** v4 services the tunnel feeds (all optional). */
 export interface AgentHookObservers {
 	/** Backup events (F2: mirrored into backup records, offsite copies). */
@@ -250,21 +271,7 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		} else if (server.status === "active" && event.state === "installing") {
 			set.status = "installing";
 		}
-		// v5 B7: the agent reports why a game stayed stopped (e.g. "Minecraft
-		// EULA not accepted"); show it until the next state change.
-		if (
-			event.state === "stopped" &&
-			event.reason &&
-			server.status === "active"
-		) {
-			set.statusMessage = event.reason;
-		} else if (
-			event.state === "running" &&
-			server.status === "active" &&
-			EULA_STOP_REASON.test(server.statusMessage ?? "")
-		) {
-			set.statusMessage = null;
-		}
+		Object.assign(set, eulaStatusMessage(server, event));
 		if (event.state === "running") {
 			await observeWakeReady(serverId).catch(() => null);
 		}

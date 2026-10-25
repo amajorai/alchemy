@@ -850,33 +850,7 @@ export class ProvisionerWorker {
 			type: `provision.${action}.started`,
 		});
 
-		// v6 M1: agents with "prepare-shutdown" stop the game, sync and
-		// unmount the Volume themselves before the VM is deleted.
-		const shutdownReason = prepareShutdownReason(job);
-		const shutdown = shutdownReason
-			? await prepareVmShutdown(hub, serverId, shutdownReason, (text) =>
-					jobLog.line(text)
-				)
-			: null;
-		if (
-			(action === "hibernate" || action === "destroy") &&
-			!shutdown?.called &&
-			hub.isConnected(serverId)
-		) {
-			jobLog.line("Stopping the game gracefully…");
-			try {
-				const stopped = await stopGameGracefully(hub, serverId, signal);
-				jobLog.line(
-					stopped
-						? "Game stopped."
-						: "Game did not report stopped in time; continuing."
-				);
-			} catch (error) {
-				jobLog.line(
-					`Graceful stop failed (${errorMessage(error)}); continuing.`
-				);
-			}
-		}
+		const shutdown = await this.beforeVmDeletion(job, jobLog, signal);
 
 		const snapshot = (running ?? server).toObject() as DriverServer;
 		try {
@@ -908,17 +882,7 @@ export class ProvisionerWorker {
 			}
 		} catch (error) {
 			if (shutdown?.called) {
-				const current = await GameServer.findById(serverId)
-					.select({ desiredState: 1 })
-					.lean()
-					.exec()
-					.catch(() => null);
-				await cancelVmShutdown(hub, serverId, (text) => jobLog.line(text), {
-					restartGame:
-						shutdown.result?.stoppedGame === true &&
-						action === "redeploy" &&
-						current?.desiredState === "running",
-				});
+				await this.undoShutdown(job, jobLog, shutdown);
 			}
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
@@ -929,6 +893,75 @@ export class ProvisionerWorker {
 				error: errorMessage(error),
 				serverId,
 			})
+		);
+	}
+
+	/**
+	 * Before a job that deletes (or may replace) the VM: v6 M1
+	 * `host.prepareShutdown` on agents that support it, else (hibernate,
+	 * destroy) the graceful stop of older agents.
+	 */
+	private async beforeVmDeletion(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		signal: AbortSignal
+	): Promise<PrepareShutdownOutcome | null> {
+		const { hub } = this.deps;
+		const { action } = job;
+		const serverId = job.serverId.toString();
+		// v6 M1: agents with "prepare-shutdown" stop the game, sync and
+		// unmount the Volume themselves before the VM is deleted.
+		const shutdownReason = prepareShutdownReason(job);
+		const shutdown = shutdownReason
+			? await prepareVmShutdown(hub, serverId, shutdownReason, (text) =>
+					jobLog.line(text)
+				)
+			: null;
+		if (
+			(action === "hibernate" || action === "destroy") &&
+			!shutdown?.called &&
+			hub.isConnected(serverId)
+		) {
+			jobLog.line("Stopping the game gracefully…");
+			try {
+				const stopped = await stopGameGracefully(hub, serverId, signal);
+				jobLog.line(
+					stopped
+						? "Game stopped."
+						: "Game did not report stopped in time; continuing."
+				);
+			} catch (error) {
+				jobLog.line(
+					`Graceful stop failed (${errorMessage(error)}); continuing.`
+				);
+			}
+		}
+
+		return shutdown;
+	}
+
+	/** v6 M1: the job failed while the VM may still exist. */
+	private async undoShutdown(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		shutdown: Extract<PrepareShutdownOutcome, { called: true }>
+	): Promise<void> {
+		const serverId = job.serverId.toString();
+		const current = await GameServer.findById(serverId)
+			.select({ desiredState: 1 })
+			.lean()
+			.exec()
+			.catch(() => null);
+		await cancelVmShutdown(
+			this.deps.hub,
+			serverId,
+			(text) => jobLog.line(text),
+			{
+				restartGame:
+					shutdown.result?.stoppedGame === true &&
+					job.action === "redeploy" &&
+					current?.desiredState === "running",
+			}
 		);
 	}
 
