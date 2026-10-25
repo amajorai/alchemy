@@ -4,6 +4,8 @@ import {
 	BackupUploadParamsSchema,
 	BackupUploadResultSchema,
 } from "./backups-offsite";
+import { CrashReportSchema } from "./crashes";
+import { FsSearchParamsSchema, FsSearchResultSchema } from "./file-search";
 import { EgressStatusSchema, SnatStatusSchema } from "./fleet";
 import {
 	CapabilitySchema,
@@ -115,6 +117,15 @@ export const AGENT_FEATURES = [
 	 * gracefully and the Volume is synced and unmounted cleanly.
 	 */
 	"prepare-shutdown",
+	/**
+	 * v7 P1: on the transition to `crashed`, the `state` event carries
+	 * `crashReport` (the newest Minecraft `crash-reports/crash-*.txt` or JVM
+	 * `hs_err_pid*.log` modified within CRASH_REPORT_MAX_AGE_MS, read as the
+	 * game uid, at most CRASH_REPORT_MAX_BYTES). See `@alchemy/shared/crashes`.
+	 */
+	"crash-report",
+	/** v7 P7: `fs.search` (name and content search, see `@alchemy/shared/file-search`). */
+	"fs-search",
 ] as const;
 export type AgentFeature = (typeof AGENT_FEATURES)[number];
 
@@ -565,6 +576,12 @@ export const RpcMethods = {
 		params: z.object({ from: z.string(), to: z.string() }),
 		result: Ok,
 	},
+	/**
+	 * v7 P7 (feature "fs-search"): walk `root` as the game uid, matching
+	 * base names and/or literal content. Bounded by FILE_SEARCH_MAX_ENTRIES
+	 * and FILE_SEARCH_TIME_BUDGET_MS (`truncated`); never follows symlinks.
+	 */
+	"fs.search": { params: FsSearchParamsSchema, result: FsSearchResultSchema },
 	"fs.stat": { params: PathParam, result: FileEntrySchema },
 	"fs.uploadAbort": { params: z.object({ uploadId: z.string() }), result: Ok },
 	/**
@@ -689,6 +706,7 @@ export type RpcMethod = keyof typeof RpcMethods;
 export const RPC_METHOD_FEATURES = {
 	"backup.fetch": "offsite-backups",
 	"backup.upload": "offsite-backups",
+	"fs.search": "fs-search",
 	"host.cancelShutdown": "prepare-shutdown",
 	"host.prepareShutdown": "prepare-shutdown",
 	"players.list": "players",
@@ -813,6 +831,11 @@ export const AgentEventSchema = z.discriminatedUnion("event", [
 			.max(CONSOLE_EVENT_MAX_LINES),
 	}),
 	z.object({
+		/**
+		 * v7 P1 (feature "crash-report"): only on the transition to
+		 * `crashed`, when a fresh crash report file exists.
+		 */
+		crashReport: CrashReportSchema.optional(),
 		event: z.literal("state"),
 		reason: truncatedString(ERROR_MESSAGE_MAX_CHARS).optional(),
 		state: PowerStateSchema,

@@ -55,12 +55,14 @@ import {
 	BackupsResponseSchema,
 	CreateBackupInputSchema,
 } from "./backups-offsite";
+import { CrashIncidentsResponseSchema } from "./crashes";
 import {
 	AddCustomDomainInputSchema,
 	CustomDomainDtoSchema,
 	DomainsResponseSchema,
 	SubdomainAvailabilitySchema,
 } from "./domains";
+import { FileSearchQuerySchema, FsSearchResultSchema } from "./file-search";
 import {
 	FleetRedeployInputSchema,
 	FleetResponseSchema,
@@ -192,7 +194,7 @@ export interface ApiRoute {
 	/** JSON response body (2xx). */
 	readonly response?: z.ZodType;
 	readonly responseKind?: RouteResponseKind;
-	readonly since: "v1" | "v2" | "v3" | "v4" | "v5" | "v6";
+	readonly since: "v1" | "v2" | "v3" | "v4" | "v5" | "v6" | "v7";
 	readonly summary: string;
 	readonly tag: string;
 }
@@ -1497,6 +1499,35 @@ export const V6_ROUTES: readonly ApiRoute[] = [
 		since: "v6",
 		summary: "Account-wide audit log (JSON, or CSV with format=csv)",
 		tag: "Account",
+	}),
+];
+
+/**
+ * v7 routes (P1 crash incidents, P7 file search). Not in {@link API_ROUTES}
+ * yet: the server lane appends `...V7_ROUTES` when it mounts them (the
+ * route-mount parity test in apps/server then covers them).
+ */
+export const V7_ROUTES: readonly ApiRoute[] = [
+	route({
+		access: "console.read",
+		auth: "user",
+		method: "GET",
+		path: `${S}/crashes`,
+		response: CrashIncidentsResponseSchema,
+		since: "v7",
+		summary: "Recent crash incidents with matched causes",
+		tag: "Console",
+	}),
+	route({
+		access: "files.read",
+		auth: "user",
+		method: "GET",
+		path: `${S}/files/search`,
+		query: FileSearchQuerySchema,
+		response: FsSearchResultSchema,
+		since: "v7",
+		summary: "Search files by name and content",
+		tag: "Files",
 	}),
 ];
 

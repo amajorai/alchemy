@@ -201,6 +201,11 @@ export const PLATFORM_METRICS = {
 		labels: ["location", "source"],
 		type: "histogram",
 	},
+	alchemy_waker_auth_previous_total: {
+		help: "Waker requests authenticated with WAKER_TOKEN_PREVIOUS (rotation in progress).",
+		labels: ["location"],
+		type: "counter",
+	},
 	alchemy_waker_last_poll_seconds: {
 		help: "Seconds since the waker of a location last polled.",
 		labels: ["location"],

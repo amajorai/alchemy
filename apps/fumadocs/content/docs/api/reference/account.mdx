@@ -1191,6 +1191,37 @@ Export all account data as JSON.
           "id": { "type": "string" },
           "ipv4": { "type": ["string", "null"] },
           "ipv6": { "type": ["string", "null"] },
+          "lastCrash": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "plan",
+                      "version",
+                      "mods",
+                      "ports",
+                      "files",
+                      "settings"
+                    ]
+                  },
+                  "at": { "type": "string" },
+                  "id": { "type": "string" },
+                  "lastAt": { "type": "string" },
+                  "state": {
+                    "type": "string",
+                    "enum": ["crashed", "crash_loop"]
+                  },
+                  "titles": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["at", "id", "lastAt", "state", "titles"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
           "lastSeenAt": { "type": ["string", "null"] },
           "location": {
             "type": "string",

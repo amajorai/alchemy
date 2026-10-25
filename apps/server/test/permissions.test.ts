@@ -167,12 +167,14 @@ describe("AI tool filtering", () => {
 		expect(Object.keys(filterToolsByAccess(tools, access)).sort()).toEqual([
 			"getStats",
 			"readConsole",
+			"readCrashIncident",
 		]);
 		expect(disabledCapabilities(access)).toContain("Run commands");
 		const writer = member("files.write");
 		expect(Object.keys(filterToolsByAccess(tools, writer)).sort()).toEqual([
 			"listFiles",
 			"readFile",
+			"searchFiles",
 			"writeFile",
 		]);
 	});

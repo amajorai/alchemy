@@ -220,8 +220,12 @@ export const AI_TOOL_PERMISSIONS: Record<string, Permission> = {
 	listSchedules: "schedules",
 	power: "power",
 	readConsole: "console.read",
+	/** v7 P1: one stored crash incident (console tail, crash report, matched causes). */
+	readCrashIncident: "console.read",
 	readFile: "files.read",
 	runConsoleCommand: "console.write",
+	/** v7 P7: `fs.search` over the server's files. */
+	searchFiles: "files.read",
 	searchMods: "mods",
 	writeFile: "files.write",
 };

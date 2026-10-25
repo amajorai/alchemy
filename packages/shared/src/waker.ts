@@ -191,3 +191,14 @@ export function wakerListenPorts(): WakerPort[] {
 		a.port === b.port ? a.protocol.localeCompare(b.protocol) : a.port - b.port
 	);
 }
+
+/**
+ * v7 L3b: response header the control plane sets ("1") when a waker
+ * authenticated with a token derived from `WAKER_TOKEN_PREVIOUS` instead of
+ * the current `WAKER_TOKEN`. The waker logs a warning once per process;
+ * operators watch `alchemy_waker_auth_previous_total` drop to 0 before
+ * unsetting the previous token.
+ */
+export const WAKER_TOKEN_STALE_HEADER = "x-waker-token-stale";
+/** Env name of the previous master token accepted during a rotation (control plane only). */
+export const WAKER_TOKEN_PREVIOUS_ENV = "WAKER_TOKEN_PREVIOUS";

@@ -125,10 +125,47 @@ export function parseAdminEmails(value: string | undefined): Set<string> {
 	);
 }
 
+// ---------------------------------------------------------------------------
+// v7 L5: SSH host-key pinning
+// ---------------------------------------------------------------------------
+
+/**
+ * `INFRA_HOST_KEYS=1` (packages/infra and the control plane's provisioner
+ * env) turns on deterministic per-VM SSH host keys injected through
+ * cloud-config and pinned by Alchemy's SSH (`StrictHostKeyChecking=yes`).
+ * Changing it replaces VMs (new userData), so it is opt-in.
+ */
+export const INFRA_HOST_KEYS_ENV = "INFRA_HOST_KEYS";
+/** Stack output carrying the VM's host key fingerprint (game, waker and platform stacks). */
+export const HOST_KEY_FINGERPRINT_OUTPUT = "hostKeyFingerprint";
+/** Stack output carrying the VM's `ssh-ed25519 <base64>` public line. */
+export const HOST_KEY_PUBLIC_OUTPUT = "hostKeyPublic";
+/**
+ * OpenSSH SHA-256 fingerprint, `SHA256:` + unpadded base64 of 32 bytes
+ * (43 chars), the format of `ssh-keygen -lf` and the agent's SFTP host key.
+ */
+export const HostKeyFingerprintSchema = z
+	.string()
+	.regex(
+		/^SHA256:[A-Za-z0-9+/]{43}$/,
+		"Expected an OpenSSH SHA256 fingerprint"
+	);
+/**
+ * Job log code (and ops alert kind suffix) when Alchemy's SSH refuses the
+ * VM's host key. The job fails without retry (never treated as
+ * "SSH not ready"); members see errorClass "internal".
+ */
+export const HOST_KEY_MISMATCH_CODE = "host_key_mismatch";
+
 export const FleetAgentDtoSchema = z.object({
 	agent: AgentInfoSchema.nullable(),
 	agentConnected: z.boolean(),
 	gameId: z.string(),
+	/**
+	 * v7 L5: pinned SSH host key fingerprint from the last deploy with
+	 * INFRA_HOST_KEYS on; null when unpinned, absent from older APIs.
+	 */
+	hostKeyFingerprint: HostKeyFingerprintSchema.nullable().optional(),
 	lastSeenAt: z.string().nullable(),
 	location: z.string(),
 	name: z.string(),

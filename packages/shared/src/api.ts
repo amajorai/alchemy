@@ -4,6 +4,7 @@ import { AccountDeletionStatusDtoSchema } from "./account-deletion";
 import { AccountSecurityDtoSchema } from "./account-security";
 import { ActorTypeSchema, ApiKeyDtoSchema } from "./api-keys";
 import { BackupRecordDtoSchema } from "./backups-offsite";
+import { CrashSummaryDtoSchema } from "./crashes";
 import { SubdomainSchema } from "./domains";
 import { GameIdSchema } from "./games";
 import { ConsentStatusDtoSchema } from "./legal";
@@ -222,6 +223,19 @@ import { TurnstileTokenSchema } from "./turnstile";
  *   GET    /internal/metrics                     -> Prometheus text format (OBS-2/L13)
  * v6 error codes: none new (`not_found` for a foreign session id).
  *
+ * ---- v7 ------------------------------------------------------------------
+ * (Registry entries: `V7_ROUTES` in `@alchemy/shared/openapi`; the server
+ * lane appends them to `API_ROUTES` when it mounts them.)
+ *   GET    /api/servers/:id/crashes              -> CrashIncidentsResponse                  [console.read] (P1, `@alchemy/shared/crashes`)
+ *   GET    /api/servers/:id/files/search?root=&name=&content=&limit= -> FsSearchResult      [files.read]   (P7, `@alchemy/shared/file-search`)
+ *   GameServerDto.lastCrash (P1). Schedule templates (P2) are client-side
+ *   only (`@alchemy/shared/schedule-templates`).
+ * Internal: waker requests authenticated with a token derived from
+ * WAKER_TOKEN_PREVIOUS get the response header WAKER_TOKEN_STALE_HEADER (L3b).
+ * v7 error codes: none new for clients (`agent_outdated` for `fs.search`
+ * on agents without "fs-search"; a host-key mismatch fails the job with
+ * errorClass "internal" and the log code `host_key_mismatch`, L5).
+ *
  * Errors: non-2xx with body `ApiError`. v2 error codes: `forbidden` (missing
  * permission), `agent_outdated` (409, agent lacks an AGENT_FEATURE),
  * `plan_change_invalid` (400, details: { code: PlanChangeErrorCode }),
@@ -331,6 +345,13 @@ export const GameServerDtoSchema = z.object({
 	id: z.string(),
 	ipv4: z.string().nullable(),
 	ipv6: z.string().nullable(),
+	/**
+	 * v7 P1: newest crash incident (summary; details from
+	 * `GET /api/servers/:id/crashes`). Only sent to callers with
+	 * `console.read`; null when none in the last CRASH_INCIDENT_TTL_DAYS,
+	 * absent from older APIs.
+	 */
+	lastCrash: CrashSummaryDtoSchema.nullable().optional(),
 	lastSeenAt: z.string().nullable(),
 	location: LocationIdSchema,
 	name: z.string(),
@@ -1062,6 +1083,13 @@ export const GameServerStackEnvSchema = z.object({
 		.regex(/^[1-9]\d{0,11}$/)
 		.optional(),
 	GS_GAME_ID: GameIdSchema,
+	/**
+	 * v7 L5: "1" = inject a deterministic SSH host key through cloud-config
+	 * and pin it (the provisioner sets it when the control plane has
+	 * `INFRA_HOST_KEYS=1`). Changing it replaces the VM, so it takes effect
+	 * on the next replace or wake. Absent/"0" = unpinned (pre-v7).
+	 */
+	GS_HOST_KEYS: z.enum(["0", "1"]).optional(),
 	/**
 	 * v4 F5: vanity label; with GS_DNS_ZONE the stack adds `<label>.<zone>`
 	 * A/AAAA records next to the slug's (and `_minecraft._tcp.<label>` SRV
