@@ -14,13 +14,13 @@ export interface ActivityLogFields {
 	/** v4 F3: who acted; absent on older entries (derived from `userId`). */
 	actorType?: ActorType | null;
 	createdAt: Date;
-	/** v4 F3: the API key of an `api_key` action. */
-	keyId?: string | null;
 	/**
 	 * v6 L8: client IP of the request (trusted-proxy aware). Unset after
 	 * `ACTIVITY_IP_RETENTION_DAYS` by the retention sweep.
 	 */
 	ip?: string | null;
+	/** v4 F3: the API key of an `api_key` action. */
+	keyId?: string | null;
 	message: string;
 	metadata: Record<string, unknown>;
 	/** The server acted on; null for account events (v6 L8, `account.*`). */

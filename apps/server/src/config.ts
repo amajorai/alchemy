@@ -79,18 +79,18 @@ export interface AppConfig {
 	hetznerRateLimitReserve: number;
 	/** v5 B6: legal template placeholders (LEGAL_*). */
 	legal: LegalConfig;
+	/** v5: the local driver's data root (LOCAL_DATA_ROOT, default `<repoRoot>/.alchemy-local`). */
+	localDataRoot: string;
 	/**
 	 * v6 OBS-1: log drains from LOG_DRAIN (validated at boot: production
 	 * refuses unknown names and missing drain variables).
 	 */
 	logDrains: LogDrainConfig;
-	/** v5: the local driver's data root (LOCAL_DATA_ROOT, default `<repoRoot>/.alchemy-local`). */
-	localDataRoot: string;
 	maxServersPerUser: number;
-	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
-	nativeAppOrigins: string[];
 	/** v6 OBS-2: bearer token of `/internal/metrics`; null = 404. */
 	metricsToken: string | null;
+	/** Native app schemes trusted by Better Auth (v3 H14, NATIVE_APP_ORIGINS). */
+	nativeAppOrigins: string[];
 	nodeEnv: "development" | "production" | "test";
 	/** v6 OBS-3: Discord or Slack webhook for watchdog alerts; null = mail only. */
 	opsAlertWebhookUrl: string | null;
@@ -333,20 +333,20 @@ export function loadConfig(env: CoercedEnvSchema): AppConfig {
 		legal: legalConfigFromEnv(
 			env as unknown as Record<string, string | undefined>
 		),
+		localDataRoot: resolve(
+			blank(env.LOCAL_DATA_ROOT) ?? join(repoRoot, ".alchemy-local")
+		),
 		logDrains: logDrainConfig(
 			env as unknown as Record<string, string | undefined>,
 			env.NODE_ENV,
 			(message) => process.stderr.write(`[config] ${message}\n`)
 		),
-		localDataRoot: resolve(
-			blank(env.LOCAL_DATA_ROOT) ?? join(repoRoot, ".alchemy-local")
-		),
 		maxServersPerUser: env.MAX_SERVERS_PER_USER,
+		metricsToken: blank(env.METRICS_TOKEN),
 		nativeAppOrigins:
 			nativeAppOrigins.length > 0
 				? nativeAppOrigins
 				: DEFAULT_NATIVE_APP_ORIGINS,
-		metricsToken: blank(env.METRICS_TOKEN),
 		nodeEnv: env.NODE_ENV,
 		opsAlertWebhookUrl: blank(env.OPS_ALERT_WEBHOOK_URL),
 		platformHcloudToken: separateToken(

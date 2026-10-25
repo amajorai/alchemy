@@ -145,7 +145,7 @@ export async function listAccountAudit(
 		? { $and: [filter, { createdAt: { $lt: new Date(query.before) } }] }
 		: filter;
 	const rows = await ActivityLog.find(scoped)
-		.sort({ createdAt: -1, _id: -1 })
+		.sort({ _id: -1, createdAt: -1 })
 		.limit(query.limit + 1)
 		.lean<ActivityRow[]>()
 		.exec();
@@ -173,7 +173,7 @@ export async function accountAuditForCsv(
 		? { $and: [filter, { createdAt: { $lt: new Date(query.before) } }] }
 		: filter;
 	const rows = await ActivityLog.find(scoped)
-		.sort({ createdAt: -1, _id: -1 })
+		.sort({ _id: -1, createdAt: -1 })
 		.limit(AUDIT_CSV_MAX_ROWS)
 		.lean<ActivityRow[]>()
 		.exec();

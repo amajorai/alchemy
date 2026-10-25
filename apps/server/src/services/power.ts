@@ -100,7 +100,10 @@ export async function queueWake(
 			desiredState: "running",
 			statusMessage: "Wake queued",
 			// v6 L13: observed when the agent first reports the game running.
-			wakeRequest: { at: new Date(), source: wakeSourceOf(activity.source, userId) },
+			wakeRequest: {
+				at: new Date(),
+				source: wakeSourceOf(activity.source, userId),
+			},
 		},
 	});
 	await deps.queue.enqueue(serverId, "wake");

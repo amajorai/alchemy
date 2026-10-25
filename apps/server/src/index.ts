@@ -3,7 +3,6 @@ import { getPlan } from "@alchemy/shared/plans";
 import { initLogger } from "evlog";
 import { websocket } from "hono/bun";
 
-
 import { createApp } from "./app";
 import { UsageMeter } from "./billing/usage";
 import { loadConfig } from "./config";
@@ -175,15 +174,16 @@ const usage =
 // replacing the H13 boot warning) and the status page history.
 const watchdog = new PlatformWatchdog({
 	config,
-	emailOperators: (subject, text) => deps.capacity.emailOperators(subject, text),
+	emailOperators: (subject, text) =>
+		deps.capacity.emailOperators(subject, text),
 	readiness: () => readiness(deps),
 });
 const maintenance = new MaintenanceLoop(deps);
 runtimeState.loops = {
 	maintenance,
 	provisioner: worker,
-	watchdog,
 	scheduler: deps.scheduler,
+	watchdog,
 	...(usage ? { usage } : {}),
 };
 

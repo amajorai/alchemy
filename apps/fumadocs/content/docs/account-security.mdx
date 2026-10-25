@@ -6,15 +6,18 @@ icon: LockKeyhole
 
 Your account controls every server you own and every server shared with you, so
 it deserves the same care as the servers themselves. This page covers password
-reset, two-factor authentication (2FA), the sessions list and the audit log. All
-of them live in the **Security** part of your account settings on the web app.
+reset, two-factor authentication (2FA), the sessions list and the audit log. On
+the web app, 2FA and sessions are under **Account → Security**
+(`/account/security`) and the audit log under **Account → Audit log**
+(`/account/audit`).
 
 ## Forgot your password?
 
 <Steps>
 <Step>
-Click **Forgot password?** under the password field on the web sign-in page. In
-the mobile app, the same link opens the web page in your browser.
+Click **Forgot password?** under the password field on the web sign-in page
+(it opens `/forgot-password`). In the mobile app, the same link opens that page
+in your browser.
 </Step>
 <Step>
 Enter your email address. The page always answers "If an account exists for this
@@ -22,7 +25,7 @@ address, we've sent a link", whether or not an account exists, so nobody can use
 it to find out who has an account.
 </Step>
 <Step>
-Open the link in the email within **<Fact name="passwordResetTtl" />** and choose a
+Open the link in the email (it lands on `/reset-password`) within **<Fact name="passwordResetTtl" />** and choose a
 new password of at least <Fact name="passwordMinLength" /> (at most
 <Fact name="passwordMaxLength" />).
 </Step>
@@ -31,7 +34,7 @@ new password of at least <Fact name="passwordMinLength" /> (at most
 Setting a new password **signs out every session** of your account, on every
 device, including the mobile app and the browser extension. Sign in again with
 the new password. An expired or already used link shows "This link is invalid or
-has expired" with a button to send a new one.
+has expired" with a **Send a new link** button.
 
 Reset requests are rate limited per IP address. Each request and each password
 change is recorded in your [audit log](#audit-log).
@@ -52,7 +55,8 @@ code changes every 30 seconds, so a leaked password alone is no longer enough.
 
 <Steps>
 <Step>
-Open **Security → Two-factor authentication** and click **Enable**. Confirm with
+Open **Account → Security**, find the **Two-factor authentication** card and
+click **Enable**. Confirm with
 your password.
 </Step>
 <Step>
@@ -73,11 +77,11 @@ your password manager.
 
 ### Signing in with 2FA
 
-After your password, the sign-in page asks for the code from your authenticator
-app.
+After your password, the web app moves to a second step (`/sign-in/two-factor`)
+that asks for the code from your authenticator app.
 
 - **Use a backup code** switches the prompt to a backup code. Each backup code
-  works once. The Security settings show how many you have left.
+  works once. **Account → Security** shows how many you have left.
 - **Trust this device for <Fact name="trustedDeviceDays" />** skips the code on
   this browser or phone until then. Don't use it on shared computers.
 - The prompt expires after 10 minutes, and too many wrong codes end it. Sign in
@@ -89,7 +93,7 @@ sign-in of its own: it uses your web session, so sign in on the web.
 
 ### Backup codes and recovery
 
-- **Regenerate** backup codes in the Security settings (confirm with your
+- **Regenerate** backup codes in **Account → Security** (confirm with your
   password) when you've used several or think they leaked. The old ones stop
   working at once.
 - **Lost your phone?** Sign in with a backup code, then disable 2FA and enable it
@@ -100,7 +104,8 @@ sign-in of its own: it uses your web session, so sign in on the web.
 
 ### Turn it off
 
-**Security → Two-factor authentication → Disable**, confirmed with your password.
+In **Account → Security**, click **Disable** on the **Two-factor authentication**
+card and confirm with your password.
 Turning 2FA on or off and regenerating backup codes are recorded in the audit log.
 
 ### API keys and 2FA
@@ -113,8 +118,8 @@ use; creating and revoking them is recorded in the audit log.
 
 ## Sessions
 
-Every sign-in creates a session. **Security → Sessions** lists them, newest
-activity first:
+Every sign-in creates a session. The **Sessions** card in **Account → Security**
+lists them, newest activity first:
 
 | Column | Shows |
 | --- | --- |
@@ -143,7 +148,8 @@ first:
 - **account events**: sign-ins, password resets and changes, 2FA changes, session
   revocations, API keys, email changes and account deletion requests.
 
-Filter it by server, page through it, and click **Download CSV** to export up to
+Open **Account → Audit log** (`/account/audit`). Filter it by server, page
+through it, and click **Download CSV** to export up to
 <Fact name="auditCsvMaxRows" /> rows. Each entry shows the IP address and user
 agent of the request when you may see them: on your own actions, and on your
 members' actions on servers you own. Members don't see the owner's or each other's

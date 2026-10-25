@@ -117,7 +117,9 @@ export async function syncIndexes(): Promise<void> {
 			ensureAuthTtlIndex(collection, name)
 		),
 		...AUTH_USER_INDEXES.map(({ collection, name }) =>
-			mongoose.connection.collection(collection).createIndex({ userId: 1 }, { name })
+			mongoose.connection
+				.collection(collection)
+				.createIndex({ userId: 1 }, { name })
 		),
 	]);
 	await Promise.all(

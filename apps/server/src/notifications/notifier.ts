@@ -19,9 +19,9 @@ import type { EmailTransport } from "../lib/email";
 import { createLogger, errorMessage } from "../lib/logger";
 import { assertPublicUrl, type HostResolver } from "../lib/public-host";
 import { SecretBox } from "../lib/secret-box";
+import { countFailedNotification } from "../observability/counters";
 import { type ActivityInput, onActivity } from "../services/activity";
 import { findUser } from "../services/users";
-import { countFailedNotification } from "../observability/counters";
 import { DeliveryError, type DeliveryTarget, deliver } from "./deliver";
 import { buildPayload, channelDisabledEmail } from "./render";
 

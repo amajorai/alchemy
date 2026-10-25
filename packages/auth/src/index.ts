@@ -66,7 +66,10 @@ export interface AuthConfig {
 export const CLIENT_IP_HEADER = "x-alchemy-client-ip";
 
 /** v6 U6: `/request-password-reset` requests per IP per window. */
-export const PASSWORD_RESET_REQUEST_LIMIT = { max: 3, window: 15 * 60 } as const;
+export const PASSWORD_RESET_REQUEST_LIMIT = {
+	max: 3,
+	window: 15 * 60,
+} as const;
 
 /** Polar webhook handlers the API server injects (all optional). */
 export type PolarWebhookHandlers = Omit<WebhooksOptions, "secret">;
@@ -111,20 +114,26 @@ export interface CreateAuthOptions {
 	 */
 	nodeEnv?: "development" | "production" | "test";
 	/**
-	 * @deprecated The generic client checkout endpoint is not mounted (it let
-	 * clients attach arbitrary metadata to checkouts); kept for compatibility.
-	 */
-	polarProducts?: Record<string, string>;
-	/**
 	 * v6 L8: receives sign-ins, password changes and 2FA changes for the
 	 * account audit log. Failures are swallowed (auditing never blocks auth).
 	 */
 	onAccountEvent?: (event: AccountAuthEvent) => Promise<void> | void;
 	/**
+	 * @deprecated The generic client checkout endpoint is not mounted (it let
+	 * clients attach arbitrary metadata to checkouts); kept for compatibility.
+	 */
+	polarProducts?: Record<string, string>;
+	/**
 	 * v5 B6: email sign-ups must send `acceptTerms: true` and the current
 	 * `termsVersion` (`SignUpConsentSchema`); default true.
 	 */
 	requireTermsConsent?: boolean;
+	/**
+	 * v6 U6: delivers password reset links (`/request-password-reset`).
+	 * Required in production (createAuth throws without one); without it
+	 * password reset is unavailable.
+	 */
+	sendResetPassword?: (email: PasswordResetEmail) => Promise<void>;
 	/**
 	 * Delivers email verification links. When set, sign-up sends one and
 	 * email/password sign-in requires a verified address. Required in
@@ -132,12 +141,6 @@ export interface CreateAuthOptions {
 	 * still require a verified address).
 	 */
 	sendVerificationEmail?: (email: VerificationEmail) => Promise<void>;
-	/**
-	 * v6 U6: delivers password reset links (`/request-password-reset`).
-	 * Required in production (createAuth throws without one); without it
-	 * password reset is unavailable.
-	 */
-	sendResetPassword?: (email: PasswordResetEmail) => Promise<void>;
 	/** Webhook handlers (used only when `POLAR_WEBHOOK_SECRET` is set). */
 	webhooks?: PolarWebhookHandlers;
 }
@@ -320,7 +323,10 @@ export function accountEventOf(
 	ctx: AuditHookContext
 ): Omit<AccountAuthEvent, "ip" | "userAgent"> | null {
 	const { context, path = "" } = ctx;
-	if (context.returned instanceof APIError || context.returned instanceof Error) {
+	if (
+		context.returned instanceof APIError ||
+		context.returned instanceof Error
+	) {
 		return null;
 	}
 	const created = context.newSession?.user.id ?? null;
@@ -532,7 +538,10 @@ export function createAuth(
 							{
 								url,
 								user,
-							}: { url: string; user: { email: string; id: string; name: string } },
+							}: {
+								url: string;
+								user: { email: string; id: string; name: string };
+							},
 							request?: Request
 						) => {
 							await sendResetPassword({
