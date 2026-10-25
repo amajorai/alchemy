@@ -27,7 +27,8 @@ test("file search: by name, then by content opening the editor at the line", asy
 		await box.fill("difficulty=");
 		await box.press("Enter");
 		const hit = results
-			.getByRole("link", { name: /^server\.properties line \d+$/ })
+			// Name = "<path>, line <N> <preview>" (the preview tells matches apart).
+			.getByRole("link", { name: /^server\.properties, line \d+\b/ })
 			.first();
 		await expect(hit).toBeVisible();
 		await expect(results.getByText(/difficulty=easy/).first()).toBeVisible();
