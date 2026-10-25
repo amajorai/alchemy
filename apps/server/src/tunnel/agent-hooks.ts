@@ -3,6 +3,7 @@ import {
 	type GameServerDoc,
 } from "@alchemy/db/models/game-server.model";
 import type { ServerStatus } from "@alchemy/shared/api";
+import { CRASH_CONSOLE_TAIL_LINES } from "@alchemy/shared/crashes";
 import { idleHibernateAtMinutes, TRIAL } from "@alchemy/shared/plans";
 import {
 	type AgentEvent,
@@ -23,6 +24,10 @@ import { observeWakeReady } from "../observability/wake-to-ready";
 import { IDLE_HIBERNATE_REASON, type JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
+import {
+	type RecordedCrash,
+	recordCrashIncident,
+} from "../services/crash-incidents";
 import { queueNetworkRedeploy } from "../services/network";
 import type { ServerStore } from "../services/server-store";
 import type {
@@ -252,6 +257,32 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		});
 	};
 
+	/**
+	 * v7 P1: store the crash as an incident (console tail from the bus,
+	 * crash report from agents with `crash-report`). Never blocks the state
+	 * update: failures are logged and yield null.
+	 */
+	const storeCrash = async (
+		server: GameServerDoc,
+		event: Extract<AgentEvent, { event: "state" }>
+	): Promise<RecordedCrash | null> => {
+		const serverId = server._id.toString();
+		try {
+			return await recordCrashIncident({
+				consoleLines: bus.consoleTail(serverId, CRASH_CONSOLE_TAIL_LINES),
+				crashReport: event.crashReport ?? null,
+				secret: deps.secret,
+				server,
+			});
+		} catch (error) {
+			log.warn("failed to store crash incident", {
+				error: errorMessage(error),
+				serverId,
+			});
+			return null;
+		}
+	};
+
 	const onState = async (
 		serverId: string,
 		event: Extract<AgentEvent, { event: "state" }>
@@ -276,8 +307,19 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 			await observeWakeReady(serverId).catch(() => null);
 		}
 		if (event.state === "crashed") {
+			const crash = await storeCrash(server, event);
 			await logActivity({
 				message: `Game crashed${event.reason ? `: ${event.reason}` : ""}`,
+				// v7 P1: the notifier names the likely cause from `signatures`.
+				...(crash
+					? {
+							metadata: {
+								incidentId: crash.incident._id.toString(),
+								occurrences: crash.incident.occurrences,
+								signatures: crash.incident.signatureIds,
+							},
+						}
+					: {}),
 				serverId,
 				type: "power.crashed",
 			});

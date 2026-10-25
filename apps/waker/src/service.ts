@@ -52,6 +52,11 @@ export interface WakerDeploymentShape {
 	readonly bundleDir: string;
 	/** Environment written to `/opt/<unit>/env` (see `WakerEnvSchema`). */
 	readonly env: Record<string, unknown>;
+	/**
+	 * v7 L5: the waker VM's expected SSH host public key line, pinned by
+	 * Alchemy's SSH (patched `ServiceProps.hostPublicKey`). Unset: not pinned.
+	 */
+	readonly hostPublicKey?: string;
 	readonly server: Server;
 }
 
@@ -151,6 +156,10 @@ const wakerProps = Effect.serviceOption(WakerDeployment).pipe(
 				extraFiles: [
 					{ destination: WAKER_BUNDLE_DIR, source: deployment.bundleDir },
 				],
+				// Only when pinned: a new prop would redeploy every unit.
+				...(deployment.hostPublicKey === undefined
+					? {}
+					: { hostPublicKey: deployment.hostPublicKey }),
 				main: import.meta.url,
 				server: deployment.server,
 			}),

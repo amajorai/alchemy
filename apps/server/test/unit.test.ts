@@ -9,6 +9,12 @@ import { GAMES } from "@alchemy/shared/games";
 
 import { ApiHttpError, toApiHttpError } from "../src/lib/errors";
 import { TokenBucketLimiter } from "../src/lib/rate-limit";
+import {
+	redactSecrets,
+	restoreRedacted,
+	scrubValues,
+	secretVariableValues,
+} from "../src/lib/redact";
 import { buildRuntimeConfig } from "../src/lib/runtime-config";
 import { generateSlug } from "../src/lib/slug";
 import {
@@ -24,12 +30,6 @@ import {
 	statusAfterFailure,
 	statusAfterSuccess,
 } from "../src/provisioner/lifecycle";
-import {
-	redactSecrets,
-	restoreRedacted,
-	scrubValues,
-	secretVariableValues,
-} from "../src/routes/ai";
 import { buildCatalog } from "../src/routes/catalog";
 import { isAllowedOrigin, socketOrigins } from "../src/routes/socket";
 import {

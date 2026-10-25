@@ -1503,9 +1503,9 @@ export const V6_ROUTES: readonly ApiRoute[] = [
 ];
 
 /**
- * v7 routes (P1 crash incidents, P7 file search). Not in {@link API_ROUTES}
- * yet: the server lane appends `...V7_ROUTES` when it mounts them (the
- * route-mount parity test in apps/server then covers them).
+ * v7 routes (P1 crash incidents, P7 file search), appended to
+ * {@link API_ROUTES} once the server mounted them (the route-mount parity
+ * test in apps/server covers them).
  */
 export const V7_ROUTES: readonly ApiRoute[] = [
 	route({
@@ -1531,11 +1531,12 @@ export const V7_ROUTES: readonly ApiRoute[] = [
 	}),
 ];
 
-/** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES} and {@link V6_ROUTES}). */
+/** Every route of the API (the v1–v4 routes, then {@link V5_ROUTES}, {@link V6_ROUTES} and {@link V7_ROUTES}). */
 export const API_ROUTES: readonly ApiRoute[] = [
 	...PRE_V5_ROUTES,
 	...V5_ROUTES,
 	...V6_ROUTES,
+	...V7_ROUTES,
 ];
 
 const TEMPLATE_PARAM = /\{(\w+)\}/g;

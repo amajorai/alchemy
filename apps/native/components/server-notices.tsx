@@ -1,4 +1,5 @@
 import type { GameServerDto } from "@alchemy/shared/api";
+import type { PowerState } from "@alchemy/shared/protocol";
 import { Ionicons } from "@expo/vector-icons";
 import { openBrowserAsync } from "expo-web-browser";
 import { Button, cn, useThemeColor, useToast } from "heroui-native";
@@ -6,6 +7,7 @@ import { useCallback } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { errorMessage } from "@/lib/api";
+import { crashSummaryView } from "@/lib/crashes";
 import {
 	publicStatusPath,
 	publicStatusUrl,
@@ -48,6 +50,38 @@ export function TrialBanner({ trial }: { trial: TrialInfo }) {
 					{view.title}
 				</Text>
 				<Text className="text-muted text-xs">{view.description}</Text>
+			</View>
+		</View>
+	);
+}
+
+/**
+ * Read-only crash summary (v7 P1): "Crashed 2 min ago: Out of memory"
+ * while the game is crashed or for a few hours after the last crash. The
+ * API sends `lastCrash` only to callers with `console.read`.
+ */
+export function CrashNotice({
+	powerState,
+	server,
+}: {
+	powerState: PowerState | null;
+	server: Pick<GameServerDto, "lastCrash">;
+}) {
+	const danger = useThemeColor("danger");
+	const view = crashSummaryView(server, powerState);
+	if (!view) {
+		return null;
+	}
+	return (
+		<View
+			accessibilityLabel={view.accessibilityLabel}
+			accessibilityRole="alert"
+			className="flex-row gap-3 rounded-md border border-danger/40 p-3"
+		>
+			<Ionicons color={danger} name="warning-outline" size={18} />
+			<View className="flex-1 gap-0.5">
+				<Text className="font-medium text-danger text-sm">{view.title}</Text>
+				<Text className="text-muted text-xs">{view.detail}</Text>
 			</View>
 		</View>
 	);

@@ -2,12 +2,14 @@ import type { AccountDeletionStatusDto } from "@alchemy/shared/account-deletion"
 import {
 	type AccountDto,
 	type ApiError,
+	type CatalogFeatures,
 	type CheckoutResponse,
 	type GameServerDto,
 	hasStaticIp,
 	type PowerAction,
 	type ServerStatus,
 } from "@alchemy/shared/api";
+import type { BackupRecordDto } from "@alchemy/shared/backups-offsite";
 import {
 	hasPermission,
 	type Permission,
@@ -22,6 +24,7 @@ import type { PowerState, Stats } from "@alchemy/shared/protocol";
 import { Platform } from "react-native";
 
 import { authClient } from "@/lib/auth-client";
+import { downloadTarget } from "@/lib/backups";
 import {
 	capabilityHeaders,
 	wakerServes,
@@ -118,30 +121,98 @@ async function apiRequest(
 	}
 	const text = await response.text();
 	if (!response.ok) {
-		let json: unknown = null;
-		try {
-			json = text ? JSON.parse(text) : null;
-		} catch {
-			json = null;
-		}
-		if (isApiError(json)) {
-			throw new ApiRequestError(json.error.message, {
-				code: json.error.code,
-				status: response.status,
-			});
-		}
-		const unauthorized = response.status === 401;
-		throw new ApiRequestError(
-			unauthorized
-				? "Your session has expired. Please sign in again."
-				: `Request failed (${response.status})`,
-			{
-				code: unauthorized ? "unauthorized" : "http_error",
-				status: response.status,
-			}
-		);
+		throw apiErrorFrom(response.status, text);
 	}
 	return text;
+}
+
+/** The `ApiRequestError` for a non-2xx response with body `text`. */
+export function apiErrorFrom(status: number, text: string): ApiRequestError {
+	let json: unknown = null;
+	try {
+		json = text ? JSON.parse(text) : null;
+	} catch {
+		json = null;
+	}
+	if (isApiError(json)) {
+		return new ApiRequestError(json.error.message, {
+			code: json.error.code,
+			status,
+		});
+	}
+	const unauthorized = status === 401;
+	return new ApiRequestError(
+		unauthorized
+			? "Your session has expired. Please sign in again."
+			: `Request failed (${status})`,
+		{
+			code: unauthorized ? "unauthorized" : "http_error",
+			status,
+		}
+	);
+}
+
+/**
+ * Resolve an authenticated redirect (the backup download 302) to its
+ * target without reading the body: the request is aborted as soon as the
+ * headers of the final response arrive, so a large archive is never
+ * fetched into memory. On web the browser sends the session cookie on a
+ * top-level navigation, so the API URL itself is returned.
+ */
+export async function resolveRedirect(path: string): Promise<string> {
+	const requestUrl = `${getServerUrl()}${path}`;
+	if (Platform.OS === "web") {
+		return requestUrl;
+	}
+	const headers = {
+		Accept: "application/json",
+		...capabilityHeaders(),
+		...(await getAuthHeaders()),
+	};
+	return await new Promise<string>((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open("GET", requestUrl);
+		for (const [name, value] of Object.entries(headers)) {
+			xhr.setRequestHeader(name, value);
+		}
+		xhr.onreadystatechange = () => {
+			if (xhr.readyState === XMLHttpRequest.HEADERS_RECEIVED) {
+				const target = downloadTarget(requestUrl, xhr.status, xhr.responseURL);
+				if (target) {
+					xhr.onreadystatechange = null;
+					xhr.abort();
+					resolve(target);
+				}
+				return;
+			}
+			if (xhr.readyState !== XMLHttpRequest.DONE) {
+				return;
+			}
+			if (xhr.status === 0) {
+				reject(
+					new ApiRequestError(
+						"Could not reach the server. Check your connection.",
+						{ code: "network_error", status: 0 }
+					)
+				);
+				return;
+			}
+			const target = downloadTarget(requestUrl, xhr.status, xhr.responseURL);
+			if (target) {
+				resolve(target);
+				return;
+			}
+			reject(
+				xhr.status >= 200 && xhr.status < 300
+					? new ApiRequestError("The download link is unavailable.", {
+							code: "http_error",
+							status: xhr.status,
+						})
+					: apiErrorFrom(xhr.status, xhr.responseText)
+			);
+		};
+		xhr.send();
+	});
 }
 
 export async function apiFetch<T>(
@@ -166,11 +237,20 @@ export function errorMessage(error: unknown): string {
 	return "Something went wrong";
 }
 
+function backupPath(id: string, backupId: string): string {
+	return `/api/servers/${encodeURIComponent(id)}/backups/${encodeURIComponent(backupId)}`;
+}
+
 export const api = {
 	/** v5 B6: accept the current terms version (`POST /api/account/consent`). */
 	acceptTerms: (version: string) =>
 		apiFetch<AccountDto>("/api/account/consent", {
 			body: { version },
+			method: "POST",
+		}),
+	/** v4 F2: copy a local backup offsite (`BackupRecordDto`). */
+	backupOffsite: (id: string, backupId: string) =>
+		apiFetch<BackupRecordDto>(`${backupPath(id, backupId)}/offsite`, {
 			method: "POST",
 		}),
 	/** v5 H7: cancel a scheduled deletion during the grace period. */
@@ -182,6 +262,20 @@ export const api = {
 			`/api/servers/${encodeURIComponent(id)}/checkout`,
 			{ method: "POST" }
 		),
+	/** Take a backup now; v4 answers `BackupRecordDto`, v3 an agent `Backup`. */
+	createBackup: (id: string, name: string) =>
+		apiFetch<unknown>(`/api/servers/${encodeURIComponent(id)}/backups`, {
+			body: { name },
+			method: "POST",
+		}),
+	/** Delete a backup; `all` removes the local and offsite copies. */
+	deleteBackup: (id: string, backupId: string) =>
+		apiFetch<{ ok: true }>(`${backupPath(id, backupId)}?scope=all`, {
+			method: "DELETE",
+		}),
+	/** Presigned URL of an offsite copy (the download route answers 302). */
+	downloadBackupUrl: (id: string, backupId: string) =>
+		resolveRedirect(`${backupPath(id, backupId)}/download`),
 	/**
 	 * v5 H7: the account as JSON (`GET /api/account/export`), returned as
 	 * text so it can be shared as-is.
@@ -193,10 +287,22 @@ export const api = {
 	/** v5 H7: `AccountDeletionStatusDto`, or 404 on pre-v5 APIs. */
 	getAccountDeletion: (signal?: AbortSignal) =>
 		apiFetch<unknown>("/api/account/deletion", { signal }),
-	/** Public catalog; the app reads `wakerLocations` (F1) and `billingMode` (v3 U1). */
+	/**
+	 * Backups (v4 `BackupsResponse`, v3 `{ backups: Backup[] }`); parse with
+	 * `parseBackups`.
+	 */
+	getBackups: (id: string, signal?: AbortSignal) =>
+		apiFetch<unknown>(`/api/servers/${encodeURIComponent(id)}/backups`, {
+			signal,
+		}),
+	/**
+	 * Public catalog; the app reads `wakerLocations` (F1), `billingMode`
+	 * (v3 U1) and `features.offsiteBackups` (v4, absent = off).
+	 */
 	getCatalog: (signal?: AbortSignal) =>
 		apiFetch<{
 			billingMode?: "subscription" | "usage" | "free";
+			features?: Partial<CatalogFeatures>;
 			wakerLocations?: string[];
 		} | null>("/api/catalog", {
 			signal,
@@ -243,6 +349,11 @@ export const api = {
 	requestAccountDeletion: (confirmEmail: string) =>
 		apiFetch<AccountDeletionStatusDto>("/api/account/deletion", {
 			body: { confirmEmail },
+			method: "POST",
+		}),
+	/** Restore a backup (a remote-only one is fetched to the VM first). */
+	restoreBackup: (id: string, backupId: string) =>
+		apiFetch<{ ok: true }>(`${backupPath(id, backupId)}/restore`, {
 			method: "POST",
 		}),
 	sendCommand: (id: string, command: string) =>

@@ -1,6 +1,6 @@
 ---
 title: File manager & editor
-description: Browse, upload, extract, pull from URL, edit, and manage permissions of your server files.
+description: Browse, search, upload, extract, pull from URL, edit, and manage permissions of your server files.
 icon: FolderOpen
 ---
 
@@ -17,6 +17,37 @@ tunnel.
 - Lists are capped at 10,000 entries per directory.
 - The game's **quick config files**, such as `server.properties` or
   `tf/cfg/server.cfg`, appear as shortcuts at the top.
+
+## Searching
+
+The search box in the file-manager toolbar searches the current folder and
+everything below it.
+
+- **By name**: start typing and results update as you type. Plain text matches
+  anywhere in the file name (`server` finds `server.properties`); `*` and `?`
+  work as wildcards over the whole name (`*.toml`, `config-?.yml`). Name search
+  is not case-sensitive.
+- **By content**: press <kbd>Enter</kbd> to also search inside files. Each
+  result shows the line number and a preview of the matching line; click it to
+  open the file in the editor at that line. Up to 5 matches are shown per file.
+- Search does not descend into world region data and other bulky folders
+  (`region`, `entities`, `poi`, `backups`, `steamapps`, `.git`,
+  `node_modules`).
+- Content search skips binary files, archives, images, world data (`.jar`,
+  `.zip`, `.mca`, `.dat`, `.vpk`, `.bsp` and similar) and files larger than 1 MB.
+  Those can still be found by name.
+- A search looks at up to 20,000 entries for at most 5 seconds and returns up to
+  200 results. When it stops early, the panel says **Results truncated**:
+  search a narrower folder or use a more specific term.
+- Symlinks are never followed.
+- Search needs a current server agent. On an older one the panel says "Search
+  isn't available until the server is updated": redeploy it, or it updates on
+  the next wake.
+
+The [AI assistant](/docs/panel/ai-assistant) uses the same search through its
+`searchFiles` tool, and scripts can call
+`GET /api/servers/:id/files/search?root=&name=&content=` with the **View
+files** permission (see the [API reference](/docs/api/files)).
 
 ## Uploading
 

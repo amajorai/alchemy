@@ -859,6 +859,12 @@ export type NotificationTestResponse = z.infer<
  * (= every v4 feature off).
  */
 export const CatalogFeaturesSchema = z.object({
+	/**
+	 * v7: the AI assistant is configured (GOOGLE_GENERATIVE_AI_API_KEY set).
+	 * Absent from older APIs (= unknown; clients keep the assistant visible
+	 * and surface its `ai_unavailable` error).
+	 */
+	assistant: z.boolean().optional(),
 	/** CF_API_KEY is set: CurseForge modpack search. */
 	curseforge: z.boolean(),
 	/** `<label>.<zone>` suffix shown in the subdomain field; null without a zone. */

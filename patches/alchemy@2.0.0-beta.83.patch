@@ -1,0 +1,567 @@
+diff --git a/lib/Hetzner/Service.d.ts b/lib/Hetzner/Service.d.ts
+--- a/lib/Hetzner/Service.d.ts
++++ b/lib/Hetzner/Service.d.ts
+@@ -1,5 +1,6 @@
+ import * as Hetzner from "@distilled.cloud/hetzner";
+ import * as Effect from "effect/Effect";
++import type * as Output from "../Output.ts";
+ import { Platform, type Main, type PlatformProps } from "../Platform.ts";
+ import * as Provider from "../Provider.ts";
+ import { Resource } from "../Resource.ts";
+@@ -59,6 +60,14 @@ export interface ServiceProps extends PlatformProps {
+         source: string;
+         destination: string;
+     }>;
++    /**
++     * Expected SSH host public key of the Server (`<type> <base64> [comment]`).
++     * When set, every deploy/delete SSH session pins it
++     * (`StrictHostKeyChecking=yes`) and fails with a `host_key_mismatch:`
++     * `Hetzner.SshError` when the host presents another key. Not a stable
++     * property: changing it never replaces the Service.
++     */
++    hostPublicKey?: string | Output.Output<string>;
+ }
+ export type Service = Resource<"Hetzner.Service", ServiceProps, {
+     /** Numeric Hetzner Server ID the unit runs on. */
+diff --git a/lib/Hetzner/Service.js b/lib/Hetzner/Service.js
+--- a/lib/Hetzner/Service.js
++++ b/lib/Hetzner/Service.js
+@@ -98,6 +98,10 @@ const privateKeyOf = (value) => {
+         return undefined;
+     return unwrapKey(value.privateKey);
+ };
++const hostPublicKeyOf = (props) => {
++    const value = props?.hostPublicKey;
++    return typeof value === "string" && value.length > 0 ? value : undefined;
++};
+ const createUnitName = (id, existing) => existing !== undefined
+     ? Effect.succeed(existing)
+     : createPhysicalName({
+@@ -116,6 +120,7 @@ export const ServiceProvider = () => Provider.effect(Service, Effect.gen(functio
+     });
+     const openSession = (news) => sshClientForServer(news.server, {
+         privateKey: privateKeyOf(news.server),
++        hostPublicKey: hostPublicKeyOf(news),
+     });
+     return Service.Provider.of({
+         stables: ["serverId", "unitName"],
+diff --git a/lib/Hetzner/Ssh.d.ts b/lib/Hetzner/Ssh.d.ts
+--- a/lib/Hetzner/Ssh.d.ts
++++ b/lib/Hetzner/Ssh.d.ts
+@@ -28,7 +28,29 @@ export interface SshOptions {
+     user?: string;
+     /** PKCS8 PEM private key. Defaults to the Server's deploy key. */
+     privateKey?: string | Redacted.Redacted<string>;
++    /**
++     * Expected host public key of the Server (`<type> <base64> [comment]`,
++     * one OpenSSH public key line). When set, `ssh`/`scp` run with
++     * `StrictHostKeyChecking=yes` against a `known_hosts` holding only this
++     * key, and a connection to a host presenting any other key fails with an
++     * {@link SshError} whose message starts with
++     * {@link HOST_KEY_MISMATCH_PREFIX}. Unset: host keys are not checked.
++     */
++    hostPublicKey?: string;
+ }
++/** Message prefix of the {@link SshError} raised when the host key does not match `hostPublicKey`. */
++export declare const HOST_KEY_MISMATCH_PREFIX = "host_key_mismatch:";
++/** `HostKeyAlias` the pinned key is stored under in the session's `known_hosts`. */
++export declare const HOST_KEY_ALIAS = "alchemy-target";
++/**
++ * Validate a pinned host key line and return `{ type, line }`, or
++ * undefined when it is not a single OpenSSH public key line (a newline
++ * would let it inject extra `known_hosts` entries).
++ */
++export declare const parseHostPublicKey: (value: string) => {
++    type: string;
++    line: string;
++} | undefined;
+ export type SshServices = FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope;
+ export interface SshClient {
+     exec: (command: string) => Effect.Effect<SshExecResult, SshError, SshServices>;
+@@ -57,6 +79,11 @@ export interface SshClient {
+ export interface Ssh extends Binding.Service<Ssh, "Hetzner.Ssh", (server: Server, options?: SshOptions) => Effect.Effect<SshClient, SshError, SshServices>> {
+ }
+ export declare const Ssh: Ssh;
++/** `ssh`/`scp` options of a session (exported for tests). */
++export declare const sshArgs: (keyPath: string, pin?: {
++    knownHostsPath: string;
++    keyType: string;
++}) => string[];
+ /**
+  * Open an SSH session against `host` with the given private key. Writes
+  * the key to a temp file (mode 0600) for `ssh`/`scp`.
+@@ -65,6 +92,7 @@ export declare const openSshClient: (input: {
+     host: string;
+     privateKey: string;
+     user?: string;
++    hostPublicKey?: string;
+ }) => Effect.Effect<{
+     exec: (command: string) => Effect.Effect<{
+         code: number;
+@@ -73,7 +101,7 @@ export declare const openSshClient: (input: {
+     }, SshError, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>;
+     scp: (local: string | Uint8Array<ArrayBufferLike>, remote: string) => Effect.Effect<undefined, SshError, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>;
+     close: Effect.Effect<void, never, never>;
+-}, import("effect/PlatformError").PlatformError, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path | Scope.Scope>;
++}, SshError | import("effect/PlatformError").PlatformError, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path | Scope.Scope>;
+ export declare const sshClientForServer: (server: Server, options?: SshOptions | undefined) => Effect.Effect<{
+     exec: (command: string) => Effect.Effect<{
+         code: number;
+diff --git a/lib/Hetzner/Ssh.js b/lib/Hetzner/Ssh.js
+--- a/lib/Hetzner/Ssh.js
++++ b/lib/Hetzner/Ssh.js
+@@ -11,6 +11,21 @@ import * as Binding from "../Binding.js";
+ export class SshError extends Data.TaggedError("Hetzner.SshError") {
+ }
+ export const Ssh = Binding.Service("Hetzner.Ssh");
++/** Message prefix of the {@link SshError} raised when the host key does not match `hostPublicKey`. */
++export const HOST_KEY_MISMATCH_PREFIX = "host_key_mismatch:";
++/** `HostKeyAlias` the pinned key is stored under in the session's `known_hosts`. */
++export const HOST_KEY_ALIAS = "alchemy-target";
++const HOST_PUBLIC_KEY_LINE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) [A-Za-z0-9+/]+={0,2}(?: [\x20-\x7e]*)?$/;
++/**
++ * Validate a pinned host key line and return `{ type, line }`, or
++ * undefined when it is not a single OpenSSH public key line (a newline
++ * would let it inject extra `known_hosts` entries).
++ */
++export const parseHostPublicKey = (value) => {
++    const line = value.trim();
++    const match = HOST_PUBLIC_KEY_LINE.exec(line);
++    return match ? { type: match[1], line } : undefined;
++};
+ const unwrapKey = (value) => {
+     if (value === undefined || value === null)
+         return undefined;
+@@ -26,13 +41,33 @@ const ipv4Of = (server) => {
+     const value = server.ipv4;
+     return typeof value === "string" && value.length > 0 ? value : undefined;
+ };
+-const sshArgs = (keyPath) => [
++/**
++ * Host-key options: unpinned (no check), or pinned to the single key in
++ * `knownHostsPath` (stored under {@link HOST_KEY_ALIAS}, only that key
++ * type negotiated, the global known_hosts ignored).
++ */
++const hostKeyArgs = (pin) => pin === undefined
++    ? ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
++    : [
++        "-o",
++        "StrictHostKeyChecking=yes",
++        "-o",
++        `UserKnownHostsFile=${pin.knownHostsPath}`,
++        "-o",
++        "GlobalKnownHostsFile=/dev/null",
++        "-o",
++        `HostKeyAlias=${HOST_KEY_ALIAS}`,
++        "-o",
++        // RSA keys negotiate as rsa-sha2-*, never the SHA-1 `ssh-rsa` algorithm.
++        `HostKeyAlgorithms=${pin.keyType === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : pin.keyType}`,
++        "-o",
++        "UpdateHostKeys=no",
++    ];
++/** `ssh`/`scp` options of a session (exported for tests). */
++export const sshArgs = (keyPath, pin) => [
+     "-i",
+     keyPath,
+-    "-o",
+-    "StrictHostKeyChecking=no",
+-    "-o",
+-    "UserKnownHostsFile=/dev/null",
++    ...hostKeyArgs(pin),
+     "-o",
+     "IdentitiesOnly=yes",
+     "-o",
+@@ -64,17 +99,53 @@ const runCommand = Effect.fn(function* (input) {
+         stderr: result.stderr,
+     };
+ });
++const HOST_KEY_VERIFICATION_FAILED = "Host key verification failed";
++/**
++ * The host key mismatch error for a failed `ssh`/`scp` run, or undefined
++ * when the failure was something else. OpenSSH exits 255 and prints
++ * "Host key verification failed." when the presented key is not the
++ * pinned one (or the host offers no key of the pinned type).
++ */
++const hostKeyMismatch = (input, result) => {
++    if (result.code !== 255 || !result.stderr.includes(HOST_KEY_VERIFICATION_FAILED)) {
++        return undefined;
++    }
++    const line = result.stderr
++        .split("\n")
++        .map((l) => l.trim())
++        .find((l) => l.includes(HOST_KEY_VERIFICATION_FAILED)) ?? HOST_KEY_VERIFICATION_FAILED;
++    return new SshError({
++        message: `${HOST_KEY_MISMATCH_PREFIX} ${input.host} did not present the pinned host key: ${line}`,
++        host: input.host,
++        command: input.command,
++        code: result.code,
++        stderr: result.stderr,
++    });
++};
+ /**
+  * Open an SSH session against `host` with the given private key. Writes
+- * the key to a temp file (mode 0600) for `ssh`/`scp`.
++ * the key to a temp file (mode 0600) for `ssh`/`scp`, and with
++ * `hostPublicKey` a `known_hosts` file pinning the host key.
+  */
+ export const openSshClient = Effect.fn(function* (input) {
+     const fs = yield* FileSystem.FileSystem;
+     const path = yield* Path.Path;
+     const user = input.user ?? "root";
+     const dest = `${user}@${input.host}`;
++    const pinned = input.hostPublicKey === undefined ? undefined : parseHostPublicKey(input.hostPublicKey);
++    if (input.hostPublicKey !== undefined && pinned === undefined) {
++        return yield* new SshError({
++            message: `invalid hostPublicKey for ${input.host}: expected one OpenSSH public key line`,
++            host: input.host,
++        });
++    }
+     const dir = yield* fs.makeTempDirectory({ prefix: "alchemy-hetzner-ssh-" });
+     const keyPath = path.join(dir, "id");
++    const knownHostsPath = path.join(dir, "known_hosts");
++    if (pinned !== undefined) {
++        yield* fs.writeFileString(knownHostsPath, `${HOST_KEY_ALIAS} ${pinned.line}\n`);
++    }
++    const args = sshArgs(keyPath, pinned === undefined ? undefined : { knownHostsPath, keyType: pinned.type });
+     yield* fs.writeFileString(keyPath, input.privateKey);
+     yield* fs.chmod(keyPath, 0o600);
+     yield* runCommand({
+@@ -86,12 +157,12 @@ export const openSshClient = Effect.fn(function* (input) {
+     const close = fs.remove(dir, { recursive: true }).pipe(Effect.ignore);
+     const exec = (command) => runCommand({
+         bin: "ssh",
+-        args: [...sshArgs(keyPath), dest, command],
++        args: [...args, dest, command],
+         host: input.host,
+         command,
+     }).pipe(Effect.flatMap((result) => result.code === 0
+         ? Effect.succeed(result)
+-        : Effect.fail(new SshError({
++        : Effect.fail(hostKeyMismatch({ host: input.host, command }, result) ?? new SshError({
+             message: `ssh exited ${result.code}: ${[result.stderr, result.stdout]
+                 .map((s) => s.trim())
+                 .filter((s) => s.length > 0)
+@@ -126,7 +197,7 @@ export const openSshClient = Effect.fn(function* (input) {
+         }
+         const result = yield* runCommand({
+             bin: "scp",
+-            args: [...sshArgs(keyPath), localPath, `${dest}:${remote}`],
++            args: [...args, localPath, `${dest}:${remote}`],
+             host: input.host,
+             command: `scp ${localPath} ${remote}`,
+         });
+@@ -134,6 +205,9 @@ export const openSshClient = Effect.fn(function* (input) {
+             yield* fs.remove(staged, { force: true }).pipe(Effect.ignore);
+         }
+         if (result.code !== 0) {
++            const mismatch = hostKeyMismatch({ host: input.host, command: `scp ${remote}` }, result);
++            if (mismatch !== undefined)
++                return yield* mismatch;
+             return yield* new SshError({
+                 message: `scp exited ${result.code}`,
+                 host: input.host,
+@@ -163,6 +237,7 @@ export const sshClientForServer = Effect.fn(function* (server, options) {
+         host,
+         privateKey,
+         user: options?.user,
++        hostPublicKey: options?.hostPublicKey,
+     }).pipe(Effect.mapError((error) => error instanceof SshError
+         ? error
+         : new SshError({
+diff --git a/lib/Hetzner/Website/FrameworkSite.d.ts b/lib/Hetzner/Website/FrameworkSite.d.ts
+--- a/lib/Hetzner/Website/FrameworkSite.d.ts
++++ b/lib/Hetzner/Website/FrameworkSite.d.ts
+@@ -70,6 +70,12 @@ export interface FrameworkSiteProps {
+      * User-defined labels applied to auto-created Server / RecordSet.
+      */
+     tags?: Record<string, string>;
++    /**
++     * Expected SSH host public key of {@link server}, forwarded to the
++     * site's `Hetzner.Service` (`ServiceProps.hostPublicKey`): deploys pin
++     * it and fail with `host_key_mismatch:` on any other key.
++     */
++    hostPublicKey?: string | Output.Output<string>;
+ }
+ /** Per-framework wiring for {@link makeFrameworkSite}. */
+ export interface FrameworkSiteConfig {
+diff --git a/lib/Hetzner/Website/FrameworkSite.js b/lib/Hetzner/Website/FrameworkSite.js
+--- a/lib/Hetzner/Website/FrameworkSite.js
++++ b/lib/Hetzner/Website/FrameworkSite.js
+@@ -137,6 +137,7 @@ const runFrameworkSite = Effect.fn("Hetzner.Website.FrameworkSite")(function* (i
+         build: config.install !== undefined && config.install.length > 0
+             ? { install: config.install }
+             : undefined,
++        ...(props.hostPublicKey !== undefined ? { hostPublicKey: props.hostPublicKey } : {}),
+     });
+     if (props.domain !== undefined && props.zone !== undefined) {
+         yield* bindWebsiteDomain({
+diff --git a/src/Hetzner/Service.ts b/src/Hetzner/Service.ts
+--- a/src/Hetzner/Service.ts
++++ b/src/Hetzner/Service.ts
+@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
+ import * as Redacted from "effect/Redacted";
+ import * as Bundle from "../Bundle/Bundle.ts";
+ import { isResolved } from "../Diff.ts";
++import type * as Output from "../Output.ts";
+ import { createPhysicalName } from "../PhysicalName.ts";
+ import { Platform, type Main, type PlatformProps } from "../Platform.ts";
+ import * as Provider from "../Provider.ts";
+@@ -73,6 +74,14 @@ export interface ServiceProps extends PlatformProps {
+     source: string;
+     destination: string;
+   }>;
++  /**
++   * Expected SSH host public key of the Server (`<type> <base64> [comment]`).
++   * When set, every deploy/delete SSH session pins it
++   * (`StrictHostKeyChecking=yes`) and fails with a `host_key_mismatch:`
++   * `Hetzner.SshError` when the host presents another key. Not a stable
++   * property: changing it never replaces the Service.
++   */
++  hostPublicKey?: string | Output.Output<string>;
+ }
+ 
+ export type Service = Resource<
+@@ -196,6 +205,11 @@ const privateKeyOf = (value: unknown): string | undefined => {
+   return unwrapKey((value as { privateKey?: Redacted.Redacted<string> | string }).privateKey);
+ };
+ 
++const hostPublicKeyOf = (props: ServiceProps | undefined): string | undefined => {
++  const value = (props as { hostPublicKey?: unknown } | undefined)?.hostPublicKey;
++  return typeof value === "string" && value.length > 0 ? value : undefined;
++};
++
+ const createUnitName = (id: string, existing?: string) =>
+   existing !== undefined
+     ? Effect.succeed(existing)
+@@ -223,6 +237,7 @@ export const ServiceProvider = () =>
+       const openSession = (news: ServiceProps) =>
+         sshClientForServer(news.server as Server, {
+           privateKey: privateKeyOf(news.server),
++          hostPublicKey: hostPublicKeyOf(news),
+         });
+ 
+       return Service.Provider.of({
+diff --git a/src/Hetzner/Ssh.ts b/src/Hetzner/Ssh.ts
+--- a/src/Hetzner/Ssh.ts
++++ b/src/Hetzner/Ssh.ts
+@@ -30,8 +30,39 @@ export interface SshOptions {
+   user?: string;
+   /** PKCS8 PEM private key. Defaults to the Server's deploy key. */
+   privateKey?: string | Redacted.Redacted<string>;
++  /**
++   * Expected host public key of the Server (`<type> <base64> [comment]`,
++   * one OpenSSH public key line). When set, `ssh`/`scp` run with
++   * `StrictHostKeyChecking=yes` against a `known_hosts` holding only this
++   * key, and a connection to a host presenting any other key fails with an
++   * {@link SshError} whose message starts with
++   * {@link HOST_KEY_MISMATCH_PREFIX}. Unset: host keys are not checked.
++   */
++  hostPublicKey?: string;
+ }
+ 
++/** Message prefix of the {@link SshError} raised when the host key does not match `hostPublicKey`. */
++export const HOST_KEY_MISMATCH_PREFIX = "host_key_mismatch:";
++
++/** `HostKeyAlias` the pinned key is stored under in the session's `known_hosts`. */
++export const HOST_KEY_ALIAS = "alchemy-target";
++
++const HOST_PUBLIC_KEY_LINE =
++  /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) [A-Za-z0-9+/]+={0,2}(?: [\x20-\x7e]*)?$/;
++
++/**
++ * Validate a pinned host key line and return `{ type, line }`, or
++ * undefined when it is not a single OpenSSH public key line (a newline
++ * would let it inject extra `known_hosts` entries).
++ */
++export const parseHostPublicKey = (
++  value: string,
++): { type: string; line: string } | undefined => {
++  const line = value.trim();
++  const match = HOST_PUBLIC_KEY_LINE.exec(line);
++  return match ? { type: match[1]!, line } : undefined;
++};
++
+ export type SshServices =
+   | FileSystem.FileSystem
+   | Path.Path
+@@ -89,13 +120,38 @@ const ipv4Of = (server: Server): string | undefined => {
+   return typeof value === "string" && value.length > 0 ? value : undefined;
+ };
+ 
+-const sshArgs = (keyPath: string): string[] => [
++/**
++ * Host-key options: unpinned (no check), or pinned to the single key in
++ * `knownHostsPath` (stored under {@link HOST_KEY_ALIAS}, only that key
++ * type negotiated, the global known_hosts ignored).
++ */
++const hostKeyArgs = (pin?: { knownHostsPath: string; keyType: string }): string[] =>
++  pin === undefined
++    ? ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
++    : [
++        "-o",
++        "StrictHostKeyChecking=yes",
++        "-o",
++        `UserKnownHostsFile=${pin.knownHostsPath}`,
++        "-o",
++        "GlobalKnownHostsFile=/dev/null",
++        "-o",
++        `HostKeyAlias=${HOST_KEY_ALIAS}`,
++        "-o",
++        // RSA keys negotiate as rsa-sha2-*, never the SHA-1 `ssh-rsa` algorithm.
++        `HostKeyAlgorithms=${pin.keyType === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : pin.keyType}`,
++        "-o",
++        "UpdateHostKeys=no",
++      ];
++
++/** `ssh`/`scp` options of a session (exported for tests). */
++export const sshArgs = (
++  keyPath: string,
++  pin?: { knownHostsPath: string; keyType: string },
++): string[] => [
+   "-i",
+   keyPath,
+-  "-o",
+-  "StrictHostKeyChecking=no",
+-  "-o",
+-  "UserKnownHostsFile=/dev/null",
++  ...hostKeyArgs(pin),
+   "-o",
+   "IdentitiesOnly=yes",
+   "-o",
+@@ -146,21 +202,68 @@ const runCommand = Effect.fn(function* (input: {
+   };
+ });
+ 
++const HOST_KEY_VERIFICATION_FAILED = "Host key verification failed";
++
++/**
++ * The host key mismatch error for a failed `ssh`/`scp` run, or undefined
++ * when the failure was something else. OpenSSH exits 255 and prints
++ * "Host key verification failed." when the presented key is not the
++ * pinned one (or the host offers no key of the pinned type).
++ */
++const hostKeyMismatch = (
++  input: { host: string; command?: string },
++  result: { code: number; stderr: string },
++): SshError | undefined => {
++  if (result.code !== 255 || !result.stderr.includes(HOST_KEY_VERIFICATION_FAILED)) {
++    return undefined;
++  }
++  const line =
++    result.stderr
++      .split("\n")
++      .map((l) => l.trim())
++      .find((l) => l.includes(HOST_KEY_VERIFICATION_FAILED)) ?? HOST_KEY_VERIFICATION_FAILED;
++  return new SshError({
++    message: `${HOST_KEY_MISMATCH_PREFIX} ${input.host} did not present the pinned host key: ${line}`,
++    host: input.host,
++    command: input.command,
++    code: result.code,
++    stderr: result.stderr,
++  });
++};
++
+ /**
+  * Open an SSH session against `host` with the given private key. Writes
+- * the key to a temp file (mode 0600) for `ssh`/`scp`.
++ * the key to a temp file (mode 0600) for `ssh`/`scp`, and with
++ * `hostPublicKey` a `known_hosts` file pinning the host key.
+  */
+ export const openSshClient = Effect.fn(function* (input: {
+   host: string;
+   privateKey: string;
+   user?: string;
++  hostPublicKey?: string;
+ }) {
+   const fs = yield* FileSystem.FileSystem;
+   const path = yield* Path.Path;
+   const user = input.user ?? "root";
+   const dest = `${user}@${input.host}`;
++  const pinned =
++    input.hostPublicKey === undefined ? undefined : parseHostPublicKey(input.hostPublicKey);
++  if (input.hostPublicKey !== undefined && pinned === undefined) {
++    return yield* new SshError({
++      message: `invalid hostPublicKey for ${input.host}: expected one OpenSSH public key line`,
++      host: input.host,
++    });
++  }
+   const dir = yield* fs.makeTempDirectory({ prefix: "alchemy-hetzner-ssh-" });
+   const keyPath = path.join(dir, "id");
++  const knownHostsPath = path.join(dir, "known_hosts");
++  if (pinned !== undefined) {
++    yield* fs.writeFileString(knownHostsPath, `${HOST_KEY_ALIAS} ${pinned.line}\n`);
++  }
++  const args = sshArgs(
++    keyPath,
++    pinned === undefined ? undefined : { knownHostsPath, keyType: pinned.type },
++  );
+   yield* fs.writeFileString(keyPath, input.privateKey);
+   yield* fs.chmod(keyPath, 0o600);
+   yield* runCommand({
+@@ -175,7 +278,7 @@ export const openSshClient = Effect.fn(function* (input: {
+   const exec = (command: string) =>
+     runCommand({
+       bin: "ssh",
+-      args: [...sshArgs(keyPath), dest, command],
++      args: [...args, dest, command],
+       host: input.host,
+       command,
+     }).pipe(
+@@ -183,6 +286,7 @@ export const openSshClient = Effect.fn(function* (input: {
+         result.code === 0
+           ? Effect.succeed(result)
+           : Effect.fail(
++              hostKeyMismatch({ host: input.host, command }, result) ??
+               new SshError({
+                 message: `ssh exited ${result.code}: ${
+                   [result.stderr, result.stdout]
+@@ -226,7 +330,7 @@ export const openSshClient = Effect.fn(function* (input: {
+       }
+       const result = yield* runCommand({
+         bin: "scp",
+-        args: [...sshArgs(keyPath), localPath, `${dest}:${remote}`],
++        args: [...args, localPath, `${dest}:${remote}`],
+         host: input.host,
+         command: `scp ${localPath} ${remote}`,
+       });
+@@ -234,6 +338,8 @@ export const openSshClient = Effect.fn(function* (input: {
+         yield* fs.remove(staged, { force: true }).pipe(Effect.ignore);
+       }
+       if (result.code !== 0) {
++        const mismatch = hostKeyMismatch({ host: input.host, command: `scp ${remote}` }, result);
++        if (mismatch !== undefined) return yield* mismatch;
+         return yield* new SshError({
+           message: `scp exited ${result.code}`,
+           host: input.host,
+@@ -268,6 +374,7 @@ export const sshClientForServer = Effect.fn(function* (server: Server, options?:
+     host,
+     privateKey,
+     user: options?.user,
++    hostPublicKey: options?.hostPublicKey,
+   }).pipe(
+     Effect.mapError((error) =>
+       error instanceof SshError
+diff --git a/src/Hetzner/Website/FrameworkSite.ts b/src/Hetzner/Website/FrameworkSite.ts
+--- a/src/Hetzner/Website/FrameworkSite.ts
++++ b/src/Hetzner/Website/FrameworkSite.ts
+@@ -86,6 +86,12 @@ export interface FrameworkSiteProps {
+    * User-defined labels applied to auto-created Server / RecordSet.
+    */
+   tags?: Record<string, string>;
++  /**
++   * Expected SSH host public key of {@link server}, forwarded to the
++   * site's `Hetzner.Service` (`ServiceProps.hostPublicKey`): deploys pin
++   * it and fail with `host_key_mismatch:` on any other key.
++   */
++  hostPublicKey?: string | Output.Output<string>;
+ }
+ 
+ /** Per-framework wiring for {@link makeFrameworkSite}. */
+@@ -321,6 +327,7 @@ const runFrameworkSite = Effect.fn("Hetzner.Website.FrameworkSite")(function* (
+       config.install !== undefined && config.install.length > 0
+         ? { install: config.install }
+         : undefined,
++    ...(props.hostPublicKey !== undefined ? { hostPublicKey: props.hostPublicKey } : {}),
+   });
+ 
+   if (props.domain !== undefined && props.zone !== undefined) {

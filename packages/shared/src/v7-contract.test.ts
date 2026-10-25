@@ -36,6 +36,8 @@ import {
 	API_ROUTES,
 	buildOpenApiDocument,
 	toHonoPath,
+	V5_ROUTES,
+	V6_ROUTES,
 	V7_ROUTES,
 } from "./openapi";
 import { AI_TOOL_PERMISSIONS } from "./permissions";
@@ -532,21 +534,27 @@ describe("v7 DTOs and routes", () => {
 		).toBe(true);
 	});
 
-	test("V7_ROUTES are new, server-scoped, permission-gated and documented", () => {
-		const existing = new Set(
-			API_ROUTES.map((route) => `${route.method} ${route.path}`)
+	test("V7_ROUTES are mounted in API_ROUTES, server-scoped, permission-gated and documented", () => {
+		const keys = API_ROUTES.map((route) => `${route.method} ${route.path}`);
+		const v5v6 = new Set(
+			[...V5_ROUTES, ...V6_ROUTES].map(
+				(route) => `${route.method} ${route.path}`
+			)
 		);
 		for (const route of V7_ROUTES) {
+			const key = `${route.method} ${route.path}`;
 			expect(route.since).toBe("v7");
-			expect(existing.has(`${route.method} ${route.path}`)).toBe(false);
+			expect(keys.filter((entry) => entry === key)).toHaveLength(1);
+			expect(v5v6.has(key)).toBe(false);
 			expect(route.access).toBeDefined();
 			expect(toHonoPath(route.path)).toStartWith("/api/servers/:id/");
 		}
+		expect(API_ROUTES.slice(-V7_ROUTES.length)).toEqual([...V7_ROUTES]);
 		expect(V7_ROUTES.map((route) => [route.path, route.access])).toEqual([
 			["/api/servers/{id}/crashes", "console.read"],
 			["/api/servers/{id}/files/search", "files.read"],
 		]);
-		const doc = buildOpenApiDocument([...API_ROUTES, ...V7_ROUTES], {
+		const doc = buildOpenApiDocument(API_ROUTES, {
 			serverUrl: "https://api.example.com",
 			version: "test",
 		}) as {

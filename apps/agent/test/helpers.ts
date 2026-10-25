@@ -35,3 +35,21 @@ export function rootTestModeFor(
 	}
 	return false;
 }
+
+/**
+ * Poll `predicate` (sync or async) until it holds; throws after
+ * `timeoutMs`. The one polling helper of the agent tests (v7 M9): no
+ * other fixed sleeps.
+ */
+export async function waitFor(
+	predicate: () => boolean | Promise<boolean>,
+	options: { intervalMs?: number; message?: string; timeoutMs?: number } = {}
+): Promise<void> {
+	const deadline = Date.now() + (options.timeoutMs ?? 3000);
+	while (!(await predicate())) {
+		if (Date.now() > deadline) {
+			throw new Error(options.message ?? "timed out waiting for the condition");
+		}
+		await Bun.sleep(options.intervalMs ?? 5);
+	}
+}

@@ -1,4 +1,7 @@
+import type { GameId } from "@alchemy/shared/games";
+
 import { stripAnsi } from "./ansi";
+import { type ConsoleFilter, consoleLineMatches } from "./game-helpers";
 
 /**
  * Console accessibility helpers (v4 U5): local command echo, the persisted
@@ -87,4 +90,159 @@ export function consolePlaceholder(
 /** Text of the connection live region. */
 export function connectionAnnouncement(connected: boolean): string {
 	return connected ? "Console connected, streaming live" : "Reconnecting…";
+}
+
+// ---------------------------------------------------------------------------
+// v7 P5: search, filter, history and download
+// ---------------------------------------------------------------------------
+
+/** Lines requested by "Load more history" (the API maximum). */
+export const CONSOLE_HISTORY_LINES = 5000;
+
+const FILE_NAME_UNSAFE = /[:.]/g;
+
+/** `<slug>-console-<iso>.log` with `:` and `.` of the timestamp made file-safe. */
+export function consoleLogFileName(slug: string, date: Date): string {
+	return `${slug}-console-${date.toISOString().replace(FILE_NAME_UNSAFE, "-")}.log`;
+}
+
+/** Plain-text log body for "Download log" / "Copy" (ANSI stripped, trailing newline). */
+export function consoleLogText(lines: readonly string[]): string {
+	return lines.length === 0 ? "" : `${lines.map(stripAnsi).join("\n")}\n`;
+}
+
+/** Whether a raw buffered line is this browser's local `> cmd` echo. */
+export function isLocalEcho(line: string): boolean {
+	return (
+		line === formatLocalEcho(stripAnsi(line).slice(LOCAL_ECHO_PREFIX.length))
+	);
+}
+
+export interface ConsoleSearchOptions {
+	caseSensitive: boolean;
+	regex: boolean;
+}
+
+const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+
+/**
+ * Line matcher for the search bar in the plain-text views; null when the
+ * query is empty or an invalid regular expression.
+ */
+export function consoleSearchMatcher(
+	query: string,
+	options: ConsoleSearchOptions
+): ((line: string) => boolean) | null {
+	if (!query) {
+		return null;
+	}
+	const source = options.regex ? query : query.replace(REGEX_SPECIAL, "\\$&");
+	try {
+		const pattern = new RegExp(source, options.caseSensitive ? "" : "i");
+		return (line) => pattern.test(line);
+	} catch {
+		return null;
+	}
+}
+
+/** Whether `query` is a valid pattern under `options` (for aria-invalid). */
+export function isValidConsoleSearch(
+	query: string,
+	options: ConsoleSearchOptions
+): boolean {
+	return query === "" || consoleSearchMatcher(query, options) !== null;
+}
+
+/**
+ * Stripped lines matching the level `filter` (and the search `matcher`
+ * when given), oldest first.
+ */
+export function filterConsoleLines(
+	lines: readonly string[],
+	gameId: GameId,
+	filter: ConsoleFilter,
+	matcher: ((line: string) => boolean) | null = null
+): string[] {
+	const result: string[] = [];
+	for (const raw of lines) {
+		const line = stripAnsi(raw).trimEnd();
+		if (
+			line &&
+			consoleLineMatches(gameId, filter, line) &&
+			(matcher === null || matcher(line))
+		) {
+			result.push(line);
+		}
+	}
+	return result;
+}
+
+function alignsAt(
+	history: readonly string[],
+	start: number,
+	current: readonly string[]
+): boolean {
+	const overlap = Math.min(history.length - start, current.length);
+	for (let offset = 0; offset < overlap; offset += 1) {
+		if (history[start + offset] !== current[offset]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Merge a longer server history (`GET …/console?lines=5000`) in front of
+ * the live buffer: the earliest point where the history's tail lines up
+ * with the buffer (ignoring local echoes) is where the buffer takes over,
+ * so lines are neither lost nor doubled. Without any overlap the history
+ * replaces the buffer. Keeps the newest `limit` lines.
+ */
+export function mergeConsoleHistory(
+	history: readonly string[],
+	current: readonly string[],
+	limit: number
+): string[] {
+	const comparable = current.filter((line) => !isLocalEcho(line));
+	let merged: string[];
+	if (comparable.length === 0) {
+		merged = [...history, ...current];
+	} else {
+		let start = -1;
+		for (let index = 0; index < history.length; index += 1) {
+			if (alignsAt(history, index, comparable)) {
+				start = index;
+				break;
+			}
+		}
+		// No overlap: the server's copy is the authority (local echoes drop).
+		merged =
+			start === -1 ? [...history] : [...history.slice(0, start), ...current];
+	}
+	return merged.length > limit ? merged.slice(merged.length - limit) : merged;
+}
+
+/** "3 of 12", "No matches" or the plain-view line count. */
+export function searchStatusText(
+	term: string,
+	valid: boolean,
+	results: { count: number; index: number } | null,
+	plainCount: number | null
+): string {
+	if (!term) {
+		return "";
+	}
+	if (!valid) {
+		return "Invalid pattern";
+	}
+	if (plainCount !== null) {
+		return plainCount === 1 ? "1 line" : `${plainCount} lines`;
+	}
+	if (!results || results.count === 0) {
+		return "No matches";
+	}
+	const position = results.index >= 0 ? results.index + 1 : 0;
+	return position > 0
+		? `${position} of ${results.count}`
+		: `${results.count} matches`;
 }

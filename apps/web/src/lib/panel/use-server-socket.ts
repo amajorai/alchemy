@@ -33,7 +33,7 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { routes } from "@/lib/routes";
 import { mergeBackupRecord, mergeLocalBackup } from "./backups";
-import { formatLocalEcho } from "./console";
+import { formatLocalEcho, mergeConsoleHistory } from "./console";
 import {
 	applyJobFrameToDetail,
 	isTerminalJobStatus,
@@ -100,6 +100,11 @@ export interface ServerSocketValue {
 	getConsoleLines: () => string[];
 	install: InstallProgress | null;
 	jobs: Record<string, LiveJob>;
+	/**
+	 * Merge a longer server history in front of the buffer (v7 P5 "Load
+	 * more history"); listeners get a "reset" with the merged lines.
+	 */
+	loadConsoleHistory: (history: string[]) => void;
 	powerState: PowerState | null;
 	/** Force an immediate reconnect (e.g. from a "Retry" button). */
 	reconnect: () => void;
@@ -369,6 +374,14 @@ export function useServerSocketConnection(
 			if (state !== "installing") {
 				setInstall(null);
 			}
+			if (state === "crashed") {
+				// v7 P1: a new incident (and `lastCrash`) follows the crash.
+				queryClient.invalidateQueries({
+					exact: true,
+					queryKey: queryKeys.server(id),
+				});
+				queryClient.invalidateQueries({ queryKey: panelKeys.crashes(id) });
+			}
 		},
 		[id, notifyPower, queryClient]
 	);
@@ -418,6 +431,7 @@ export function useServerSocketConnection(
 					// Jobs and activity may have changed with the status transition.
 					queryClient.invalidateQueries({ queryKey: panelKeys.jobs(id) });
 					queryClient.invalidateQueries({ queryKey: panelKeys.activity(id) });
+					queryClient.invalidateQueries({ queryKey: panelKeys.crashes(id) });
 					queryClient.invalidateQueries({
 						exact: true,
 						queryKey: queryKeys.servers,
@@ -642,6 +656,18 @@ export function useServerSocketConnection(
 		[appendConsole]
 	);
 
+	const loadConsoleHistory = useCallback(
+		(history: string[]) => {
+			consoleRef.current = mergeConsoleHistory(
+				history,
+				consoleRef.current,
+				CONSOLE_BUFFER_LINES
+			);
+			emitConsole({ lines: consoleRef.current, type: "reset" });
+		},
+		[emitConsole]
+	);
+
 	const clearConsole = useCallback(() => {
 		consoleRef.current = [];
 		emitConsole({ lines: [], type: "reset" });
@@ -721,6 +747,7 @@ export function useServerSocketConnection(
 			getConsoleLines,
 			install,
 			jobs,
+			loadConsoleHistory,
 			powerState,
 			reconnect,
 			reconnectAttempt,
@@ -740,6 +767,7 @@ export function useServerSocketConnection(
 			getConsoleLines,
 			install,
 			jobs,
+			loadConsoleHistory,
 			powerState,
 			reconnect,
 			reconnectAttempt,

@@ -16,6 +16,7 @@ import Link from "next/link";
 import { dirname, filesHref } from "@/lib/panel/paths";
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 
+import { CrashBanner } from "../crash-banner";
 import { usePanel } from "../panel-context";
 import { stateScreenFor } from "../state-screens";
 import { ConnectCard } from "./connect-card";
@@ -105,6 +106,7 @@ export function OverviewTab() {
 		can("console.read") && !NO_HISTORY_STATUSES.has(server.status);
 	return (
 		<div className="space-y-4">
+			<CrashBanner />
 			{screen}
 			<InstallProgressCard />
 			{isOwner ? <GettingStartedCard /> : null}

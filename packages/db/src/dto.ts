@@ -7,8 +7,13 @@ import {
 	NotificationChannelDtoSchema,
 	type ProvisionJobDto,
 } from "@alchemy/shared/api";
+import {
+	type CrashSummaryDto,
+	crashSignatureMatches,
+} from "@alchemy/shared/crashes";
 import { type GameDefinition, getGame } from "@alchemy/shared/games";
 import {
+	hasPermission,
 	type InviteDto,
 	type InviteStatus,
 	type MemberDto,
@@ -25,7 +30,10 @@ import {
 	ScheduleStepSchema,
 } from "@alchemy/shared/schedules";
 
-import type { GameServerFields } from "./models/game-server.model";
+import type {
+	GameServerFields,
+	GameServerLastCrash,
+} from "./models/game-server.model";
 import type { NotificationChannelFields } from "./models/notification-channel.model";
 import type { ProvisionJobFields } from "./models/provision-job.model";
 import type { ScheduleFields } from "./models/schedule.model";
@@ -103,15 +111,47 @@ export function connectAddress(
 const iso = (d: Date | null | undefined): string | null =>
 	d ? new Date(d).toISOString() : null;
 
+/** v7 P1: `GameServerDto.lastCrash` from the stored summary. */
+export function toCrashSummaryDto(
+	lastCrash: GameServerLastCrash
+): CrashSummaryDto {
+	const matches = crashSignatureMatches(lastCrash.signatureIds ?? []);
+	const action = matches.find((match) => match.action)?.action;
+	return {
+		...(action ? { action } : {}),
+		at: new Date(lastCrash.at).toISOString(),
+		id: lastCrash.id,
+		lastAt: new Date(lastCrash.lastAt).toISOString(),
+		state: lastCrash.state,
+		titles: matches.map((match) => match.title),
+	};
+}
+
+/**
+ * `lastCrash` for callers with `console.read` once the server crashed;
+ * absent otherwise (older clients and members without the permission).
+ */
+function lastCrashField(
+	server: Pick<GameServerFields, "lastCrash">,
+	access: ServerAccess
+): Pick<GameServerDto, "lastCrash"> {
+	if (!(server.lastCrash && hasPermission(access, "console.read"))) {
+		return {};
+	}
+	return { lastCrash: toCrashSummaryDto(server.lastCrash) };
+}
+
 /** Map a GameServer document (hydrated or lean) to the public DTO. Secrets are masked. */
 export function toGameServerDto(
 	server: WithId<GameServerFields>,
 	options: GameServerDtoOptions = {}
 ): GameServerDto {
 	const staticIp = serverStaticIp(server);
+	const access = options.access ?? OWNER_ACCESS;
 	const dto: GameServerDto = {
 		...v4Fields(server, options),
-		access: options.access ?? OWNER_ACCESS,
+		...lastCrashField(server, access),
+		access,
 		agentConnected: Boolean(server.agentConnected),
 		// v4 F10: trial servers always auto-hibernate after TRIAL.idleMinutes.
 		autoHibernate: server.trial?.active

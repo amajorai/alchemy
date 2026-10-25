@@ -1,6 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useThemeColor } from "heroui-native";
-import { type ComponentRef, useCallback, useRef, useState } from "react";
+import {
+	type ComponentRef,
+	useCallback,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	FlatList,
 	type ListRenderItem,
@@ -14,6 +20,11 @@ import {
 } from "react-native";
 
 import type { ConsoleLine, SocketConnection } from "@/hooks/use-server-socket";
+import {
+	CONSOLE_FILTER_MAX_CHARS,
+	consoleFilterSummary,
+	filterConsoleLines,
+} from "@/lib/console-filter";
 
 const MONO = Platform.select({ default: "monospace", ios: "Menlo" });
 const NEAR_BOTTOM_PX = 48;
@@ -31,6 +42,18 @@ const renderLine: ListRenderItem<ConsoleLine> = ({ item }) => (
 	</Text>
 );
 
+function emptyConsoleText(
+	connection: SocketConnection,
+	filtering: boolean
+): string {
+	if (filtering) {
+		return "No lines match the filter.";
+	}
+	return connection === "open"
+		? "No output yet."
+		: "Waiting for console connection…";
+}
+
 const CONNECTION_LABEL: Record<SocketConnection, string> = {
 	closed: "Reconnecting…",
 	connecting: "Connecting…",
@@ -38,8 +61,9 @@ const CONNECTION_LABEL: Record<SocketConnection, string> = {
 };
 
 /**
- * Terminal-style console: scrollback with stick-to-bottom behaviour and a
- * command input with up/down history.
+ * Terminal-style console: scrollback with stick-to-bottom behaviour, a
+ * plain text filter over the lines (v7 P5) and a command input with up/down
+ * history.
  */
 export function ConsoleView({
 	canSend,
@@ -63,7 +87,24 @@ export function ConsoleView({
 	const [history, setHistory] = useState<string[]>([]);
 	const [historyIndex, setHistoryIndex] = useState<number | null>(null);
 	const [sending, setSending] = useState(false);
+	const [filterOpen, setFilterOpen] = useState(false);
+	const [filter, setFilter] = useState("");
 	const mutedColor = useThemeColor("muted");
+	const shownLines = useMemo(
+		() => (filterOpen ? filterConsoleLines(lines, filter) : lines),
+		[filter, filterOpen, lines]
+	);
+	const filterSummary = filterOpen
+		? consoleFilterSummary(shownLines.length, lines.length, filter)
+		: null;
+	const toggleFilter = useCallback(() => {
+		setFilterOpen((open) => {
+			if (open) {
+				setFilter("");
+			}
+			return !open;
+		});
+	}, []);
 
 	const onScroll = useCallback(
 		(event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -140,6 +181,20 @@ export function ConsoleView({
 				</View>
 				<View className="flex-row items-center gap-4">
 					<Pressable
+						accessibilityLabel={
+							filterOpen ? "Close console filter" : "Filter console lines"
+						}
+						accessibilityState={{ expanded: filterOpen }}
+						hitSlop={8}
+						onPress={toggleFilter}
+					>
+						<Ionicons
+							color={filterOpen ? "#e4e4e7" : "#a1a1aa"}
+							name={filterOpen ? "close" : "search"}
+							size={16}
+						/>
+					</Pressable>
+					<Pressable
 						accessibilityLabel="Scroll to latest output"
 						hitSlop={8}
 						onPress={jumpToEnd}
@@ -155,18 +210,43 @@ export function ConsoleView({
 					</Pressable>
 				</View>
 			</View>
+			{filterOpen ? (
+				<View className="flex-row items-center gap-2 border-zinc-800 border-b px-3 py-1.5">
+					<TextInput
+						accessibilityLabel="Filter console lines"
+						autoCapitalize="none"
+						autoCorrect={false}
+						autoFocus
+						className="flex-1 py-1 text-sm text-zinc-100"
+						maxLength={CONSOLE_FILTER_MAX_CHARS}
+						onChangeText={setFilter}
+						placeholder="Show lines containing…"
+						placeholderTextColor={mutedColor}
+						returnKeyType="search"
+						spellCheck={false}
+						style={{ fontFamily: MONO }}
+						value={filter}
+					/>
+					{filterSummary ? (
+						<Text
+							accessibilityLiveRegion="polite"
+							className="text-xs text-zinc-500"
+						>
+							{filterSummary}
+						</Text>
+					) : null}
+				</View>
+			) : null}
 			<FlatList
 				className="flex-1 px-3"
 				contentContainerStyle={{ paddingVertical: 8 }}
-				data={lines}
+				data={shownLines}
 				initialNumToRender={60}
 				keyboardShouldPersistTaps="handled"
 				keyExtractor={keyExtractor}
 				ListEmptyComponent={
 					<Text className="text-xs text-zinc-500" style={{ fontFamily: MONO }}>
-						{connection === "open"
-							? "No output yet."
-							: "Waiting for console connection…"}
+						{emptyConsoleText(connection, filterSummary !== null)}
 					</Text>
 				}
 				onContentSizeChange={onContentSizeChange}

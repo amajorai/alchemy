@@ -68,7 +68,54 @@ export type FsOp =
 	 * `level.dat`, breadth first, shallowest depth only, without following
 	 * symlinks.
 	 */
-	| { op: "findLevelRoots"; dir: string; maxDepth: number };
+	| { op: "findLevelRoots"; dir: string; maxDepth: number }
+	/**
+	 * v7 P1: the newest regular file named like `pattern` in one of `dirs`
+	 * (relative to `root`, `.` = the root; a symlinked dir is skipped)
+	 * modified at or after `notBefore`; up to `maxBytes` from its head.
+	 */
+	| {
+			op: "crashReport";
+			root: string;
+			dirs: string[];
+			/** RegExp source and flags (without `g`/`y`). */
+			pattern: string;
+			flags: string;
+			notBefore: number;
+			maxBytes: number;
+	  }
+	/**
+	 * v7 P7: walk `dir` breadth first without following symlinks and list
+	 * its regular files (sorted per directory). Directories named in
+	 * `skipDirs` are not entered, names containing `hide` are ignored. Stops
+	 * after `maxEntries` entries or at `deadline` (epoch ms).
+	 */
+	| {
+			op: "searchWalk";
+			dir: string;
+			rel: string;
+			skipDirs: string[];
+			hide: string[];
+			maxEntries: number;
+			deadline: number;
+	  }
+	/**
+	 * v7 P7: literal line search in `files` (regular files only, never
+	 * through a symlink), skipping files over `maxFileBytes` and files with a
+	 * NUL in the first `sniffBytes`. Stops at `maxMatches` or `deadline`.
+	 */
+	| {
+			op: "searchGrep";
+			files: string[];
+			needle: string;
+			caseSensitive: boolean;
+			maxFileBytes: number;
+			sniffBytes: number;
+			maxMatchesPerFile: number;
+			maxMatches: number;
+			deadline: number;
+			windowChars: number;
+	  };
 
 /** How {@link FileEntry.editable} is decided: size cap and NUL sniff length. */
 export interface TextSniff {
@@ -110,8 +157,51 @@ export interface WorldScan {
 	properties: string | null;
 }
 
+/** Result of the `crashReport` op (path relative to the root). */
+export interface OwnedCrashReport {
+	excerpt: string;
+	path: string;
+	truncated: boolean;
+}
+
+/** One regular file seen by `searchWalk`. */
+export interface SearchWalkFile {
+	name: string;
+	/** Relative to the data root ("" never: always a file below it). */
+	rel: string;
+	/** Entries visited up to and including this one. */
+	seen: number;
+	size: number;
+}
+
+export interface SearchWalk {
+	files: SearchWalkFile[];
+	scanned: number;
+	/** Stopped at the entry limit or the deadline. */
+	truncated: boolean;
+}
+
+/** One matching line found by `searchGrep`. */
+export interface SearchGrepHit {
+	/** Index into the op's `files`. */
+	file: number;
+	/** 1-based line number. */
+	line: number;
+	/** The line, or a window of `windowChars` around the hit of a longer line. */
+	text: string;
+}
+
+export interface SearchGrep {
+	hits: SearchGrepHit[];
+	/** Stopped before every file was searched (deadline or `maxMatches`). */
+	truncated: boolean;
+}
+
 export type FsOpResult =
 	| null
+	| OwnedCrashReport
+	| SearchWalk
+	| SearchGrep
 	| number
 	| string[]
 	| FileIdentity
@@ -429,6 +519,265 @@ function fsWorker(
 		}
 		return [];
 	};
+	/** The fd's real path stays inside `root` (Linux /proc; skipped elsewhere). */
+	const fdWithin = (fd: number, root: string): boolean => {
+		let target: string;
+		try {
+			target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+		} catch {
+			return true;
+		}
+		return within(target, root);
+	};
+	interface CrashCandidate {
+		mtimeMs: number;
+		rel: string;
+	}
+	/** Fresh regular files named like `pattern` in one real (not symlinked) dir. */
+	const crashCandidates = (
+		op: Extract<FsOp, { op: "crashReport" }>,
+		dirRel: string,
+		pattern: RegExp
+	): CrashCandidate[] => {
+		const abs = dirRel === "." ? op.root : path.join(op.root, dirRel);
+		if (!(lstatOrNull(abs)?.isDirectory() && within(abs, op.root))) {
+			return [];
+		}
+		const found: CrashCandidate[] = [];
+		for (const name of readdirOrEmpty(abs).filter((n) => pattern.test(n))) {
+			const st = lstatOrNull(path.join(abs, name));
+			if (st?.isFile() && st.mtimeMs >= op.notBefore) {
+				found.push({
+					mtimeMs: st.mtimeMs,
+					rel: dirRel === "." ? name : `${dirRel}/${name}`,
+				});
+			}
+		}
+		return found;
+	};
+	const readCrashFile = (
+		op: Extract<FsOp, { op: "crashReport" }>,
+		rel: string
+	): OwnedCrashReport | null => {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(
+				path.join(op.root, rel),
+				readFlags + fs.constants.O_NOFOLLOW
+			);
+			if (!(fs.fstatSync(fd).isFile() && fdWithin(fd, op.root))) {
+				return null;
+			}
+			const bytes = readFully(fd, op.maxBytes + 1, 0);
+			// `stream` drops a multi-byte character cut at the cap.
+			const excerpt = new TextDecoder().decode(bytes.subarray(0, op.maxBytes), {
+				stream: true,
+			});
+			return { excerpt, path: rel, truncated: bytes.length > op.maxBytes };
+		} catch {
+			return null;
+		} finally {
+			if (fd !== null) {
+				fs.closeSync(fd);
+			}
+		}
+	};
+	const crashReport = (
+		op: Extract<FsOp, { op: "crashReport" }>
+	): OwnedCrashReport | null => {
+		const pattern = new RegExp(op.pattern, op.flags);
+		const [newest] = op.dirs
+			.flatMap((dirRel) => crashCandidates(op, dirRel, pattern))
+			.sort((a, b) => b.mtimeMs - a.mtimeMs);
+		return newest ? readCrashFile(op, newest.rel) : null;
+	};
+	interface WalkDir {
+		abs: string;
+		rel: string;
+	}
+	interface WalkState {
+		files: SearchWalkFile[];
+		next: WalkDir[];
+		scanned: number;
+	}
+	/** Sorted entries of a directory; empty when unreadable for the game uid. */
+	const direntsOrEmpty = (dir: string): import("node:fs").Dirent[] => {
+		try {
+			return fs
+				.readdirSync(dir, { withFileTypes: true })
+				.sort((a, b) => (a.name < b.name ? -1 : 1));
+		} catch {
+			return [];
+		}
+	};
+	/** Record one entry. Dirent types are lstat types: symlinks are never entered. */
+	const walkEntry = (
+		op: Extract<FsOp, { op: "searchWalk" }>,
+		dir: WalkDir,
+		entry: import("node:fs").Dirent,
+		state: WalkState
+	): void => {
+		const { name } = entry;
+		if (op.hide.some((marker) => name.includes(marker))) {
+			return;
+		}
+		const abs = path.join(dir.abs, name);
+		const rel = dir.rel === "" ? name : `${dir.rel}/${name}`;
+		if (entry.isDirectory()) {
+			if (!op.skipDirs.includes(name)) {
+				state.next.push({ abs, rel });
+			}
+			return;
+		}
+		const st = entry.isFile() ? lstatOrNull(abs) : null;
+		if (st?.isFile()) {
+			state.files.push({ name, rel, seen: state.scanned, size: st.size });
+		}
+	};
+	const searchWalk = (op: Extract<FsOp, { op: "searchWalk" }>): SearchWalk => {
+		if (!fs.statSync(op.dir).isDirectory()) {
+			agentFail("invalid_path", "Path is not a directory");
+		}
+		const state: WalkState = { files: [], next: [], scanned: 0 };
+		let queue: WalkDir[] = [{ abs: op.dir, rel: op.rel }];
+		while (queue.length > 0) {
+			state.next = [];
+			for (const dir of queue) {
+				for (const entry of direntsOrEmpty(dir.abs)) {
+					if (state.scanned >= op.maxEntries || Date.now() >= op.deadline) {
+						return {
+							files: state.files,
+							scanned: state.scanned,
+							truncated: true,
+						};
+					}
+					state.scanned += 1;
+					walkEntry(op, dir, entry, state);
+				}
+			}
+			queue = state.next;
+		}
+		return { files: state.files, scanned: state.scanned, truncated: false };
+	};
+	const grepChunkBytes = 64 * 1024;
+	/** The line, or `windowChars` around the hit `at` of a longer line. */
+	const hitWindow = (line: string, at: number, windowChars: number) => {
+		if (line.length <= windowChars) {
+			return line;
+		}
+		const start = Math.max(
+			0,
+			Math.min(at - Math.floor(windowChars / 2), line.length - windowChars)
+		);
+		return line.slice(start, start + windowChars);
+	};
+	interface GrepFileState {
+		hits: { line: number; text: string }[];
+		limit: number;
+		lineNo: number;
+		needle: string;
+	}
+	const grepLine = (
+		op: Extract<FsOp, { op: "searchGrep" }>,
+		state: GrepFileState,
+		raw: string
+	): void => {
+		state.lineNo += 1;
+		const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+		const at = (op.caseSensitive ? text : text.toLowerCase()).indexOf(
+			state.needle
+		);
+		if (at >= 0 && state.hits.length < state.limit) {
+			state.hits.push({
+				line: state.lineNo,
+				text: hitWindow(text, at, op.windowChars),
+			});
+		}
+	};
+	/** Stream an open regular file line by line; null when it looks binary. */
+	const grepOpenFile = (
+		fd: number,
+		op: Extract<FsOp, { op: "searchGrep" }>,
+		state: GrepFileState
+	): GrepFileState["hits"] | null => {
+		const decoder = new TextDecoder();
+		let pending = "";
+		let offset = 0;
+		while (offset < op.maxFileBytes && state.hits.length < state.limit) {
+			const chunk = readFully(
+				fd,
+				Math.min(grepChunkBytes, op.maxFileBytes - offset),
+				offset
+			);
+			if (chunk.length === 0) {
+				break;
+			}
+			if (offset === 0 && chunk.subarray(0, op.sniffBytes).includes(0)) {
+				return null;
+			}
+			offset += chunk.length;
+			const lines = (pending + decoder.decode(chunk, { stream: true })).split(
+				"\n"
+			);
+			pending = lines.pop() ?? "";
+			for (const line of lines) {
+				grepLine(op, state, line);
+			}
+			if (Date.now() >= op.deadline) {
+				return state.hits;
+			}
+		}
+		pending += decoder.decode();
+		if (pending !== "") {
+			grepLine(op, state, pending);
+		}
+		return state.hits;
+	};
+	/** Matching lines of one file; null when skipped (binary, too large, not a file). */
+	const grepFile = (
+		file: string,
+		op: Extract<FsOp, { op: "searchGrep" }>,
+		limit: number
+	): GrepFileState["hits"] | null => {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(file, readFlags + fs.constants.O_NOFOLLOW);
+			const st = fs.fstatSync(fd);
+			if (!st.isFile() || st.size > op.maxFileBytes) {
+				return null;
+			}
+			return grepOpenFile(fd, op, {
+				hits: [],
+				limit,
+				lineNo: 0,
+				needle: op.caseSensitive ? op.needle : op.needle.toLowerCase(),
+			});
+		} catch {
+			return null;
+		} finally {
+			if (fd !== null) {
+				fs.closeSync(fd);
+			}
+		}
+	};
+	const searchGrep = (op: Extract<FsOp, { op: "searchGrep" }>): SearchGrep => {
+		const hits: SearchGrepHit[] = [];
+		for (let index = 0; index < op.files.length; index += 1) {
+			const left = op.maxMatches - hits.length;
+			if (left <= 0 || Date.now() >= op.deadline) {
+				return { hits, truncated: true };
+			}
+			const found = grepFile(
+				op.files[index] as string,
+				op,
+				Math.min(op.maxMatchesPerFile, left)
+			);
+			for (const hit of found ?? []) {
+				hits.push({ file: index, line: hit.line, text: hit.text });
+			}
+		}
+		return { hits, truncated: false };
+	};
 	const results: FsOpResult[] = [];
 	for (const op of ops) {
 		let result: FsOpResult = null;
@@ -507,6 +856,15 @@ function fsWorker(
 				break;
 			case "findLevelRoots":
 				result = findLevelRoots(op);
+				break;
+			case "crashReport":
+				result = crashReport(op);
+				break;
+			case "searchWalk":
+				result = searchWalk(op);
+				break;
+			case "searchGrep":
+				result = searchGrep(op);
 				break;
 			default:
 				throw new Error("unknown fs op");
@@ -683,7 +1041,10 @@ export async function runFsRead<T extends FsOpResult>(
 				| "stat"
 				| "list"
 				| "worldScan"
-				| "findLevelRoots";
+				| "findLevelRoots"
+				| "crashReport"
+				| "searchWalk"
+				| "searchGrep";
 		}
 	>
 ): Promise<T> {

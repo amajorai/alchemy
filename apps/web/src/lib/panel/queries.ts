@@ -7,9 +7,21 @@ import { queryKeys } from "@/lib/query-keys";
 export const panelKeys = {
 	activity: (id: string) => [...queryKeys.server(id), "activity"] as const,
 	backups: (id: string) => [...queryKeys.server(id), "backups"] as const,
+	/** v7 P1 crash incidents [console.read]. */
+	crashes: (id: string) => [...queryKeys.server(id), "crashes"] as const,
 	domains: (id: string) => [...queryKeys.server(id), "domains"] as const,
 	fileContent: (id: string, path: string) =>
 		[...queryKeys.server(id), "file-content", path] as const,
+	/** v7 P7 file search results. */
+	fileSearch: (
+		id: string,
+		query: {
+			root: string;
+			name?: string;
+			content?: string;
+			caseSensitive: boolean;
+		}
+	) => [...queryKeys.server(id), "file-search", query] as const,
 	files: (id: string, path: string) =>
 		[...queryKeys.server(id), "files", path] as const,
 	filesRoot: (id: string) => [...queryKeys.server(id), "files"] as const,

@@ -1,0 +1,25 @@
+# Optional MongoDB for the dev stack (M17), instead of the
+# mongodb-memory-server binary. Start it, then point the stack at it:
+#
+#   docker compose -f packages/e2e/docker-compose.dev.yml up -d
+#   DEV_MONGO_URL=mongodb://127.0.0.1:27017/alchemy-dev bun run dev:stack
+#
+# Data lives in the named volume `alchemy-dev-mongo`
+# (`docker compose -f packages/e2e/docker-compose.dev.yml down -v` drops it).
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    ports:
+      # Loopback only: the dev database has no authentication.
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - alchemy-dev-mongo:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  alchemy-dev-mongo:

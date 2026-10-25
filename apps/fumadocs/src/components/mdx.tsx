@@ -22,6 +22,7 @@ import {
   PlatformAlertsTable,
   StatusComponentsTable,
 } from "@/components/observability";
+import { CrashSignaturesTable, ScheduleTemplatesTable } from "@/components/v7";
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
@@ -33,6 +34,7 @@ export function getMDXComponents(components?: MDXComponents) {
     Callout,
     Card,
     Cards,
+    CrashSignaturesTable,
     Fact,
     GameFacts,
     GamePorts,
@@ -42,6 +44,7 @@ export function getMDXComponents(components?: MDXComponents) {
     MetricsTable,
     PlanTable,
     PlatformAlertsTable,
+    ScheduleTemplatesTable,
     Step,
     StatusComponentsTable,
     Steps,

@@ -13,7 +13,7 @@ import {
 	productionBuildEnv,
 	webValues,
 } from "./env";
-import { startMailSink } from "./mail-sink";
+import { escapeHtml, inboxHtml, startMailSink } from "./mail-sink";
 import { freePort } from "./net";
 
 describe("env isolation", () => {
@@ -113,6 +113,68 @@ describe("mail sink", () => {
 			expect(
 				await (await fetch(`${base}/messages?to=b@example.com`)).json()
 			).toEqual([]);
+		} finally {
+			await sink.close();
+		}
+	});
+});
+
+describe("mail sink inbox (GET /)", () => {
+	test("escapes every value and links only http(s) URLs", () => {
+		const html = inboxHtml([
+			{
+				receivedAt: "2026-10-25T10:00:00.000Z",
+				subject: '<script>alert("x")</script>',
+				text: 'Verify: http://localhost:3000/api/auth/verify-email?token=a&b=<c> or javascript:alert(1) "q"',
+				to: "a@example.com",
+			},
+			{
+				html: "<img src=x onerror=alert(1)>",
+				receivedAt: "2026-10-25T10:01:00.000Z",
+				subject: "Second",
+				to: "b@example.com",
+			},
+		]);
+		expect(html).not.toContain("<script>");
+		expect(html).not.toContain("<img");
+		expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+		expect(html).toContain(
+			'<a href="http://localhost:3000/api/auth/verify-email?token=a&amp;b=" rel="noopener noreferrer">'
+		);
+		expect(html).not.toContain('href="javascript');
+		expect(html).toContain("(no text part)");
+		// Newest first.
+		expect(html.indexOf("Second")).toBeLessThan(html.indexOf("&lt;script"));
+		expect(escapeHtml(`'&`)).toBe("&#39;&amp;");
+	});
+
+	test("filters by recipient and is served as HTML with a strict CSP", async () => {
+		const port = await freePort();
+		const sink = await startMailSink(port, {
+			hooks: () => [],
+			info: { databaseUrl: "mongodb://127.0.0.1:1/x" },
+			isReady: () => true,
+		});
+		try {
+			const base = `http://127.0.0.1:${port}`;
+			for (const to of ["one@example.com", "two@example.com"]) {
+				await fetch(`${base}/`, {
+					body: JSON.stringify({ subject: `for ${to}`, text: "hi", to }),
+					method: "POST",
+				});
+			}
+			const all = await fetch(`${base}/`);
+			expect(all.headers.get("content-type")).toContain("text/html");
+			expect(all.headers.get("content-security-policy")).toContain(
+				"default-src 'none'"
+			);
+			const body = await all.text();
+			expect(body).toContain("for one@example.com");
+			expect(body).toContain("for two@example.com");
+			const one = await (await fetch(`${base}/?to=ONE@example.com`)).text();
+			expect(one).toContain("for one@example.com");
+			expect(one).not.toContain("for two@example.com");
+			expect(one).toContain("1 of 2 emails");
 		} finally {
 			await sink.close();
 		}

@@ -10,63 +10,75 @@ const BooleanFlag = z
 	.default("false")
 	.transform((value) => value === "true" || value === "1");
 
-const EnvSchema = z
-	.object({
-		/**
-		 * v4 F2, dev/MinIO only: accept plain-http presigned backup URLs to
-		 * loopback or private hosts.
-		 */
-		AGENT_ALLOW_INSECURE_BACKUP_URLS: BooleanFlag,
-		AGENT_BACKUP_DIR: z.string().min(1).default("/mnt/gamevol/backups"),
-		AGENT_CONTROL_PLANE_URL: z
-			.string()
-			.url()
-			.refine((value) => HTTP_URL.test(value), {
-				message: "must be an http(s) URL",
-			}),
-		AGENT_DATA_DIR: z.string().min(1).default("/mnt/gamevol/data"),
-		/**
-		 * v5 e2e seam: write the game's host pid to this file while it runs.
-		 * Refused when `NODE_ENV=production`.
-		 */
-		AGENT_E2E_PID_FILE: z.string().min(1).optional(),
-		AGENT_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
-		/** Hetzner metadata service base URL; empty string disables the lookup. */
-		AGENT_METADATA_URL: z
-			.string()
-			.default("http://169.254.169.254/hetzner/v1/metadata"),
-		AGENT_PROCESS_COMMAND: z.string().optional(),
-		/**
-		 * v3 H5 production flag: only run images pinned by digest
-		 * (`repo@sha256:…`) and never fall back to a cached tag.
-		 */
-		AGENT_REQUIRE_IMAGE_DIGEST: BooleanFlag,
-		AGENT_RUNTIME: z.enum(["docker", "process"]).default("docker"),
-		AGENT_SERVER_ID: z.string().min(1),
-		/**
-		 * v4 F9: directory of the SFTP host key (default: the state dir; the
-		 * launcher in service.ts mirrors it to the Volume so the key survives
-		 * hibernation and VM replacement).
-		 */
-		AGENT_SFTP_HOST_KEY_DIR: z.string().min(1).optional(),
-		AGENT_STATE_DIR: z.string().min(1).default("/var/lib/alchemy-agent"),
-		AGENT_STATS_INTERVAL_MS: z.coerce
-			.number()
-			.int()
-			.min(100)
-			.max(600_000)
-			.default(5000),
-		AGENT_TOKEN: z.string().min(8),
-	})
-	.refine(
-		(env) =>
-			env.AGENT_RUNTIME !== "process" ||
-			(env.AGENT_PROCESS_COMMAND ?? "").trim().length > 0,
-		{
-			message: 'AGENT_PROCESS_COMMAND is required when AGENT_RUNTIME="process"',
-			path: ["AGENT_PROCESS_COMMAND"],
-		}
-	);
+const EnvObject = z.object({
+	/**
+	 * v4 F2, dev/MinIO only: accept plain-http presigned backup URLs to
+	 * loopback or private hosts.
+	 */
+	AGENT_ALLOW_INSECURE_BACKUP_URLS: BooleanFlag,
+	AGENT_BACKUP_DIR: z.string().min(1).default("/mnt/gamevol/backups"),
+	AGENT_CONTROL_PLANE_URL: z
+		.string()
+		.url()
+		.refine((value) => HTTP_URL.test(value), {
+			message: "must be an http(s) URL",
+		}),
+	AGENT_DATA_DIR: z.string().min(1).default("/mnt/gamevol/data"),
+	/**
+	 * v5 e2e seam: write the game's host pid to this file while it runs.
+	 * Refused when `NODE_ENV=production`.
+	 */
+	AGENT_E2E_PID_FILE: z.string().min(1).optional(),
+	AGENT_LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+	/** Hetzner metadata service base URL; empty string disables the lookup. */
+	AGENT_METADATA_URL: z
+		.string()
+		.default("http://169.254.169.254/hetzner/v1/metadata"),
+	AGENT_PROCESS_COMMAND: z.string().optional(),
+	/**
+	 * v3 H5 production flag: only run images pinned by digest
+	 * (`repo@sha256:…`) and never fall back to a cached tag.
+	 */
+	AGENT_REQUIRE_IMAGE_DIGEST: BooleanFlag,
+	AGENT_RUNTIME: z.enum(["docker", "process"]).default("docker"),
+	AGENT_SERVER_ID: z.string().min(1),
+	/**
+	 * v4 F9: directory of the SFTP host key (default: the state dir; the
+	 * launcher in service.ts mirrors it to the Volume so the key survives
+	 * hibernation and VM replacement).
+	 */
+	AGENT_SFTP_HOST_KEY_DIR: z.string().min(1).optional(),
+	AGENT_STATE_DIR: z.string().min(1).default("/var/lib/alchemy-agent"),
+	AGENT_STATS_INTERVAL_MS: z.coerce
+		.number()
+		.int()
+		.min(100)
+		.max(600_000)
+		.default(5000),
+	AGENT_TOKEN: z.string().min(8),
+});
+
+/** Non-`AGENT_*` variables {@link parseAgentConfig} reads. */
+const EXTRA_ENV_KEYS = ["NODE_ENV"] as const;
+
+/**
+ * Every environment variable {@link parseAgentConfig} (and so
+ * `loadAgentConfigFromEnv`) reads, for the env-docs drift check (v7 M14).
+ */
+export const AGENT_ENV_KEYS: readonly string[] = [
+	...Object.keys(EnvObject.shape),
+	...EXTRA_ENV_KEYS,
+];
+
+const EnvSchema = EnvObject.refine(
+	(env) =>
+		env.AGENT_RUNTIME !== "process" ||
+		(env.AGENT_PROCESS_COMMAND ?? "").trim().length > 0,
+	{
+		message: 'AGENT_PROCESS_COMMAND is required when AGENT_RUNTIME="process"',
+		path: ["AGENT_PROCESS_COMMAND"],
+	}
+);
 
 export interface AgentConfigShape {
 	agentVersion: string;

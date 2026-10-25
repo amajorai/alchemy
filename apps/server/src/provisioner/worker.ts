@@ -1079,6 +1079,9 @@ export class ProvisionerWorker {
 		if (action === "destroy") {
 			Object.assign(set, destroyedFields(new Date()));
 			bus.clear(serverId);
+		} else if (action === "hibernate") {
+			// v7 L14: a hibernated server holds no stats / players / scrollback.
+			bus.evict(serverId);
 		}
 		const vm = vmLifetimeFields(job, fresh);
 		Object.assign(set, vm.set);

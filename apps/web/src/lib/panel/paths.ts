@@ -128,10 +128,13 @@ export function languageForPath(path: string): string {
 	return MONACO_LANGUAGES[extension(path)] ?? "plaintext";
 }
 
-/** Files tab URL with the directory (`path`) and open file (`edit`) as search params. */
+/**
+ * Files tab URL with the directory (`path`), the open file (`edit`) and the
+ * editor line to reveal (`line`, v7 P7) as search params.
+ */
 export function filesHref(
 	base: string,
-	params: { path?: string; edit?: string }
+	params: { path?: string; edit?: string; line?: number }
 ): string {
 	const search = new URLSearchParams();
 	if (params.path) {
@@ -139,6 +142,9 @@ export function filesHref(
 	}
 	if (params.edit) {
 		search.set("edit", params.edit);
+		if (params.line !== undefined && params.line >= 1) {
+			search.set("line", String(Math.floor(params.line)));
+		}
 	}
 	const qs = search.toString();
 	return qs ? `${base}?${qs}` : base;
@@ -164,4 +170,11 @@ export function modeToString(mode: string): string {
 	return modeToFlags(mode)
 		.map(([r, w, x]) => `${r ? "r" : "-"}${w ? "w" : "-"}${x ? "x" : "-"}`)
 		.join("");
+}
+
+const LINE_PARAM = /^[1-9]\d{0,8}$/;
+
+/** The `line` search param as a 1-based line, or null. */
+export function parseLineParam(value: string | null): number | null {
+	return value && LINE_PARAM.test(value) ? Number(value) : null;
 }

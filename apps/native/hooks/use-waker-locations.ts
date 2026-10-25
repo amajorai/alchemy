@@ -13,6 +13,8 @@ interface WakerLocationsCache {
 	inFlight: Promise<void> | null;
 	/** Undefined until the catalog has loaded once. */
 	locations: string[] | undefined;
+	/** `features.offsiteBackups` (v4); false until loaded and on older APIs. */
+	offsiteBackups: boolean;
 }
 
 const cache: WakerLocationsCache = {
@@ -20,6 +22,7 @@ const cache: WakerLocationsCache = {
 	fetchedAt: 0,
 	inFlight: null,
 	locations: undefined,
+	offsiteBackups: false,
 };
 const listeners = new Set<() => void>();
 
@@ -32,6 +35,10 @@ function subscribe(listener: () => void): () => void {
 
 function getSnapshot(): string[] | undefined {
 	return cache.locations;
+}
+
+function getOffsiteBackupsSnapshot(): boolean {
+	return cache.offsiteBackups;
 }
 
 function getBillingModeSnapshot(): BillingModeView | undefined {
@@ -54,6 +61,7 @@ function refreshWakerLocations(): Promise<void> {
 			const catalog = await api.getCatalog();
 			cache.locations = catalog?.wakerLocations ?? [];
 			cache.billingMode = catalog?.billingMode ?? "subscription";
+			cache.offsiteBackups = catalog?.features?.offsiteBackups === true;
 			cache.fetchedAt = Date.now();
 			for (const listener of listeners) {
 				listener();
@@ -94,4 +102,20 @@ export function useCatalogBillingMode(): BillingModeView | undefined {
 		refreshWakerLocations();
 	}, []);
 	return mode;
+}
+
+/**
+ * Whether the platform offers offsite backups (`CatalogFeatures.offsiteBackups`,
+ * v4). False until the catalog has loaded and on older APIs.
+ */
+export function useCatalogOffsiteBackups(): boolean {
+	const enabled = useSyncExternalStore(
+		subscribe,
+		getOffsiteBackupsSnapshot,
+		getOffsiteBackupsSnapshot
+	);
+	useEffect(() => {
+		refreshWakerLocations();
+	}, []);
+	return enabled;
 }

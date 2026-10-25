@@ -118,6 +118,27 @@ files. Moving to a bigger plan grows the Volume.
   copies of a deleted server are kept for 7 days and then removed. Download what
   you want to keep before you delete.
 
+## In the mobile app
+
+The server screen of the mobile app has a **Backups** section for anyone with
+the **Backups** permission:
+
+- The list shows each backup's name, age, size, location badge (**Local**,
+  **Offsite** or **Local + offsite**) and a **Scheduled** tag for backups a
+  schedule created. It refreshes by itself when a backup changes.
+- **Back up now** asks for a name (default "Mobile" plus the date and time).
+- **Copy offsite** appears on a local-only backup when the platform has offsite
+  storage and a slot is free.
+- **Download** opens an offsite copy in the browser; the archive downloads
+  straight from the bucket, never through the app.
+- **Restore** asks for confirmation, naming the backup. It is disabled while the
+  server is starting, stopping, waking or hibernating, and while another restore
+  runs.
+- **Delete** removes every copy of the backup (local and offsite). To keep the
+  offsite copy, delete only the local one in the web panel.
+- Errors such as a full disk or an outdated server agent are explained in plain
+  words.
+
 ## Automatic backups before risky changes
 
 The panel takes a local backup automatically before it:

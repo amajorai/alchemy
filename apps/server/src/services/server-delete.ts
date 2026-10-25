@@ -1,4 +1,5 @@
 import { toObjectId } from "@alchemy/db/ids";
+import { CrashIncident } from "@alchemy/db/models/crash-incident.model";
 import {
 	GameServer,
 	type GameServerDoc,
@@ -49,7 +50,7 @@ export async function releaseDeletedServerNames(): Promise<number> {
 	return deleted.modifiedCount + deleting.modifiedCount;
 }
 
-/** Remove members, invites, schedules, mod records and notification channels of a deleted server. */
+/** Remove members, invites, schedules, mod records, notification channels and crash incidents of a deleted server. */
 async function removeCollaboration(
 	deps: Pick<AppDeps, "bus">,
 	serverId: string
@@ -65,6 +66,8 @@ async function removeCollaboration(
 		Schedule.deleteMany({ serverId: id }).exec(),
 		InstalledModRecord.deleteMany({ serverId: id }).exec(),
 		NotificationChannel.deleteMany({ serverId: id }).exec(),
+		// v7 P1: server data (console tails), not kept past the server.
+		CrashIncident.deleteMany({ serverId: id }).exec(),
 		NotificationOutbox.updateMany(
 			{ serverId: id, status: "pending" },
 			{ $set: { lastError: "The server was deleted", status: "failed" } }

@@ -1,14 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmod } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type {
 	AgentToControlMessage,
 	GameRuntimeConfig,
 } from "@alchemy/shared/protocol";
+import { FsSearchResultSchema } from "@alchemy/shared/file-search";
 import { AGENT_CONNECT_PATH } from "@alchemy/shared/protocol";
 import type { Server, ServerWebSocket, Subprocess } from "bun";
 import { Client } from "ssh2";
-import { tempDir } from "./helpers";
+import { tempDir, waitFor } from "./helpers";
 
 const AGENT_DIR = resolve(import.meta.dir, "..");
 const TOKEN = "test-token-0123456789abcdef0123456789";
@@ -268,6 +269,8 @@ describe("agent integration (process runtime + fake game)", () => {
 			"agent-health",
 			"agent-requests",
 			"prepare-shutdown",
+			"crash-report",
+			"fs-search",
 		]);
 		// Unbundled agents have no build id.
 		expect(hello.type === "hello" && hello.buildId).toBeUndefined();
@@ -337,7 +340,7 @@ describe("agent integration (process runtime + fake game)", () => {
 		expect(cp.consoleText()).not.toContain("Steve (");
 		await cp.rpc("console.command", { command: "kick Alex bye" });
 		await cp.waitFor((m) => consoleHas(m, "Kicked Alex: bye"));
-		await Bun.sleep(5100); // past the snapshot cache
+		// The command invalidated the snapshot cache: no wait for it to expire.
 		const afterKick = await cp.rpc("players.list", {});
 		expect(
 			(afterKick.result as { players: { name: string }[] }).players.map(
@@ -361,6 +364,21 @@ describe("agent integration (process runtime + fake game)", () => {
 			true
 		);
 		expect(entries.find((e) => e.name === "world")?.type).toBe("directory");
+
+		// v7 P7: fs.search over the tunnel (as the game's file owner).
+		const search = await cp.rpc("fs.search", {
+			content: "motd",
+			name: "*.properties",
+		});
+		expect(search.ok).toBe(true);
+		const found = FsSearchResultSchema.parse(search.result);
+		expect(found.truncated).toBe(false);
+		expect(found.matches).toContainEqual(
+			expect.objectContaining({ path: "/server.properties" })
+		);
+		expect(found.matches.every((match) => match.line !== undefined)).toBe(
+			true
+		);
 
 		const level = await cp.rpc("fs.stat", { path: "world/level.dat" });
 		expect((level.result as { editable: boolean }).editable).toBe(false);
@@ -535,9 +553,25 @@ describe("agent integration (process runtime + fake game)", () => {
 		});
 
 		// Simulated crash -> crashed -> automatic restart -> running.
+		// v7 P1: a fresh crash report is attached to the crashed state event.
+		await mkdir(join(dataDir, "crash-reports"), { recursive: true });
+		await writeFile(
+			join(dataDir, "crash-reports", "crash-2026-10-25_12.00.00-server.txt"),
+			"---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n"
+		);
 		const runningCount = cp.messages.filter(isState("running")).length;
 		Bun.spawnSync(["pkill", "-KILL", "-f", marker]);
-		await cp.waitFor(isState("crashed"), 10_000);
+		const crashed = await cp.waitFor(isState("crashed"), 10_000);
+		expect(
+			crashed.type === "event" &&
+				crashed.payload.event === "state" &&
+				crashed.payload.crashReport
+		).toEqual({
+			excerpt:
+				"---- Minecraft Crash Report ----\njava.lang.OutOfMemoryError: Java heap space\n",
+			path: "crash-reports/crash-2026-10-25_12.00.00-server.txt",
+			truncated: false,
+		});
 		await cp.waitFor(
 			(m) =>
 				isState("running")(m) &&
@@ -558,15 +592,15 @@ describe("agent integration (process runtime + fake game)", () => {
 		// the persisted config before any welcome arrives.
 		const rebooted = await launch(first.base);
 		await rebooted.cp.waitFor((m) => m.type === "hello");
-		const deadline = Date.now() + 20_000;
 		let state = "";
-		while (state !== "running" && Date.now() < deadline) {
-			const status = await rebooted.cp.rpc("status.get", {});
-			({ state } = status.result as { state: string });
-			if (state !== "running") {
-				await Bun.sleep(200);
-			}
-		}
+		await waitFor(
+			async () => {
+				const status = await rebooted.cp.rpc("status.get", {});
+				({ state } = status.result as { state: string });
+				return state === "running";
+			},
+			{ intervalMs: 100, timeoutMs: 20_000 }
+		);
 		expect(state).toBe("running");
 		// Events are held until the control plane has welcomed the agent (it
 		// drops events before that), then the buffered ones are flushed.

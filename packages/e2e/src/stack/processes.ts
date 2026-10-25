@@ -1,5 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream, type WriteStream } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const STOP_GRACE_MS = 10_000;
@@ -28,14 +32,37 @@ function killGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
 	}
 }
 
+/** The Next.js CLI entry of the web app (run with `node`, as in production). */
+export function resolveNextBin(webDir: string): string {
+	const require = createRequire(join(webDir, "package.json"));
+	return require.resolve("next/dist/bin/next");
+}
+
+/** Copy each line of `stream` to `out` with a `[name] ` prefix. */
+function echoLines(
+	stream: Readable | null,
+	name: string,
+	out: NodeJS.WritableStream
+): void {
+	if (!stream) {
+		return;
+	}
+	createInterface({ input: stream }).on("line", (line) => {
+		out.write(`[${name}] ${line}\n`);
+	});
+}
+
 /**
  * Spawn `command` in its own process group with stdout/stderr appended to
- * `logPath`. `stop()` sends SIGTERM to the group, then SIGKILL after a grace.
+ * `logPath` (and, with `echo`, copied line by line to the terminal with a
+ * `[name]` prefix). `stop()` sends SIGTERM to the group, then SIGKILL after
+ * a grace.
  */
 export function startProcess(options: {
 	args: string[];
 	command: string;
 	cwd: string;
+	echo?: NodeJS.WritableStream;
 	env: NodeJS.ProcessEnv;
 	logPath: string;
 	name: string;
@@ -49,6 +76,10 @@ export function startProcess(options: {
 	});
 	proc.stdout?.pipe(log, { end: false });
 	proc.stderr?.pipe(log, { end: false });
+	if (options.echo) {
+		echoLines(proc.stdout, options.name, options.echo);
+		echoLines(proc.stderr, options.name, options.echo);
+	}
 	const exited = new Promise<number | null>((resolve) => {
 		proc.once("exit", (code, signal) => {
 			log.write(

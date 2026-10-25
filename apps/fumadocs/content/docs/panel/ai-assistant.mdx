@@ -13,8 +13,10 @@ server before it answers.
 | Tool | Purpose | Permission |
 | --- | --- | --- |
 | `readConsole` | Read recent console output, for example to diagnose a crash | View console |
+| `readCrashIncident` | Read a recorded [crash incident](/docs/panel/console#crash-incidents): matched causes, console tail and crash report | View console |
 | `getStats` | Check CPU, memory, disk and player counts | View console |
 | `listFiles` / `readFile` | Inspect folders and config files | View files |
+| `searchFiles` | Find files by name (`*.toml`) or by content (a setting name or error text) | View files |
 | `writeFile` | Edit config files; it reads a file before rewriting it | Edit files |
 | `runConsoleCommand` | Run a console command | Run commands |
 | `power` | Start, stop, restart or kill the server | Power |
@@ -32,7 +34,9 @@ It never repeats secrets it finds in files, such as RCON passwords or tokens.
 
 ## Example prompts
 
-- "Why did my server crash a few minutes ago?"
+- "Why did my server crash a few minutes ago?" (or use **Explain with
+  assistant** on a crash incident)
+- "Which config file sets `max-tick-time`?"
 - "Set the view distance to 8 and restart."
 - "Is anything using too much memory? Suggest JVM or plugin changes."
 - "Make this a 5v5 competitive server with overtime enabled."

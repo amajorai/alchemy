@@ -14,6 +14,7 @@ import {
 } from "@alchemy/shared/protocol";
 import { BackupManager } from "./backups";
 import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
+import { findCrashReport } from "./crash-report";
 import { DiskMonitor } from "./disk";
 import { FileManager } from "./fs";
 import { GameManager } from "./game";
@@ -27,6 +28,7 @@ import { dispatchRpc, type RpcHandlers } from "./rpc";
 import { DockerDriver } from "./runtime/docker";
 import { ProcessDriver } from "./runtime/process";
 import type { RuntimeDriver } from "./runtime/types";
+import { searchFiles } from "./search";
 import { SftpServer } from "./sftp/server";
 import { HostShutdown } from "./shutdown";
 import { StatsCollector } from "./stats";
@@ -61,6 +63,8 @@ export const ADVERTISED_FEATURES: readonly AgentFeature[] = [
 	"agent-health",
 	"agent-requests",
 	"prepare-shutdown",
+	"crash-report",
+	"fs-search",
 ];
 
 /**
@@ -209,7 +213,13 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			log.error("failed to apply the SFTP settings", error)
 		);
 	};
-	const game = new GameManager({
+	const game: GameManager = new GameManager({
+		// v7 P1: read as the game's file owner (late-bound: the config owns it).
+		crashReport: () =>
+			findCrashReport({
+				dataDir: config.dataDir,
+				owner: parseOwner(game.config?.fileOwner),
+			}),
 		dataDir: config.dataDir,
 		driver,
 		emit,
@@ -353,6 +363,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			withGrace(game.applyConfig(p.config, p.restart), "config.apply"),
 		"console.command": async (p) => {
 			await game.sendCommand(p.command);
+			players.invalidate();
 			return ok;
 		},
 		"console.history": async (p) => ({ lines: game.console.history(p.lines) }),
@@ -367,6 +378,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"fs.readChunk": (p) => files.readChunk(p.path, p.offset, p.length),
 		"fs.readText": (p) => files.readText(p.path),
 		"fs.rename": (p) => files.rename(p.from, p.to),
+		"fs.search": (p) => searchFiles(files, p),
 		"fs.stat": (p) => files.stat(p.path),
 		"fs.uploadAbort": (p) => uploads.abort(p.uploadId),
 		"fs.uploadBegin": (p) => uploads.begin(p.path, p.size, p.streaming),
@@ -522,6 +534,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 				}
 				await uploads.close().catch(() => undefined);
 				game.console.flush();
+				await game.settled();
 				// Give the final state/console events a moment to leave the socket.
 				await new Promise((resolve) => setTimeout(resolve, 200));
 				activeTunnel.stop();

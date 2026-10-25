@@ -1,10 +1,15 @@
 import { MAX_CONCURRENT_UPLOADS_PER_USER } from "@alchemy/shared/api";
+import {
+	FileSearchQuerySchema,
+	type FsSearchParams,
+} from "@alchemy/shared/file-search";
 import { FILE_CHUNK_BYTES } from "@alchemy/shared/protocol";
 import { Hono } from "hono";
 import { z } from "zod";
 
 import {
 	ApiHttpError,
+	agentOutdated,
 	badRequest,
 	rpcErrorToHttp,
 	tooManyRequests,
@@ -36,6 +41,23 @@ function contentDisposition(filename: string): string {
 	return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
+/** `GET …/files/search` query -> `fs.search` params (v7 P7). */
+export function fileSearchParams(query: {
+	caseSensitive?: boolean;
+	content?: string;
+	limit: number;
+	name?: string;
+	root: string;
+}): FsSearchParams {
+	return {
+		caseSensitive: query.caseSensitive ?? false,
+		...(query.content === undefined ? {} : { content: query.content }),
+		maxResults: query.limit,
+		...(query.name === undefined ? {} : { name: query.name }),
+		root: query.root,
+	};
+}
+
 export function createFileRoutes(deps: AppDeps) {
 	const { hub } = deps;
 	const app = new Hono<AppEnv>();
@@ -64,6 +86,21 @@ export function createFileRoutes(deps: AppDeps) {
 		const { serverId } = await readable(c);
 		const { path } = readQuery(c, pathQuery);
 		return c.json(await hub.call(serverId, "fs.list", { path }));
+	});
+
+	// v7 P7: name / content search (agents with `fs-search`).
+	app.get("/:id/files/search", async (c) => {
+		const { serverId } = await readable(c);
+		const query = readQuery(c, FileSearchQuerySchema);
+		if (hub.isConnected(serverId) && !hub.hasFeature(serverId, "fs-search")) {
+			throw agentOutdated("fs-search");
+		}
+		// A walk of up to 20k entries: charged like a write.
+		limitWrites(c.var.user.id);
+		extendRequestTimeout(c, rpcTimeoutFor("fs.search"));
+		return c.json(
+			await hub.call(serverId, "fs.search", fileSearchParams(query))
+		);
 	});
 
 	app.get("/:id/files/content", async (c) => {

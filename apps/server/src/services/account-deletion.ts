@@ -5,6 +5,7 @@ import {
 	type AccountDeletionFields,
 } from "@alchemy/db/models/account-deletion.model";
 import { ActivityLog } from "@alchemy/db/models/activity-log.model";
+import { CrashIncident } from "@alchemy/db/models/crash-incident.model";
 import {
 	GameServer,
 	type GameServerDoc,
@@ -489,6 +490,8 @@ async function purgeAccount(
 	).exec();
 	await Promise.all([
 		ActivityLog.deleteMany({ serverId: { $in: serverIds } }).exec(),
+		// v7 P1: crash incidents go with the server (not exported: server data).
+		CrashIncident.deleteMany({ serverId: { $in: serverIds } }).exec(),
 		GameServer.deleteMany({ status: "deleted", userId }).exec(),
 		TrialAccount.deleteMany({ userId }).exec(),
 		// The canonical email stays (one trial per inbox), unlinked from the user.

@@ -3,7 +3,13 @@ import type { ServerAccess } from "@alchemy/shared/permissions";
 import type { PlayersSnapshot } from "@alchemy/shared/players";
 import { CONSOLE_SCROLLBACK_LINES, type Stats } from "@alchemy/shared/protocol";
 
-import { RingBuffer } from "./ring-buffer";
+import { CONSOLE_SCROLLBACK_MAX_BYTES, RingBuffer } from "./ring-buffer";
+
+/**
+ * v7 L14: per-server caches of a server nobody watches and whose console
+ * saw nothing for this long are dropped by {@link ServerBus.sweepIdle}.
+ */
+export const BUS_IDLE_EVICT_MS = 30 * 60_000;
 
 export type DiskFrame = Extract<ServerSocketMessage, { type: "disk" }>;
 
@@ -26,6 +32,8 @@ export class ServerBus {
 	private readonly stats = new Map<string, Stats>();
 	private readonly players = new Map<string, PlayersSnapshot>();
 	private readonly disks = new Map<string, DiskFrame>();
+	/** Last console append / seed / stats report per server (idle sweep). */
+	private readonly lastActivity = new Map<string, number>();
 	private readonly accessListeners = new Set<
 		(serverId: string, userId: string, access: ServerAccess | null) => void
 	>();
@@ -265,12 +273,14 @@ export class ServerBus {
 			return;
 		}
 		this.consoleBuffer(serverId).push(...lines);
+		this.lastActivity.set(serverId, Date.now());
 		this.publish(serverId, { lines, type: "console" });
 	}
 
 	/** Seed the scrollback (e.g. from `console.history`) without broadcasting. */
 	seedConsole(serverId: string, lines: string[]): void {
 		this.consoleBuffer(serverId).replace(lines);
+		this.lastActivity.set(serverId, Date.now());
 	}
 
 	consoleTail(serverId: string, count?: number): string[] {
@@ -283,6 +293,8 @@ export class ServerBus {
 
 	setStats(serverId: string, stats: Stats): void {
 		this.stats.set(serverId, stats);
+		// A connected agent reports stats every few seconds: never idle.
+		this.lastActivity.set(serverId, Date.now());
 		this.publish(serverId, { stats, type: "stats" });
 	}
 
@@ -296,12 +308,69 @@ export class ServerBus {
 		this.stats.delete(serverId);
 		this.players.delete(serverId);
 		this.disks.delete(serverId);
+		this.lastActivity.delete(serverId);
+	}
+
+	/**
+	 * v7 L14: drop the caches of a server that stopped (hibernated): stats,
+	 * players and disk state always; the console scrollback too unless a
+	 * socket is watching (it keeps its history until it leaves). Listeners
+	 * are untouched, so open sockets keep receiving frames.
+	 */
+	evict(serverId: string): void {
+		this.stats.delete(serverId);
+		this.players.delete(serverId);
+		this.disks.delete(serverId);
+		if (this.subscriberCount(serverId) === 0) {
+			this.consoles.delete(serverId);
+			this.lastActivity.delete(serverId);
+		}
+	}
+
+	/**
+	 * v7 L14 (maintenance tick): evict every server with no subscribers
+	 * whose console saw no append (and whose agent sent no stats) for
+	 * `idleMs`, i.e. stopped or hibernated servers. Returns the evicted ids.
+	 */
+	sweepIdle(now = Date.now(), idleMs = BUS_IDLE_EVICT_MS): string[] {
+		const ids = new Set([
+			...this.consoles.keys(),
+			...this.stats.keys(),
+			...this.players.keys(),
+			...this.disks.keys(),
+		]);
+		const evicted: string[] = [];
+		for (const serverId of ids) {
+			if (this.subscriberCount(serverId) > 0) {
+				continue;
+			}
+			const last = this.lastActivity.get(serverId) ?? 0;
+			if (now - last < idleMs) {
+				continue;
+			}
+			this.evict(serverId);
+			evicted.push(serverId);
+		}
+		return evicted;
+	}
+
+	/** Servers with any cached state (tests, metrics). */
+	cachedServerCount(): number {
+		return new Set([
+			...this.consoles.keys(),
+			...this.stats.keys(),
+			...this.players.keys(),
+			...this.disks.keys(),
+		]).size;
 	}
 
 	private consoleBuffer(serverId: string): RingBuffer {
 		let buffer = this.consoles.get(serverId);
 		if (!buffer) {
-			buffer = new RingBuffer(CONSOLE_SCROLLBACK_LINES);
+			buffer = new RingBuffer(
+				CONSOLE_SCROLLBACK_LINES,
+				CONSOLE_SCROLLBACK_MAX_BYTES
+			);
 			this.consoles.set(serverId, buffer);
 		}
 		return buffer;

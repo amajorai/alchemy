@@ -7,6 +7,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { CrashReport } from "@alchemy/shared/crashes";
 import type {
 	AgentEvent,
 	GameRuntimeConfig,
@@ -43,7 +44,16 @@ const PersistedStateSchema = z.object({
 });
 type PersistedState = z.infer<typeof PersistedStateSchema>;
 
+type StateEvent = Extract<AgentEvent, { event: "state" }>;
+
 export interface GameManagerOptions {
+	/**
+	 * v7 P1 (feature `crash-report`): the crash report attached to the
+	 * `state` event on each transition to `crashed`. Must resolve (null when
+	 * there is none) within a bounded time; later state events wait for it
+	 * so the order is kept.
+	 */
+	crashReport?: () => Promise<CrashReport | null>;
 	dataDir: string;
 	driver: RuntimeDriver;
 	emit: (event: AgentEvent) => void;
@@ -98,6 +108,8 @@ export class GameManager {
 	private reachedRunning = false;
 	/** The last run exited because the EULA is unset; no autostart until it is accepted. */
 	private eulaBlocked = false;
+	/** State events waiting behind a crash report lookup (v7 P1), in order. */
+	private stateQueue: Promise<void> | null = null;
 
 	constructor(options: GameManagerOptions) {
 		this.options = options;
@@ -153,11 +165,48 @@ export class GameManager {
 		}
 		this._state = state;
 		log.info(`state -> ${state}`, reason ? { reason } : undefined);
-		this.options.emit(
+		const event: StateEvent =
 			reason === undefined
 				? { event: "state", state }
-				: { event: "state", reason, state }
-		);
+				: { event: "state", reason, state };
+		const { crashReport } = this.options;
+		if (state === "crashed" && crashReport) {
+			// Start the lookup now (the file belongs to this crash).
+			const report = crashReport().catch((error: unknown) => {
+				log.warn("crash report lookup failed", error);
+				return null;
+			});
+			this.queueStateEvent(async () => {
+				const found = await report;
+				this.options.emit(found ? { ...event, crashReport: found } : event);
+			});
+			return;
+		}
+		if (this.stateQueue) {
+			this.queueStateEvent(() => this.options.emit(event));
+			return;
+		}
+		this.options.emit(event);
+	}
+
+	/** Emit after every queued state event, keeping the order. */
+	private queueStateEvent(send: () => void | Promise<void>): void {
+		const queued = (this.stateQueue ?? Promise.resolve())
+			.then(send)
+			.catch((error: unknown) => log.warn("state event failed", error));
+		this.stateQueue = queued;
+		queued.then(() => {
+			if (this.stateQueue === queued) {
+				this.stateQueue = null;
+			}
+		});
+	}
+
+	/** Resolves once every queued state event has been emitted. */
+	async settled(): Promise<void> {
+		while (this.stateQueue) {
+			await this.stateQueue;
+		}
 	}
 
 	/** Write an agent-generated line to the console. */

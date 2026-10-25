@@ -116,6 +116,8 @@ export class PlayerTracker {
 	private readonly cacheMs: number;
 	private readonly pollIntervalMs: number;
 	private cached: PlayersSnapshot | null = null;
+	/** {@link invalidate} was called since the cached snapshot was taken. */
+	private stale = false;
 	private inflight: Promise<PlayersSnapshot> | null = null;
 	private lastSignature: string | null = null;
 	private timer: ReturnType<typeof setTimeout> | null = null;
@@ -137,10 +139,15 @@ export class PlayerTracker {
 		const { cached } = this;
 		if (
 			cached &&
+			!this.stale &&
 			Date.now() - cached.fetchedAt < this.cacheMs &&
 			cached.supported === (this.options.game.state === "running")
 		) {
 			return Promise.resolve(cached);
+		}
+		if (this.inflight === null) {
+			// Commands sent after this point invalidate the new snapshot again.
+			this.stale = false;
 		}
 		this.inflight ??= this.collect()
 			.catch((error: unknown) => {
@@ -156,6 +163,15 @@ export class PlayerTracker {
 				this.inflight = null;
 			});
 		return this.inflight;
+	}
+
+	/**
+	 * Drop the cached snapshot: a console command from the panel (kick, ban,
+	 * op, ...) may have changed the players, so the next {@link list}
+	 * queries the game instead of serving a stale cache.
+	 */
+	invalidate(): void {
+		this.stale = true;
 	}
 
 	start(): void {

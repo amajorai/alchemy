@@ -184,6 +184,16 @@ export interface GameServerWakeRequest {
 	source: WakeSource;
 }
 
+/** v7 P1: `GameServer.lastCrash` (denormalised from the newest `CrashIncident`). */
+export interface GameServerLastCrash {
+	at: Date;
+	/** `CrashIncident` id. */
+	id: string;
+	lastAt: Date;
+	signatureIds: string[];
+	state: "crashed" | "crash_loop";
+}
+
 /** `GameServer.agent` (v4 F4): persisted from the last hello / health event. */
 export type GameServerAgentInfo = Omit<
 	AgentInfo,
@@ -245,6 +255,11 @@ export interface GameServerFields {
 	hostname: string | null;
 	ipv4: string | null;
 	ipv6: string | null;
+	/**
+	 * v7 P1: summary of the newest crash incident (`CrashIncident`), for
+	 * `GameServerDto.lastCrash` without a lookup. Absent before the first crash.
+	 */
+	lastCrash?: GameServerLastCrash | null;
 	/** v4 F7: Minecraft version from the last "Starting minecraft server version" line. */
 	lastRunVersion: string | null;
 	lastSeenAt: Date | null;
@@ -402,6 +417,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 		hostname: { default: null, type: String },
 		ipv4: { default: null, type: String },
 		ipv6: { default: null, type: String },
+		lastCrash: { default: undefined, type: Schema.Types.Mixed },
 		lastRunVersion: { default: null, type: String },
 		lastSeenAt: { default: null, type: Date },
 		localPort: { default: null, type: Number },

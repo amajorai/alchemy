@@ -16,7 +16,6 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,7 +41,11 @@ import { type HookReceiver, startHookReceiver } from "./hook-receiver";
 import { type MailSink, startMailSink } from "./mail-sink";
 import { type RunningMongo, startMongo } from "./mongo";
 import { isListening, waitForHttp } from "./net";
-import { type ManagedProcess, startProcess } from "./processes";
+import {
+	type ManagedProcess,
+	resolveNextBin,
+	startProcess,
+} from "./processes";
 
 const DATA_ROOT_MODE = 0o755;
 const API_READY_TIMEOUT_MS = 120_000;
@@ -133,11 +136,6 @@ async function assertPortsFree(): Promise<void> {
 	}
 }
 
-function nextBin(): string {
-	const require = createRequire(join(webDir, "package.json"));
-	return require.resolve("next/dist/bin/next");
-}
-
 async function startApi(
 	databaseUrl: string,
 	repoRoot: string,
@@ -173,7 +171,7 @@ async function startWeb(): Promise<void> {
 		);
 	}
 	const web = startProcess({
-		args: [nextBin(), WEB_MODE, "--port", String(webPort)],
+		args: [resolveNextBin(webDir), WEB_MODE, "--port", String(webPort)],
 		// Next.js runs on Node, as in production.
 		command: "node",
 		cwd: webDir,

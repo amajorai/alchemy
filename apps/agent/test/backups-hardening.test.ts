@@ -22,7 +22,7 @@ import {
 import type { DiskUsage } from "../src/disk";
 import { AgentError } from "../src/errors";
 import type { GameManager } from "../src/game";
-import { rootTestMode, tempDir } from "./helpers";
+import { rootTestMode, tempDir, waitFor } from "./helpers";
 
 const isRoot = rootTestMode();
 const OWNER = { gid: 1000, uid: 1000 };
@@ -67,20 +67,18 @@ function manager(options: Partial<BackupManagerOptions> = {}): BackupManager {
 }
 
 async function waitForReady(id: string): Promise<Backup> {
-	const deadline = Date.now() + 20_000;
-	while (Date.now() < deadline) {
-		const done = events.find(
+	const finished = () =>
+		events.find(
 			(e): e is Extract<AgentEvent, { event: "backup" }> =>
 				e.event === "backup" &&
 				e.backup.id === id &&
 				(e.backup.status === "ready" || e.backup.status === "failed")
 		);
-		if (done) {
-			return done.backup;
-		}
-		await Bun.sleep(20);
-	}
-	throw new Error("backup did not finish");
+	await waitFor(() => finished() !== undefined, {
+		message: "backup did not finish",
+		timeoutMs: 20_000,
+	});
+	return (finished() as Extract<AgentEvent, { event: "backup" }>).backup;
 }
 
 beforeEach(async () => {

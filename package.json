@@ -32,14 +32,18 @@
     "build": "turbo run build",
     "check": "ultracite check",
     "check-types": "turbo run check-types",
+    "coverage": "bun packages/e2e/src/ci/coverage-run.ts",
     "dev": "turbo run dev",
     "dev:native": "turbo run dev -F native --",
     "dev:server": "turbo run dev -F server --",
+    "dev:stack": "bun packages/e2e/src/dev/stack.ts",
     "dev:web": "turbo run dev -F web --",
     "e2e": "bun run --cwd packages/e2e e2e",
     "env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/native/ && varlock codegen --path ./packages/db/",
     "fix": "ultracite fix",
-    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/native/ && varlock codegen --path ./packages/db/"
+    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/native/ && varlock codegen --path ./packages/db/",
+    "seed": "bun packages/e2e/src/dev/seed.ts",
+    "setup": "bun packages/e2e/src/dev/setup.ts"
   },
   "overrides": {
     "@next/env": "npm:@varlock/nextjs-integration@1.2.2"
@@ -57,5 +61,8 @@
     "ultracite": "8.0.0",
     "varlock": "catalog:"
   },
-  "packageManager": "bun@1.4.2"
+  "packageManager": "bun@1.4.2",
+  "patchedDependencies": {
+    "alchemy@2.0.0-beta.83": "patches/alchemy@2.0.0-beta.83.patch"
+  }
 }

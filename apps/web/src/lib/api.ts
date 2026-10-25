@@ -48,11 +48,13 @@ import type {
 	CreateBackupInput,
 	DeleteBackupScope,
 } from "@alchemy/shared/backups-offsite";
+import type { CrashIncidentsResponse } from "@alchemy/shared/crashes";
 import type {
 	CustomDomainDto,
 	DomainsResponse,
 	SubdomainAvailability,
 } from "@alchemy/shared/domains";
+import type { FsSearchResult } from "@alchemy/shared/file-search";
 import type {
 	FleetRedeployInput,
 	FleetResponse,
@@ -397,6 +399,9 @@ export const api = {
 			"GET",
 			`/servers/${id}/console?lines=${lines}`
 		),
+	/** v7 P1: crash incidents, newest first [console.read]. */
+	crashes: (id: string) =>
+		request<CrashIncidentsResponse>("GET", `/servers/${id}/crashes`),
 	createServer: (input: CreateServerInput) =>
 		request<CreateServerResponse>("POST", "/servers", input),
 	deleteServer: (id: string) =>
@@ -457,6 +462,36 @@ export const api = {
 				from,
 				to,
 			}),
+		/**
+		 * v7 P7: name and/or content search under `root` [files.read]; 409
+		 * `agent_outdated` before the agent has `fs-search`.
+		 */
+		search: (
+			id: string,
+			query: {
+				caseSensitive?: boolean;
+				content?: string;
+				limit?: number;
+				name?: string;
+				root: string;
+			},
+			signal?: AbortSignal
+		) =>
+			request<FsSearchResult>(
+				"GET",
+				`/servers/${id}/files/search${queryString({
+					caseSensitive:
+						query.caseSensitive === undefined
+							? undefined
+							: String(query.caseSensitive),
+					content: query.content,
+					limit: query.limit,
+					name: query.name,
+					root: query.root,
+				})}`,
+				undefined,
+				{ signal }
+			),
 		/** Upload with progress via XHR (fetch has no upload progress). */
 		upload: (
 			id: string,

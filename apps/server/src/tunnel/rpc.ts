@@ -1,3 +1,4 @@
+import { FILE_SEARCH_RPC_TIMEOUT_MS } from "@alchemy/shared/file-search";
 import {
 	PREPARE_SHUTDOWN_TIMEOUT_MS,
 	type RpcErrorCode,
@@ -41,6 +42,8 @@ export const RPC_TIMEOUTS: Partial<Record<RpcMethod, number>> = {
 	"fs.compress": LONG_RPC_TIMEOUT_MS,
 	"fs.extract": LONG_RPC_TIMEOUT_MS,
 	"fs.pull": LONG_RPC_TIMEOUT_MS,
+	/** v7 P7: the agent's walk budget plus transfer slack. */
+	"fs.search": FILE_SEARCH_RPC_TIMEOUT_MS,
 	"game.reinstall": LONG_RPC_TIMEOUT_MS,
 	"host.prepareShutdown": PREPARE_SHUTDOWN_TIMEOUT_MS,
 	"power.restart": 2 * MINUTE,

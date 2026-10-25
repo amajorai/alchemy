@@ -5,6 +5,7 @@ import {
 	type NotificationChannelFields,
 } from "@alchemy/db/models/notification-channel.model";
 import { NotificationOutbox } from "@alchemy/db/models/notification-outbox.model";
+import { crashCauseSuffix } from "@alchemy/shared/crashes";
 import {
 	maskNotificationTarget,
 	NOTIFICATION_EVENT_INFO,
@@ -113,6 +114,25 @@ function diskNotification(
 	};
 }
 
+/**
+ * v7 P1: the crash incident behind a `power.crashed` entry: payload data
+ * (`incidentId`, `signatures`) and the " (likely cause: …)" suffix.
+ */
+export function crashDetails(metadata: Record<string, unknown>): {
+	data: Record<string, unknown>;
+	suffix: string;
+} {
+	const signatures = Array.isArray(metadata.signatures)
+		? metadata.signatures.filter((id): id is string => typeof id === "string")
+		: [];
+	const incidentId =
+		typeof metadata.incidentId === "string" ? metadata.incidentId : null;
+	return {
+		data: incidentId ? { incidentId, signatures } : {},
+		suffix: crashCauseSuffix(signatures),
+	};
+}
+
 /** Activity type -> notification (v3 F1). */
 const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 	"backup.failed": (entry, metadata) => ({
@@ -140,11 +160,14 @@ const ACTIVITY_NOTIFICATIONS: Record<string, ActivityMapper> = {
 		event: "metrics.memory_high",
 		message: entry.message,
 	}),
-	"power.crashed": (entry) => ({
-		data: {},
-		event: "server.crashed",
-		message: entry.message,
-	}),
+	"power.crashed": (entry, metadata) => {
+		const crash = crashDetails(metadata);
+		return {
+			data: crash.data,
+			event: "server.crashed",
+			message: `${entry.message}${crash.suffix}`,
+		};
+	},
 	"provision.hibernate.succeeded": jobNotification(
 		"server.hibernated",
 		"The server is hibernating (scaled to zero)."
@@ -338,15 +361,17 @@ export class Notifier {
 			notification.event === "server.crashed" &&
 			this.crashLoops.record(entry.serverId, entry.createdAt.getTime())
 		) {
+			const crash = crashDetails(metadataOf(entry));
 			await this.emit(
 				entry.serverId,
 				{
 					data: {
+						...crash.data,
 						crashes: CRASH_LOOP_CRASHES,
 						windowMinutes: CRASH_LOOP_WINDOW_MS / 60_000,
 					},
 					event: "server.crash_loop",
-					message: `The server crashed ${CRASH_LOOP_CRASHES} times within ${CRASH_LOOP_WINDOW_MS / 60_000} minutes and is no longer restarted automatically. Check the console, then start it again.`,
+					message: `The server crashed ${CRASH_LOOP_CRASHES} times within ${CRASH_LOOP_WINDOW_MS / 60_000} minutes and is no longer restarted automatically${crash.suffix}. Check the console, then start it again.`,
 				},
 				entry.createdAt
 			);

@@ -27,7 +27,7 @@ import type {
 	RuntimeUsage,
 } from "../src/runtime/types";
 import { ZERO_USAGE } from "../src/runtime/types";
-import { tempDir } from "./helpers";
+import { tempDir, waitFor } from "./helpers";
 
 const ITZG_REFUSAL =
 	"Please accept the Minecraft EULA at https://account.mojang.com/documents/minecraft_eula by adding the following immediately after 'docker run': -e EULA=TRUE";
@@ -55,19 +55,6 @@ function runtimeConfig(
 }
 
 const ACCEPTED_ENV = { [MINECRAFT_EULA.envKey]: MINECRAFT_EULA.envValue };
-
-async function waitFor(
-	predicate: () => boolean,
-	timeoutMs = 3000
-): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	while (!predicate()) {
-		if (Date.now() > deadline) {
-			throw new Error("timed out waiting for the condition");
-		}
-		await Bun.sleep(5);
-	}
-}
 
 /** A scripted game run: console lines, then (optionally) an exit code. */
 interface ScriptedRun {
@@ -326,7 +313,7 @@ describe("GameManager: EULA exits and the e2e pid seam", () => {
 		expect(await Bun.file(pidFile).text()).toBe("4242");
 		await game.stop();
 		await waitFor(() => game.state === "stopped");
-		await Bun.sleep(20);
+		await waitFor(async () => !(await Bun.file(pidFile).exists()));
 		expect(await Bun.file(pidFile).exists()).toBe(false);
 	});
 

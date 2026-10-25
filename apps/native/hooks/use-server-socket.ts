@@ -1,6 +1,7 @@
 import {
 	type ClientSocketMessage,
 	type GameServerDto,
+	type ServerSocketMessage,
 	ServerSocketMessageSchema,
 } from "@alchemy/shared/api";
 import type { PlayersSnapshot } from "@alchemy/shared/players";
@@ -9,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
 import { getAuthHeaders, serverSocketUrl } from "@/lib/api";
+import { BackupStatusTracker } from "@/lib/backups";
 import type { DiskFrame } from "@/lib/disk";
 import { stripAnsi } from "@/lib/format";
 import { JobStatusTracker } from "@/lib/jobs";
@@ -48,6 +50,12 @@ export interface ConsoleLine {
 export interface ServerSocketState {
 	/** True once the server told us our membership was removed (`access: null`). */
 	accessRevoked: boolean;
+	/**
+	 * Bumped when a backup record changes (v4 `backupRecord` frames, or a
+	 * new status on a v2 `backup` progress frame), so the backups section
+	 * can refetch. Only sockets with the `backups` permission get them.
+	 */
+	backupsVersion: number;
 	connection: SocketConnection;
 	consoleLines: ConsoleLine[];
 	/**
@@ -71,6 +79,7 @@ export interface ServerSocketState {
 
 const INITIAL_STATE: ServerSocketState = {
 	accessRevoked: false,
+	backupsVersion: 0,
 	connection: "connecting",
 	consoleLines: [],
 	disk: null,
@@ -116,6 +125,12 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 		let pingTimer: ReturnType<typeof setInterval> | null = null;
 		let fatal = false;
 		const jobStatuses = new JobStatusTracker();
+		const backupStatuses = new BackupStatusTracker();
+		const bumpBackups = () =>
+			setState((prev) => ({
+				...prev,
+				backupsVersion: prev.backupsVersion + 1,
+			}));
 
 		const clearTimers = () => {
 			if (reconnectTimer) {
@@ -125,6 +140,37 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 			if (pingTimer) {
 				clearInterval(pingTimer);
 				pingTimer = null;
+			}
+		};
+
+		/**
+		 * `job` / `backup` / `backupRecord` frames only bump a version so the
+		 * screen refetches. Progress frames (one per log line for settings
+		 * holders) count only when an item appears or changes status; checked
+		 * outside the state updater, which React may run twice.
+		 */
+		const handleRefetchFrame = (message: ServerSocketMessage): boolean => {
+			switch (message.type) {
+				case "job":
+					if (jobStatuses.changed(message.jobId, message.status)) {
+						setState((prev) => ({
+							...prev,
+							jobsVersion: prev.jobsVersion + 1,
+						}));
+					}
+					return true;
+				case "backupRecord":
+					bumpBackups();
+					return true;
+				case "backup":
+					if (
+						backupStatuses.changed(message.backup.id, message.backup.status)
+					) {
+						bumpBackups();
+					}
+					return true;
+				default:
+					return false;
 			}
 		};
 
@@ -143,16 +189,7 @@ export function useServerSocket(serverId: string, enabled: boolean) {
 				return;
 			}
 			const message = parsed.data;
-			if (message.type === "job") {
-				// One frame per log line for settings holders: only a new job or a
-				// status change is worth a refetch. Checked outside the state
-				// updater, which React may run twice.
-				if (jobStatuses.changed(message.jobId, message.status)) {
-					setState((prev) => ({
-						...prev,
-						jobsVersion: prev.jobsVersion + 1,
-					}));
-				}
+			if (handleRefetchFrame(message)) {
 				return;
 			}
 			setState((prev) => {

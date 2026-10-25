@@ -87,18 +87,19 @@ export async function sendRetiredPlanNotices(
 	return sent;
 }
 
-type Chore = [name: string, run: () => Promise<unknown>];
+export type MaintenanceChore = [name: string, run: () => Promise<unknown>];
 
 /**
  * v5 periodic chores: capacity alerts (B5), account purges and teardown
  * retries (H7), paid trial upgrades whose plan change has to be retried,
- * retired-plan notices (B1) and waitlist retention. Each chore fails on
- * its own (logged).
+ * retired-plan notices (B1), waitlist retention and (v7 L14) the bus
+ * cache sweep of idle servers. Each chore fails on its own (logged).
+ * `chores` replaces the list (tests).
  */
 export class MaintenanceLoop {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private running = false;
-	private readonly chores: Chore[];
+	private readonly chores: MaintenanceChore[];
 	lastTickAt: Date | null = null;
 
 	constructor(
@@ -112,9 +113,10 @@ export class MaintenanceLoop {
 			| "hub"
 			| "queue"
 			| "store"
-		>
+		>,
+		chores?: MaintenanceChore[]
 	) {
-		this.chores = [
+		this.chores = chores ?? [
 			[
 				"capacity alerts",
 				() =>
@@ -128,6 +130,8 @@ export class MaintenanceLoop {
 			["waitlist retention", () => purgeNotifiedWaitlist()],
 			// v6 L8: IPs and user agents of activity older than 90 days (daily).
 			["activity IP retention", () => sweepActivityOriginsDaily()],
+			// v7 L14: caches of servers nobody watched for 30 minutes.
+			["bus idle sweep", () => Promise.resolve(deps.bus.sweepIdle())],
 		];
 	}
 

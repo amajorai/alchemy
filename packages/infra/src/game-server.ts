@@ -46,8 +46,13 @@ import {
 	type Service,
 	Volume,
 } from "alchemy/Hetzner";
-import { map as mapOutput, type Output } from "alchemy/Output";
-import { Effect } from "effect";
+import {
+	map as mapOutput,
+	type Output,
+	all as outputAll,
+} from "alchemy/Output";
+import { RandomProvider } from "alchemy/Random";
+import { Effect, Layer } from "effect";
 
 import { buildAgentBundle } from "./agent-bundle";
 import { gameServerUserData } from "./cloud-init";
@@ -62,6 +67,14 @@ import {
 	readGameNetwork,
 } from "./game-network";
 import { hetznerList, labelSelector } from "./hetzner-api";
+import type { HostKey } from "./host-keys";
+import {
+	declareHostKeySeed,
+	firstBootUserData,
+	hostKeyFor,
+	hostKeyOutputs,
+	hostPublicKeyOf,
+} from "./host-keys";
 import { serverTypeOverrideError } from "./server-types";
 import { stateLayer } from "./state";
 
@@ -98,6 +111,12 @@ const ANY_IPV6 = "::/0";
  */
 export interface GameServerStackOptions {
 	readonly dnsZoneId: string | undefined;
+	/**
+	 * v7 L5: `GS_HOST_KEYS=1` (set by the provisioner when the control plane
+	 * has `INFRA_HOST_KEYS=1`): the VM gets a pinned SSH host key derived
+	 * from the stage's persisted seed. Changing it replaces the VM.
+	 */
+	readonly hostKeys: boolean;
 	/** VM image: `GS_IMAGE` (v5 H2 golden snapshot) or {@link GAME_SERVER_IMAGE}. */
 	readonly image: string;
 	/** `GS_NETWORK_ONLY=true`: a network job, which must never replace the VM. */
@@ -262,6 +281,7 @@ export const readGameServerInputs = (
 		network,
 		options: {
 			dnsZoneId: source.GS_DNS_ZONE_ID?.trim() || undefined,
+			hostKeys: env.GS_HOST_KEYS === "1",
 			image: env.GS_IMAGE ?? GAME_SERVER_IMAGE,
 			networkOnly: source.GS_NETWORK_ONLY === "true",
 			retainVolume: source.GS_RETAIN_VOLUME === "true",
@@ -412,18 +432,29 @@ export const gameServerVmProps = (inputs: GameServerInputs) => {
 	};
 };
 
+/** Logical id of the game VM (also the input of its host key derivation). */
+export const GAME_VM_ID = "Vm";
+/** Comment of the game VM's host key (`ssh-ed25519 <base64> <comment>`). */
+export const GAME_HOST_KEY_COMMENT = "alchemy-game";
+
 /**
- * The VM's first-boot script: the host options of {@link gameServerVmProps}
- * plus, with a Static IP, the Floating IPv4 (configured on the interface
- * and, v6 H1, the SNAT source of game egress). The M11 boot contract test
- * renders exactly this.
+ * The VM's first-boot user data: the host options of
+ * {@link gameServerVmProps} plus, with a Static IP, the Floating IPv4
+ * (configured on the interface and, v6 H1, the SNAT source of game
+ * egress). With a host key (v7 L5, `GS_HOST_KEYS=1`) the script is wrapped
+ * in the `#cloud-config` that installs it; without one the bytes are
+ * exactly the v6 script. The M11 boot contract test renders exactly this.
  */
 export const gameServerVmUserData = (
 	host: ReturnType<typeof gameServerVmProps>["host"],
-	floatingIpv4: string | undefined
+	floatingIpv4: string | undefined,
+	hostKey?: HostKey
 ): string =>
-	gameServerUserData(
-		floatingIpv4 === undefined ? host : { ...host, floatingIpv4 }
+	firstBootUserData(
+		gameServerUserData(
+			floatingIpv4 === undefined ? host : { ...host, floatingIpv4 }
+		),
+		hostKey
 	);
 
 /**
@@ -560,6 +591,8 @@ export const gameServerPlan = (inputs: GameServerInputs) => {
 					type: "ipv4" as const,
 				}
 			: null,
+		/** v7 L5: the stage declares its host key seed and pins the VM's key. */
+		hostKeys: options.hostKeys,
 		ipAssignment: ipAssignmentTarget({
 			running,
 			stableIp: options.stableIp,
@@ -640,6 +673,7 @@ const stageOutputs = ({
 	readonly agent: Service | undefined;
 	readonly firewall: Firewall | undefined;
 	readonly floatingIp: FloatingIp | undefined;
+	readonly hostKey: Output<HostKey> | undefined;
 	readonly hostname: string | null;
 	readonly publicIpv4: Output<string> | undefined;
 	readonly running: boolean;
@@ -656,6 +690,11 @@ const stageOutputs = ({
 	/** The shared game Firewall (v5 B4), else the per-server one. */
 	firewallId: input.sharedFirewall?.id ?? input.firewall?.id ?? null,
 	floatingIpId: input.floatingIp?.id ?? null,
+	/**
+	 * v7 L5: `hostKeyFingerprint` (`SHA256:…`) and `hostKeyPublic` of the
+	 * VM's pinned host key (stable across wakes); null without GS_HOST_KEYS.
+	 */
+	...hostKeyOutputs(input.hostKey),
 	/** `<GS_HOSTNAME_LABEL|slug>.<GS_DNS_ZONE>`, or null without a zone. */
 	hostname: input.hostname,
 	/** Stable floating IPv4 (or the VM's IPv4 without a floating IP); null when hibernated without one. */
@@ -671,6 +710,35 @@ const stageOutputs = ({
 	/** Waker VM the Floating IP points at while hibernated; null otherwise. */
 	wakerServerId: input.target.kind === "waker" ? input.target.serverId : null,
 });
+
+/**
+ * The Server's `userData`: a plain string when it depends on nothing
+ * deploy-time, else an Output over the Floating IP and/or the host key.
+ */
+const vmUserData = (
+	host: ReturnType<typeof gameServerVmProps>["host"],
+	floatingIp: FloatingIp | undefined,
+	hostKey: Output<HostKey> | undefined
+): string | Output<string> => {
+	const ip = floatingIp?.ip as unknown as Output<string> | undefined;
+	if (ip && hostKey) {
+		return mapOutput(
+			outputAll(ip, hostKey) as unknown as Output<[string, HostKey]>,
+			([address, key]) => gameServerVmUserData(host, address, key)
+		) as unknown as Output<string>;
+	}
+	if (ip) {
+		return mapOutput(ip, (address) =>
+			gameServerVmUserData(host, address)
+		) as unknown as Output<string>;
+	}
+	if (hostKey) {
+		return mapOutput(hostKey, (key) =>
+			gameServerVmUserData(host, undefined, key)
+		) as unknown as Output<string>;
+	}
+	return gameServerVmUserData(host, undefined);
+};
 
 const gameServerProgram = Effect.gen(function* () {
 	const inputs = yield* Effect.sync(() => readGameServerInputs());
@@ -703,6 +771,12 @@ const gameServerProgram = Effect.gen(function* () {
 		? yield* FloatingIp("Ip", stagePlan.floatingIp)
 		: undefined;
 
+	// v7 L5: the seed is declared whether or not the VM runs, so a
+	// hibernate never drops it and every wake gets the same host key.
+	const hostKey = stagePlan.hostKeys
+		? hostKeyFor(yield* declareHostKeySeed, GAME_VM_ID, GAME_HOST_KEY_COMMENT)
+		: undefined;
+
 	// ---- VM + agent (only while running) -----------------------------------
 
 	let server: Server | undefined;
@@ -711,17 +785,13 @@ const gameServerProgram = Effect.gen(function* () {
 	if (vm) {
 		// Host hardening knobs (v3 H2/H4) from the stack env contract.
 		const hostOptions = vm.host;
-		const userData = floatingIp
-			? mapOutput(floatingIp.ip as unknown as Output<string>, (ip) =>
-					gameServerVmUserData(hostOptions, ip)
-				)
-			: gameServerVmUserData(hostOptions, undefined);
+		const userData = vmUserData(hostOptions, floatingIp, hostKey);
 
 		// No `volumes` here: a userData/serverType change replaces the Server
 		// create-first, and Hetzner refuses to attach a Volume that is still
 		// attached to the old VM. The Volume (below) and the agent's
 		// MountVolume binding own the attachment instead.
-		server = yield* Server("Vm", {
+		server = yield* Server(GAME_VM_ID, {
 			firewalls: serverFirewalls,
 			image: vm.image,
 			labels,
@@ -774,6 +844,7 @@ const gameServerProgram = Effect.gen(function* () {
 			Effect.provideService(AgentDeployment, {
 				bundleDir,
 				env: agentUnitEnv(env),
+				...hostPublicKeyOf(hostKey),
 				server,
 				volume,
 			})
@@ -808,6 +879,7 @@ const gameServerProgram = Effect.gen(function* () {
 		agent,
 		firewall,
 		floatingIp,
+		hostKey,
 		hostname,
 		publicIpv4,
 		running,
@@ -822,7 +894,8 @@ const gameServerProgram = Effect.gen(function* () {
 export default Stack(
 	GAME_SERVER_STACK_NAME,
 	{
-		providers: providers(),
+		// RandomProvider: the v7 L5 host key seed (`Random("HostKeySeed")`).
+		providers: Layer.mergeAll(providers(), RandomProvider()),
 		state: stateLayer(),
 	},
 	gameServerProgram

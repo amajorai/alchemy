@@ -119,6 +119,12 @@ export interface AgentDeploymentShape {
 	 * only on the customer's own VM.
 	 */
 	readonly env: Record<string, unknown>;
+	/**
+	 * v7 L5: the VM's expected SSH host public key line. Alchemy's SSH pins
+	 * it (patched `ServiceProps.hostPublicKey`) and fails a deploy with
+	 * `host_key_mismatch:` on any other key. Unset: not pinned.
+	 */
+	readonly hostPublicKey?: string;
 	readonly server: Server;
 	readonly volume: Volume;
 }
@@ -472,6 +478,10 @@ const agentProps = Effect.serviceOption(AgentDeployment).pipe(
 				extraFiles: [
 					{ destination: AGENT_BUNDLE_DIR, source: deployment.bundleDir },
 				],
+				// Only when pinned: a new prop would redeploy every unit.
+				...(deployment.hostPublicKey === undefined
+					? {}
+					: { hostPublicKey: deployment.hostPublicKey }),
 				main: import.meta.url,
 				server: deployment.server,
 			}),

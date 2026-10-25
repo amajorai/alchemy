@@ -4,6 +4,7 @@ import {
 	type ClientCapability,
 	ClientSocketMessageSchema,
 	dtoForClient,
+	type GameServerDto,
 	type ServerSocketMessage,
 } from "@alchemy/shared/api";
 import {
@@ -115,6 +116,18 @@ async function socketCaller(
 }
 
 /**
+ * A server DTO re-mapped to a socket's own access; v7 P1: `lastCrash`
+ * (console output summary) only with `console.read`.
+ */
+function withAccess(dto: GameServerDto, access: ServerAccess): GameServerDto {
+	if (dto.lastCrash === undefined || hasPermission(access, "console.read")) {
+		return { ...dto, access };
+	}
+	const { lastCrash: _hidden, ...rest } = dto;
+	return { ...rest, access };
+}
+
+/**
  * What a socket with `access` may receive (F5): console output needs
  * `console.read` (the init scrollback is emptied otherwise), players need
  * `players`, schedules need `schedules`; `server` frames are re-mapped to
@@ -136,12 +149,12 @@ export function filterFrame(
 				consoleLines: hasPermission(access, "console.read")
 					? message.consoleLines
 					: [],
-				server: dtoForClient({ ...message.server, access }, capabilities),
+				server: dtoForClient(withAccess(message.server, access), capabilities),
 			};
 		case "server":
 			return {
 				...message,
-				server: dtoForClient({ ...message.server, access }, capabilities),
+				server: dtoForClient(withAccess(message.server, access), capabilities),
 			};
 		case "players":
 			return hasPermission(access, "players") ? message : null;

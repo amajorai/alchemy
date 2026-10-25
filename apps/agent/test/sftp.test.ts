@@ -29,7 +29,7 @@ import {
 	SftpServer,
 	sftpErrorText,
 } from "../src/sftp/server";
-import { rootTestMode, tempDir } from "./helpers";
+import { rootTestMode, tempDir, waitFor } from "./helpers";
 
 const IS_ROOT = rootTestMode();
 const OWNER = parseOwner(IS_ROOT ? "1000:1000" : "");
@@ -59,8 +59,8 @@ function randomPort(): number {
 
 async function authenticate(params: SftpAuthParams): Promise<SftpAuthResult> {
 	authCalls += 1;
-	// The control plane answers asynchronously.
-	await Bun.sleep(1);
+	// The control plane answers asynchronously (a later macrotask).
+	await new Promise((resolve) => setImmediate(resolve));
 	const user = USERS[params.username];
 	if (!user || user.password !== params.password) {
 		return { ok: false, reason: "invalid_credentials" };
@@ -120,20 +120,6 @@ function connect(
 				username,
 			});
 	});
-}
-
-/** Poll `predicate` until it holds; throws after `timeoutMs`. */
-async function waitUntil(
-	predicate: () => boolean,
-	timeoutMs = 5000
-): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	while (!predicate()) {
-		if (Date.now() > deadline) {
-			throw new Error("timed out waiting for the condition");
-		}
-		await Bun.sleep(5);
-	}
 }
 
 /** A raw TCP socket that never starts the SSH handshake. */
@@ -377,7 +363,7 @@ describe("sftp server", () => {
 		const idle = await Promise.all(
 			Array.from({ length: SFTP_MAX_PENDING_PER_IP }, () => idleSocket())
 		);
-		await waitUntil(
+		await waitFor(
 			() => server?.pendingConnections === SFTP_MAX_PENDING_PER_IP
 		);
 		const extra = await idleSocket();
@@ -389,7 +375,7 @@ describe("sftp server", () => {
 		for (const socket of idle) {
 			socket.end();
 		}
-		await waitUntil(() => server?.pendingConnections === 0);
+		await waitFor(() => server?.pendingConnections === 0);
 		await sftpOf(await connect("aaaaaaaa.mc-test", "writer-pw"));
 	});
 

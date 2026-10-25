@@ -38,7 +38,7 @@ import {
 	UMOUNT_BUSY_RETRY_MS,
 } from "../src/shutdown";
 import type { ExecResult } from "../src/util";
-import { tempDir } from "./helpers";
+import { tempDir, waitFor } from "./helpers";
 
 const ok = (stdout = ""): ExecResult => ({
 	code: 0,
@@ -435,16 +435,6 @@ class StubDriver implements RuntimeDriver {
 
 	usage(): Promise<RuntimeUsage> {
 		return Promise.resolve(ZERO_USAGE);
-	}
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 3000) {
-	const deadline = Date.now() + timeoutMs;
-	while (!predicate()) {
-		if (Date.now() > deadline) {
-			throw new Error("timed out waiting for the condition");
-		}
-		await Bun.sleep(5);
 	}
 }
 

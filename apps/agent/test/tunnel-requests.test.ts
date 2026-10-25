@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import type {
 	AgentToControlMessage,
 	GameRuntimeConfig,
@@ -267,6 +267,9 @@ describe("egress check", () => {
 
 describe("health events", () => {
 	test("are coalesced to one per window and only sent on change", async () => {
+		// Fake timers (Date.now included): the debounce window passes instantly.
+		jest.useFakeTimers();
+		cleanups.push(() => jest.useRealTimers());
 		const sent: unknown[] = [];
 		let egress: "active" | "missing" = "active";
 		const reporter = new HealthReporter({
@@ -285,7 +288,11 @@ describe("health events", () => {
 		reporter.changed();
 		reporter.changed();
 		expect(sent).toHaveLength(1);
-		await Bun.sleep(250);
+		jest.advanceTimersByTime(149);
+		await Promise.resolve();
+		expect(sent).toHaveLength(1);
+		jest.advanceTimersByTime(1);
+		await Promise.resolve();
 		expect(sent).toEqual([
 			{ egress: "active", event: "health", sftp: null },
 			{ egress: "missing", event: "health", sftp: null },

@@ -1,6 +1,6 @@
 ---
 title: Console
-description: Live game output, sending commands, history and how the console behaves across restarts.
+description: Live game output, sending commands, search, filters, log downloads and crash incidents.
 icon: SquareTerminal
 ---
 
@@ -33,6 +33,67 @@ stdin, which works the same way as typing into the server's own terminal:
   a wake or a redeploy), scrollback starts over.
 - Colour and cursor escape codes are rendered in the web console (xterm.js) and
   stripped in the mobile app.
+
+## Search, filter and download
+
+The web console has a toolbar above the output:
+
+- **Search**: press <kbd>Ctrl</kbd>+<kbd>F</kbd> (<kbd>⌘</kbd>+<kbd>F</kbd> on a
+  Mac) while the console has focus. Type to highlight matches, then use
+  <kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> or the arrows to jump to
+  the next or previous one. The bar shows the match count and has toggles for
+  case-sensitive and regular-expression search. <kbd>Esc</kbd> closes it.
+- **Filter**: show **All** lines, **Warnings & errors**, **Chat** or
+  **Commands**. Filters use the game's own log format (for example
+  `[Server thread/WARN]` in Minecraft, or `L 10/24/2026 - 18:00:00: "Player<2>…" say`
+  in the Source games) and ignore colour codes.
+- **Load more history**: fetches up to **5000 lines** of scrollback once, for
+  when the 500 lines shown on connect are not enough.
+- **Download log**: saves everything currently in the console as
+  `<server>-console-<timestamp>.log`.
+- On Minecraft Java servers, **Open logs/latest.log** opens the game's own log
+  file in the [file manager](/docs/panel/files). It survives VM recreation,
+  unlike the console scrollback.
+
+In the mobile app, the search icon above the console opens a plain text filter:
+only lines containing the text are shown, with a count of matching lines.
+
+## Crash incidents
+
+When the game process exits unexpectedly, the panel records a **crash
+incident**. It keeps the last 200 console lines (with passwords and tokens
+replaced by `[redacted]`), the newest crash report the game wrote
+(`crash-reports/crash-*.txt` or a JVM `hs_err_pid*.log`, up to 64 KB, needs a
+current server agent) and the causes it recognised. Repeated crashes within 10
+minutes with the same cause are folded into one incident with a count, and
+shown as a **crash loop**.
+
+- **Crash banner**: on the Overview and Console tabs, a banner such as
+  "Crashed 2 min ago: Out of memory" appears while the game is crashed and for
+  6 hours afterwards. It has a button that takes you to the fix, such as
+  **Change plan** for out-of-memory. Dismiss it to hide that incident.
+- **Crashes list**: the **Activity** tab lists recent incidents with the
+  matched causes and advice, the number of crashes, the console tail and the
+  crash report excerpt. Incidents are kept for 30 days (at most 20 per server).
+- **Explain with assistant**: opens the [AI assistant](/docs/panel/ai-assistant)
+  with a prompt that names the incident. The assistant reads it with its
+  `readCrashIncident` tool and explains the cause in plain words. The button is
+  hidden when the platform has no AI provider configured.
+- **Notifications**: `server.crashed` and `server.crash_loop`
+  [notifications](/docs/panel/notifications) name the likely cause, for example
+  "(likely cause: Out of memory)".
+- **Mobile app**: the server screen shows the same "Crashed … ago" line,
+  read-only.
+
+You need the **View console** permission to see crash incidents.
+
+### Recognised causes
+
+The panel matches the console tail and the crash report against these
+patterns, most specific first. Unknown causes still create an incident, with
+"View details" instead of a fix button.
+
+<CrashSignaturesTable />
 
 ## When the console is unavailable
 

@@ -25,6 +25,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ActionButton } from "@/components/action-button";
+import { BackupsSection } from "@/components/backups-section";
 import { ConsoleView } from "@/components/console-view";
 import { CopyAddress } from "@/components/copy-address";
 import { DiskBanner } from "@/components/disk-banner";
@@ -62,6 +63,7 @@ import {
 	isShared,
 	wakesOnConnect,
 } from "@/lib/api";
+import { canManageBackups } from "@/lib/backups";
 import { resolveDiskAlert } from "@/lib/disk";
 import {
 	formatRelative,
@@ -335,6 +337,14 @@ function Overview({
 			</View>
 
 			<JobsList jobs={jobs} />
+
+			{canManageBackups(server) && server.status !== "deleted" ? (
+				<BackupsSection
+					powerState={powerState}
+					server={server}
+					version={socket.backupsVersion}
+				/>
+			) : null}
 
 			<ServerDetails server={server} />
 

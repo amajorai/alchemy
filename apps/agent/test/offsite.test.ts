@@ -8,7 +8,7 @@ import type { Server } from "bun";
 import { BackupManager } from "../src/backups";
 import type { GameManager } from "../src/game";
 import { assertTransferUrl, lowPriorityPrefix } from "../src/transfer";
-import { tempDir } from "./helpers";
+import { tempDir, waitFor } from "./helpers";
 
 const MIB = 1024 * 1024;
 const HTTP_503 = /HTTP 503/;
@@ -311,16 +311,15 @@ describe("backup sha256", () => {
 		await writeFile(join(base, "data", "server.properties"), "motd=hi\n");
 		const backups = manager();
 		const created = await backups.create("With hash");
-		let ready: AgentEvent | undefined;
-		for (let i = 0; i < 100 && !ready; i += 1) {
-			await Bun.sleep(50);
-			ready = events.find(
+		const readyEvent = () =>
+			events.find(
 				(event) =>
 					event.event === "backup" &&
 					event.backup.id === created.id &&
 					event.backup.status === "ready"
 			);
-		}
+		await waitFor(() => readyEvent() !== undefined, { timeoutMs: 5000 });
+		const ready = readyEvent();
 		const archive = await readFile(
 			join(base, "backups", `${created.id}.tar.gz`)
 		);

@@ -24,6 +24,7 @@ export const SHUTDOWN_ALLOWED_METHODS: ReadonlySet<RpcMethod> =
 		"fs.list",
 		"fs.readChunk",
 		"fs.readText",
+		"fs.search",
 		"fs.stat",
 		"host.cancelShutdown",
 		"host.prepareShutdown",
