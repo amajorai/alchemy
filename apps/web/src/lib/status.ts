@@ -36,6 +36,9 @@ export interface UptimeBar {
 	tone: UptimeTone;
 }
 
+/** A history day that was not fully operational. */
+export type IncidentBar = UptimeBar & { tone: "degraded" | "outage" };
+
 export interface StatusViewModel {
 	banner: { title: string; tone: ComponentStatus };
 	checkedAt: string;
@@ -47,6 +50,11 @@ export interface StatusViewModel {
 	}[];
 	/** Exactly `STATUS_HISTORY_DAYS` bars, oldest first; null without history. */
 	history: UptimeBar[] | null;
+	/**
+	 * Degraded and outage days from `history`, newest first, so the page can
+	 * list them as text (the bar's colours alone are not accessible).
+	 */
+	incidents: IncidentBar[];
 	/** Mean uptime over the recorded days ("99.98%"), null without samples. */
 	uptimeLabel: string | null;
 }
@@ -105,6 +113,15 @@ export function uptimeBars(
 	return bars;
 }
 
+function isIncident(bar: UptimeBar): bar is IncidentBar {
+	return bar.tone === "degraded" || bar.tone === "outage";
+}
+
+/** The non-operational days, newest first. */
+export function incidentBars(bars: readonly UptimeBar[]): IncidentBar[] {
+	return bars.filter(isIncident).reverse();
+}
+
 /** Mean of the days that have samples. */
 export function meanUptime(history: readonly UptimeDay[]): number | null {
 	const values = history
@@ -118,6 +135,10 @@ export function meanUptime(history: readonly UptimeDay[]): number | null {
 
 export function statusViewModel(dto: PlatformStatusDto): StatusViewModel {
 	const mean = dto.history ? meanUptime(dto.history) : null;
+	const history =
+		dto.history && dto.history.length > 0
+			? uptimeBars(dto.history, dto.checkedAt)
+			: null;
 	return {
 		banner: { title: BANNER_TITLES[dto.status], tone: dto.status },
 		checkedAt: dto.checkedAt,
@@ -127,10 +148,8 @@ export function statusViewModel(dto: PlatformStatusDto): StatusViewModel {
 			status: component.status,
 			statusLabel: STATUS_LABELS[component.status],
 		})),
-		history:
-			dto.history && dto.history.length > 0
-				? uptimeBars(dto.history, dto.checkedAt)
-				: null,
+		history,
+		incidents: history ? incidentBars(history) : [],
 		uptimeLabel: mean === null ? null : formatUptime(mean),
 	};
 }

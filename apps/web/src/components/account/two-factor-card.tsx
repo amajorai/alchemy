@@ -362,13 +362,17 @@ export function TwoFactorCard() {
 		setFlow({ step: "closed" });
 		queryClient.invalidateQueries({ queryKey: queryKeys.account });
 	}, [queryClient]);
+	// The backup codes are shown once: on the codes step Escape, outside
+	// presses and the X button must not close the dialog and lose them.
+	// "I saved my codes" (which calls `close` directly) is the only way out.
+	const isCodesStep = flow.step === "codes";
 	const onOpenChange = useCallback(
 		(open: boolean) => {
-			if (!open) {
+			if (!(open || isCodesStep)) {
 				close();
 			}
 		},
-		[close]
+		[close, isCodesStep]
 	);
 	const onFlow = useCallback(
 		(next: Flow) => {
@@ -478,8 +482,15 @@ export function TwoFactorCard() {
 			</CardHeader>
 			<CardContent className="py-4">{body}</CardContent>
 			{footer}
-			<Dialog onOpenChange={onOpenChange} open={flow.step !== "closed"}>
-				<DialogContent>
+			<Dialog
+				disablePointerDismissal={isCodesStep}
+				onOpenChange={onOpenChange}
+				open={flow.step !== "closed"}
+			>
+				<DialogContent
+					className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+					showCloseButton={!isCodesStep}
+				>
 					{flow.step === "password" ? (
 						<PasswordStep
 							action={flow.action}
@@ -510,7 +521,11 @@ export function TwoFactorCard() {
 										: "Your old backup codes no longer work."}
 								</DialogDescription>
 							</DialogHeader>
-							<BackupCodes codes={flow.backupCodes} email={email} />
+							<BackupCodes
+								autoFocusCopy
+								codes={flow.backupCodes}
+								email={email}
+							/>
 							<DialogFooter>
 								<Button onClick={close}>I saved my codes</Button>
 							</DialogFooter>

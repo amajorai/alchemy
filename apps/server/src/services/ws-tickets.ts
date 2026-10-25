@@ -14,6 +14,8 @@ import { hashToken } from "../lib/tokens";
 export interface RedeemedTicket {
 	keyId: string | null;
 	scope: ApiKeyScope | null;
+	/** v6: the session behind a session ticket (null: API key / pre-v6). */
+	sessionId: string | null;
 	userId: string;
 }
 
@@ -26,6 +28,7 @@ export async function issueWsTicket(input: {
 	now?: Date;
 	scope: ApiKeyScope | null;
 	serverId: string;
+	sessionId?: string | null;
 	userId: string;
 }): Promise<WsTicketResponse> {
 	const now = input.now ?? new Date();
@@ -37,6 +40,7 @@ export async function issueWsTicket(input: {
 		keyId: input.keyId,
 		scope: input.scope,
 		serverId: input.serverId,
+		sessionId: input.keyId ? null : (input.sessionId ?? null),
 		userId: input.userId,
 	});
 	return {
@@ -75,6 +79,7 @@ export async function redeemWsTicket(
 	return {
 		keyId: doc.keyId ?? null,
 		scope: scope ? scope.data : null,
+		sessionId: doc.sessionId ?? null,
 		userId: doc.userId,
 	};
 }

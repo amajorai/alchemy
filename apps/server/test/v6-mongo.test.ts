@@ -16,6 +16,7 @@ import { PlatformLock } from "@alchemy/db/models/platform-lock.model";
 import { PlatformStatusSample } from "@alchemy/db/models/platform-status-sample.model";
 import { ProvisionJob } from "@alchemy/db/models/provision-job.model";
 import { ServerMember } from "@alchemy/db/models/server-member.model";
+import { WsTicket } from "@alchemy/db/models/ws-ticket.model";
 import {
 	type AccountAuditResponse,
 	type AccountSessionsResponse,
@@ -34,6 +35,7 @@ import {
 	PROMETHEUS_CONTENT_TYPE,
 } from "@alchemy/shared/observability";
 import { V6_ROUTES } from "@alchemy/shared/openapi";
+import { websocket } from "hono/bun";
 import mongoose from "mongoose";
 
 import { runAsActor } from "../src/lib/actor-context";
@@ -43,8 +45,13 @@ import {
 	resetCounters,
 	wakeToReady,
 } from "../src/observability/counters";
+import {
+	MAX_WAKE_TO_READY_SECONDS,
+	observeWakeReady,
+} from "../src/observability/wake-to-ready";
 import type { DriverContext } from "../src/provisioner/drivers/types";
 import { ProvisionerWorker } from "../src/provisioner/worker";
+import { CLOSE_ACCESS_REMOVED } from "../src/routes/socket";
 import {
 	clearExpiredActivityOrigins,
 	sweepActivityOriginsDaily,
@@ -60,6 +67,7 @@ import {
 	createTestApp,
 	createUser,
 	TEST_SESSION_HEADER,
+	TEST_USER_HEADER,
 	type TestUser,
 } from "./helpers/app";
 import { AgentRpcFailure, FakeAgent } from "./helpers/fake-agent";
@@ -223,6 +231,86 @@ describe("v6 L8 sessions", () => {
 				"account.sessions_revoked",
 			]);
 			expect(audit.every((entry) => entry.serverId === null)).toBe(true);
+		}
+	);
+
+	itMongo(
+		"revoking a session closes its open sockets; tickets carry the session",
+		async () => {
+			const t = createTestApp();
+			const ada = await createUser("ada");
+			const server = await createGameServer(ada.id);
+			const serverId = server._id.toString();
+			const current = await insertSession(ada);
+			const stolen = await insertSession(ada);
+
+			const ticket = await t.request(
+				ada,
+				"POST",
+				"/api/ws-ticket",
+				{ serverId },
+				{ [TEST_SESSION_HEADER]: stolen }
+			);
+			expect(ticket.status).toBe(201);
+			expect((await WsTicket.findOne({ serverId }).lean())?.sessionId).toBe(
+				stolen
+			);
+
+			const http = Bun.serve({
+				fetch: t.app.fetch,
+				hostname: "127.0.0.1",
+				port: 0,
+				websocket,
+			});
+			try {
+				const open = async (sessionId: string) => {
+					const ws = new WebSocket(
+						`ws://127.0.0.1:${http.port}/api/servers/${serverId}/ws`,
+						{
+							headers: {
+								[TEST_SESSION_HEADER]: sessionId,
+								[TEST_USER_HEADER]: ada.id,
+							},
+						} as unknown as string[]
+					);
+					let closedWith: number | null = null;
+					const frames: string[] = [];
+					ws.addEventListener("close", (event) => {
+						closedWith = event.code;
+					});
+					ws.addEventListener("message", (event) =>
+						frames.push(String(event.data))
+					);
+					await new Promise((resolve, reject) => {
+						ws.addEventListener("open", resolve, { once: true });
+						ws.addEventListener("error", reject, { once: true });
+					});
+					await waitFor(() => frames.some((f) => f.includes('"init"')), {
+						message: "the init frame",
+					});
+					return { closed: () => closedWith, ws };
+				};
+				const attacker = await open(stolen);
+				const owner = await open(current);
+
+				const revoked = await t.request(
+					ada,
+					"POST",
+					"/api/account/sessions/revoke-others",
+					undefined,
+					{ [TEST_SESSION_HEADER]: current }
+				);
+				expect(revoked.status).toBe(200);
+				await waitFor(() => attacker.closed() === CLOSE_ACCESS_REMOVED, {
+					message: "the revoked session's socket to close",
+				});
+				// The caller's own session keeps its socket.
+				await Bun.sleep(50);
+				expect(owner.closed()).toBeNull();
+				owner.ws.close();
+			} finally {
+				http.stop(true);
+			}
 		}
 	);
 
@@ -509,6 +597,7 @@ describe("v6 M1 prepareShutdown", () => {
 
 	async function setup(options: {
 		action?: "hibernate" | "destroy" | "redeploy";
+		desiredState?: "running" | "stopped";
 		driverFails?: boolean;
 		features?: string[];
 		prepare?: () => unknown;
@@ -517,6 +606,12 @@ describe("v6 M1 prepareShutdown", () => {
 		const owner = await createUser("owner");
 		const server = await createGameServer(owner.id);
 		const serverId = server._id.toString();
+		if (options.desiredState) {
+			await GameServer.updateOne(
+				{ _id: server._id },
+				{ $set: { desiredState: options.desiredState } }
+			);
+		}
 		const order: string[] = [];
 		const agent = new FakeAgent(t.deps.hub, serverId, {
 			features: options.features ?? ["prepare-shutdown"],
@@ -607,6 +702,39 @@ describe("v6 M1 prepareShutdown", () => {
 		expect(order.slice(-2)).toEqual(["cancel", "start"]);
 	});
 
+	itMongo(
+		"a successful redeploy that keeps the VM starts the game again",
+		async () => {
+			const { log, order } = await setup({
+				action: "redeploy",
+				desiredState: "running",
+			});
+			expect(order).toEqual([
+				'prepare:{"reason":"redeploy","unmount":false}',
+				"driver:redeploy",
+				"cancel",
+				"start",
+			]);
+			expect(log).toContain("Game started again.");
+			expect((await ProvisionJob.findOne().lean())?.status).toBe("succeeded");
+		}
+	);
+
+	itMongo(
+		"a successful redeploy of a stopped server leaves it stopped",
+		async () => {
+			const { order } = await setup({
+				action: "redeploy",
+				desiredState: "stopped",
+			});
+			expect(order).toEqual([
+				'prepare:{"reason":"redeploy","unmount":false}',
+				"driver:redeploy",
+				"cancel",
+			]);
+		}
+	);
+
 	itMongo("continues after a timeout", async () => {
 		const { log, order } = await setup({
 			prepare: () => {
@@ -685,6 +813,68 @@ describe("v6 agent reports", () => {
 		});
 		const bucket45 = samples.find((s) => s.labels?.le === "45");
 		expect(bucket45?.value).toBe(1);
+	});
+});
+
+describe("v6 L13 leftover wake requests", () => {
+	itMongo("a request older than the cap is cleared, not recorded", async () => {
+		const owner = await createUser("owner");
+		const server = await createGameServer(owner.id, { location: "fsn1" });
+		const serverId = server._id.toString();
+		await GameServer.updateOne(
+			{ _id: serverId },
+			{
+				$set: {
+					wakeRequest: {
+						at: new Date(Date.now() - (MAX_WAKE_TO_READY_SECONDS + 60) * 1000),
+						source: "manual",
+					},
+				},
+			}
+		);
+		expect(await observeWakeReady(serverId)).toBeNull();
+		expect(
+			(await GameServer.findById(serverId).lean())?.wakeRequest
+		).toBeNull();
+		expect(
+			wakeToReady.samples().find((sample) => sample.suffix === "_count")
+		).toBeUndefined();
+	});
+
+	itMongo("a wake that fails for good clears its request", async () => {
+		const t = createTestApp();
+		const owner = await createUser("owner");
+		const server = await createGameServer(owner.id, {
+			desiredState: "running",
+			status: "waking",
+		});
+		await GameServer.updateOne(
+			{ _id: server._id },
+			{ $set: { wakeRequest: { at: new Date(), source: "manual" } } }
+		);
+		const worker = new ProvisionerWorker({
+			bus: t.deps.bus,
+			driver: {
+				name: "local",
+				run: () => Promise.reject(new Error("hetzner exploded")),
+			},
+			hub: t.deps.hub,
+			queue: t.deps.queue,
+			store: t.deps.store,
+		});
+		const job = await ProvisionJob.create({
+			action: "wake",
+			attempts: 1,
+			lockedAt: new Date(),
+			lockedBy: worker.workerId,
+			maxAttempts: 1,
+			serverId: server._id,
+			status: "running",
+		});
+		await worker.runJob(job, new AbortController().signal);
+		const after = await GameServer.findById(server._id).lean();
+		expect(after?.status).toBe("error");
+		expect(after?.wakeRequest).toBeNull();
 	});
 });
 
@@ -803,6 +993,54 @@ describe("v6 metrics, watchdog and status", () => {
 			// One status sample per evaluated tick.
 			expect(await PlatformStatusSample.countDocuments()).toBe(5);
 			await second.stop();
+		}
+	);
+
+	itMongo(
+		"a draining watchdog keeps open alerts, records no sample and hands over the lease",
+		async () => {
+			let health = healthy();
+			health.wakers = { fsn1: 900 };
+			const mails: string[] = [];
+			const make = () =>
+				new PlatformWatchdog({
+					config: {
+						alchemyState: { kind: "local", url: null },
+						opsAlertWebhookUrl: null,
+						provisionerDriver: "local",
+						wakerLocations: ["fsn1"],
+					},
+					emailOperators: (subject) => {
+						mails.push(subject);
+						return Promise.resolve();
+					},
+					readiness: () => Promise.resolve(health),
+				});
+			const t0 = new Date();
+			const old = make();
+			expect((await old.tick(t0))?.map((n) => n.phase)).toEqual(["opened"]);
+			expect(await PlatformStatusSample.countDocuments()).toBe(1);
+
+			// SIGTERM: readiness reports draining (and so not ok).
+			health = { ...health, draining: true, ok: false };
+			expect(await old.tick(new Date(t0.getTime() + 60_000))).toBeNull();
+			expect(mails).toHaveLength(1);
+			expect(await PlatformStatusSample.countDocuments()).toBe(1);
+			const meta = await mongoose.connection
+				.collection<{ _id: string; open?: Record<string, unknown> }>(
+					"platform_meta"
+				)
+				.findOne({ _id: WATCHDOG_META_ID });
+			expect(Object.keys(meta?.open ?? {})).toEqual(["waker_stale:fsn1"]);
+
+			// The lease was released: the new instance takes over at once
+			// and does not re-alert.
+			health = { ...health, draining: false, ok: true };
+			const next = make();
+			expect(await next.tick(new Date(t0.getTime() + 61_000))).toEqual([]);
+			expect(mails).toHaveLength(1);
+			await next.stop();
+			await old.stop();
 		}
 	);
 

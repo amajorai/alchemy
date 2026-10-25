@@ -39,6 +39,8 @@ export type SessionUser = Auth["$Infer"]["Session"]["user"];
 export interface Principal {
 	keyId: string | null;
 	scope: ApiKeyScope | null;
+	/** v6: the Better Auth session of a session request (absent for keys). */
+	sessionId?: string | null;
 	userId: string;
 }
 

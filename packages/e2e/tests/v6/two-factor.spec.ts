@@ -14,7 +14,7 @@ import {
 	useOwnClientIp,
 } from "../../src/lib/account-security";
 import { type Account, freshSession, signIn } from "../../src/lib/accounts";
-import { totp } from "../../src/lib/totp";
+import { parseTotpUri, totp } from "../../src/lib/totp";
 
 const TWO_FACTOR_PAGE = /\/sign-in\/two-factor(\?|$)/;
 
@@ -105,4 +105,49 @@ test("2FA: enable with TOTP, sign in with a code, then with a backup code, disab
 		await signIn(api, account);
 		expect((await freshSession(api))?.user.email).toBe(account.email);
 	});
+});
+
+test("2FA: the one-time backup codes cannot be dismissed by accident", async ({
+	account,
+	page,
+}) => {
+	await useOwnClientIp(page);
+	await page.goto("/account/security");
+	await page.getByRole("button", { name: "Turn on two-factor" }).click();
+
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("Password", { exact: true }).fill(account.password);
+	await dialog.getByRole("button", { exact: true, name: "Continue" }).click();
+
+	await dialog.getByText("Can't scan it? Enter this key instead").click();
+	const key = (await dialog.locator("details code").innerText()).replace(
+		/\s+/g,
+		""
+	);
+	const params = parseTotpUri(`otpauth://totp/e2e?secret=${key}`);
+	await dialog
+		.getByLabel("Authentication code", { exact: true })
+		.fill(totp(params));
+	await dialog
+		.getByRole("button", { exact: true, name: "Verify and turn on" })
+		.click();
+
+	const codes = page.getByRole("list", { name: "Backup codes" });
+	await expect(codes.getByRole("listitem")).toHaveCount(BACKUP_CODE_COUNT);
+
+	await test.step("Escape and a backdrop click keep the codes on screen", async () => {
+		await page.keyboard.press("Escape");
+		await expect(codes).toBeVisible();
+		await page.mouse.click(5, 5);
+		await expect(codes).toBeVisible();
+		await expect(
+			dialog.getByRole("button", { exact: true, name: "Close" })
+		).toHaveCount(0);
+	});
+
+	await page
+		.getByRole("button", { exact: true, name: "I saved my codes" })
+		.click();
+	await expect(codes).toHaveCount(0);
+	await expect(page.getByText("Two-factor authentication is on")).toBeVisible();
 });

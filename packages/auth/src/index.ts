@@ -379,6 +379,51 @@ async function emitAccountEvent(
 	}
 }
 
+/** Better Auth's verification rows of password reset links. */
+const RESET_TOKEN_IDENTIFIER = /^reset-password:/;
+
+/**
+ * v6: delete every live password reset link of `userId` (Better Auth
+ * consumes only the token used; siblings would stay valid for their hour).
+ */
+export async function revokeResetTokens(
+	database: Pick<Database, "collection">,
+	userId: string
+): Promise<void> {
+	await database
+		.collection("verification")
+		.deleteMany({ identifier: RESET_TOKEN_IDENTIFIER, value: userId });
+}
+
+/**
+ * v6 U6: send the reset mail and record the audit event off the request
+ * path. Errors are logged, never surfaced to the caller.
+ */
+function deliverInBackground(
+	send: (email: PasswordResetEmail) => Promise<void>,
+	onAccountEvent: CreateAuthOptions["onAccountEvent"],
+	{
+		url,
+		user,
+	}: { url: string; user: { email: string; id: string; name: string } },
+	origin: { ip: string | null; userAgent: string | null }
+): void {
+	const run = async () => {
+		await send({ url, user: { email: user.email, name: user.name } });
+		await emitAccountEvent(onAccountEvent, {
+			type: "account.password_reset_requested",
+			userId: user.id,
+			...origin,
+		});
+	};
+	run().catch((error: unknown) => {
+		console.error(
+			"[auth] password reset mail failed:",
+			error instanceof Error ? error.message : String(error)
+		);
+	});
+}
+
 /**
  * v6 L8: a plugin (listed after `twoFactor`) whose after-hook reports
  * account events. Plugin hooks run in plugin order, after `hooks.after`.
@@ -521,6 +566,9 @@ export function createAuth(
 				{ user }: { user: { id: string } },
 				request?: Request
 			) => {
+				// v6: a reset link captured before this reset (another
+				// `reset-password:*` row of the user) must not reset it again.
+				await revokeResetTokens(database, user.id);
 				await emitAccountEvent(onAccountEvent, {
 					metadata: { via: "reset" },
 					type: "account.password_changed",
@@ -534,7 +582,7 @@ export function createAuth(
 			revokeSessionsOnPasswordReset: true,
 			...(sendResetPassword
 				? {
-						sendResetPassword: async (
+						sendResetPassword: (
 							{
 								url,
 								user,
@@ -544,15 +592,16 @@ export function createAuth(
 							},
 							request?: Request
 						) => {
-							await sendResetPassword({
-								url,
-								user: { email: user.email, name: user.name },
-							});
-							await emitAccountEvent(onAccountEvent, {
-								type: "account.password_reset_requested",
-								userId: user.id,
-								...requestOrigin(request?.headers),
-							});
+							// v6 U6: not awaited. A mail round trip (or a mail
+							// failure) only for known addresses would make this
+							// endpoint an account-enumeration oracle.
+							deliverInBackground(
+								sendResetPassword,
+								onAccountEvent,
+								{ url, user },
+								requestOrigin(request?.headers)
+							);
+							return Promise.resolve();
 						},
 					}
 				: {}),

@@ -24,9 +24,12 @@ function downloadText(text: string, fileName: string): void {
 
 /** Backup codes, shown once after enabling 2FA or regenerating (v6 L8). */
 export function BackupCodes({
+	autoFocusCopy = false,
 	codes,
 	email,
 }: {
+	/** Focus Copy on mount (a dialog step that replaced the focused form). */
+	autoFocusCopy?: boolean;
 	codes: readonly string[];
 	email: string;
 }) {
@@ -57,7 +60,12 @@ export function BackupCodes({
 				))}
 			</ul>
 			<div className="flex flex-wrap gap-2">
-				<Button onClick={onCopy} size="sm" variant="outline">
+				<Button
+					autoFocus={autoFocusCopy}
+					onClick={onCopy}
+					size="sm"
+					variant="outline"
+				>
 					<Copy /> Copy
 				</Button>
 				<Button onClick={onDownload} size="sm" variant="outline">

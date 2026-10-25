@@ -5,8 +5,12 @@ import { StatusBoard } from "@/components/status/status-board";
 import { statusViewModel } from "@/lib/status";
 import { fetchPlatformStatus } from "@/lib/status-server";
 
-/** Rendered on the server and cached as long as the API caches (30 s). */
-export const revalidate = 30;
+/**
+ * Rendered per request: a build-time prerender has no API to reach and would
+ * serve "Status unavailable" until the first revalidation. The fetch itself
+ * is still cached as long as the API caches (30 s, `fetchPlatformStatus`).
+ */
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
 	description:

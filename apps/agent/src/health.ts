@@ -184,24 +184,27 @@ export function hasSnatRule(rules: string, ip: string): boolean {
 	});
 }
 
-/** Whether `iptables -t nat -S POSTROUTING` output jumps to {@link SNAT_CHAIN}. */
+/**
+ * Whether the first rule of `iptables -t nat -S POSTROUTING` jumps to
+ * {@link SNAT_CHAIN}, i.e. ahead of Docker's MASQUERADE (which Docker inserts
+ * at position 1 whenever it recreates a network's rules).
+ */
 export function hasSnatJump(rules: string): boolean {
-	return rules.split("\n").some((line) => {
-		const words = line.trim().split(WHITESPACE);
-		const target = words.indexOf("-j");
-		return (
-			words[0] === "-A" &&
-			words[1] === "POSTROUTING" &&
-			target !== -1 &&
-			words[target + 1] === SNAT_CHAIN
-		);
-	});
+	const first = rules
+		.split("\n")
+		.map((line) => line.trim().split(WHITESPACE))
+		.find((words) => words[0] === "-A" && words[1] === "POSTROUTING");
+	if (!first) {
+		return false;
+	}
+	const target = first.indexOf("-j");
+	return target !== -1 && first[target + 1] === SNAT_CHAIN;
 }
 
 /**
  * v6 H1: whether game egress is SNATed to the Floating IP. `off` without
  * {@link SNAT_ENV_KEY}; `active` when the `nat` chain {@link SNAT_CHAIN}
- * SNATs to that address and POSTROUTING jumps to it; `missing` otherwise;
+ * SNATs to that address and the first POSTROUTING rule jumps to it; `missing` otherwise;
  * `unknown` for the process runtime, without root or iptables, or when the
  * env file is unreadable. Never throws.
  */

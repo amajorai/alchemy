@@ -220,6 +220,32 @@ describe("HostShutdown (v6 M1)", () => {
 		expect(calls).toEqual([]);
 	});
 
+	test("a failed remount keeps the agent shutting down until a later cancel succeeds", async () => {
+		let mountWorks = false;
+		const { calls, shutdown } = harness({
+			onMount: () =>
+				mountWorks ? ok() : fail("mount: special device does not exist", 32),
+		});
+		const handlers = shutdown.guard(stubHandlers(calls));
+		await shutdown.prepare({ reason: "hibernate", unmount: true });
+
+		calls.length = 0;
+		await expect(shutdown.cancel()).rejects.toThrow(
+			"Could not remount /mnt/gamevol"
+		);
+		expect(calls).toEqual(["mount /mnt/gamevol"]);
+		expect(shutdown.active).toBe(true);
+		const refused = await dispatchRpc(handlers, "power.start", {});
+		expect(refused.ok === false && refused.error.code).toBe("busy");
+
+		mountWorks = true;
+		calls.length = 0;
+		expect(await shutdown.cancel()).toEqual({ ok: true, remounted: true });
+		expect(calls).toEqual(["mount /mnt/gamevol", "afterRemount", "resume"]);
+		expect(shutdown.active).toBe(false);
+		expect((await dispatchRpc(handlers, "power.start", {})).ok).toBe(true);
+	});
+
 	test("is idempotent: finished steps are not redone", async () => {
 		const { calls, shutdown } = harness();
 		const [first, second] = await Promise.all([
@@ -531,6 +557,11 @@ const POSTROUTING = [
 	"-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE",
 	"-A POSTROUTING -s 172.30.0.0/16 ! -o alchemy0 -j MASQUERADE",
 ].join("\n");
+const MASQUERADE_FIRST = [
+	"-P POSTROUTING ACCEPT",
+	"-A POSTROUTING -s 172.30.0.0/16 ! -o alchemy0 -j MASQUERADE",
+	`-A POSTROUTING -j ${SNAT_CHAIN}`,
+].join("\n");
 const EGRESS_ENV = `# written by cloud-init\nALCHEMY_ALLOW_SMTP=0\nALCHEMY_SNAT_IPV4=${FLOATING}\n`;
 
 function iptables(
@@ -577,6 +608,8 @@ describe("SNAT status (v6 H1)", () => {
 		expect(
 			hasSnatJump("-P POSTROUTING ACCEPT\n-A POSTROUTING -j MASQUERADE")
 		).toBe(false);
+		// Docker re-inserted its MASQUERADE at position 1, ahead of the jump.
+		expect(hasSnatJump(MASQUERADE_FIRST)).toBe(false);
 	});
 
 	test("active when the chain SNATs to the Floating IP and POSTROUTING jumps to it", async () => {
@@ -624,6 +657,12 @@ describe("SNAT status (v6 H1)", () => {
 						"-P POSTROUTING ACCEPT\n-A POSTROUTING -j MASQUERADE"
 					),
 				}).run,
+			})
+		).toBe("missing");
+		expect(
+			await checkSnat({
+				...base,
+				run: iptables({ postrouting: ok(MASQUERADE_FIRST) }).run,
 			})
 		).toBe("missing");
 	});

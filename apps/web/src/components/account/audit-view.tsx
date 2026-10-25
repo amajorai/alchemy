@@ -59,12 +59,14 @@ function AuditRow({ entry }: { entry: AccountAuditEntryDto }) {
 	const device = auditDeviceLabel(entry);
 	return (
 		<TableRow>
-			<TableCell className="whitespace-nowrap align-top text-muted-foreground">
-				<time
-					dateTime={entry.createdAt}
-					title={formatDateTime(entry.createdAt)}
-				>
-					{formatAgo(entry.createdAt)}
+			<TableCell className="whitespace-nowrap align-top">
+				{/* The exact time is visible text, not a hover-only title, so
+				    keyboard, touch and screen-reader users can read it too. */}
+				<time className="flex flex-col" dateTime={entry.createdAt}>
+					<span>{formatAgo(entry.createdAt)}</span>
+					<span className="text-muted-foreground text-xs">
+						{formatDateTime(entry.createdAt)}
+					</span>
 				</time>
 			</TableCell>
 			<TableCell className="min-w-56 whitespace-normal align-top">
@@ -92,7 +94,12 @@ function AuditRow({ entry }: { entry: AccountAuditEntryDto }) {
 			</TableCell>
 			<TableCell className="align-top text-xs">
 				{device ? (
-					<span title={entry.userAgent ?? undefined}>{device}</span>
+					<span title={entry.userAgent ?? undefined}>
+						{device}
+						{entry.userAgent ? (
+							<span className="sr-only">, {entry.userAgent}</span>
+						) : null}
+					</span>
 				) : (
 					<span className="text-muted-foreground">—</span>
 				)}
@@ -220,13 +227,15 @@ export function AuditView() {
 
 	return (
 		<Card>
-			<CardHeader>
+			{/* Below sm the filter and CSV link wrap under the description
+			    instead of squeezing it into a narrow first column. */}
+			<CardHeader className="max-sm:grid-cols-1!">
 				<CardTitle>Audit log</CardTitle>
 				<CardDescription>
 					Your actions, everything that happened on servers you own and security
 					events on your account. IP addresses are kept for 90 days.
 				</CardDescription>
-				<CardAction className="flex flex-wrap items-center gap-2">
+				<CardAction className="flex flex-wrap items-center gap-2 max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:mt-2 max-sm:justify-self-start">
 					<label className="sr-only" htmlFor={filterId}>
 						Filter by server
 					</label>

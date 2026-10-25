@@ -278,6 +278,15 @@ export class PlatformWatchdog {
 			return null;
 		}
 		const health = await this.deps.readiness();
+		// A draining instance (SIGTERM, up to PROVISIONER_DRAIN_MS) reports
+		// not-ready by design: no sample, no diff (it would resolve every
+		// open alert), and the lease goes straight to a live instance.
+		if (health.draining) {
+			await releasePlatformLock(WATCHDOG_LOCK, this.holder).catch(
+				() => undefined
+			);
+			return null;
+		}
 		if (!health.mongo.ok) {
 			return await this.evaluateOffline(now, health);
 		}
@@ -307,6 +316,9 @@ export class PlatformWatchdog {
 		known?: HealthReadyDto
 	): Promise<WatchdogNotice[]> {
 		const health = known ?? (await this.deps.readiness());
+		if (health.draining) {
+			return [];
+		}
 		const { next, notices } = diffAlerts(
 			this.offlineOpen,
 			relevantAlerts(health, this.deps.config, now),

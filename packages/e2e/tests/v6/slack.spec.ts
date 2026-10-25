@@ -8,11 +8,12 @@ import { test } from "../../src/fixtures";
 
 /**
  * F1 Slack channels. The e2e private-hosts seam (NOTIFY_ALLOW_PRIVATE_HOSTS)
- * only lets *webhook* channels target the stack's local receiver; a Slack
- * channel must be a real `hooks.slack.com` URL. So this spec covers
- * creation, validation and the masked preview, and never presses
- * "Send test" (that would call Slack). Delivery itself is covered by the
- * server's unit tests with a fake fetch.
+ * lets webhook and (v6) Slack channels target any plain http(s) URL, so the
+ * "only hooks.slack.com" rule is covered by the server's unit tests (seam
+ * off), not here. This spec covers creation, the masked preview and the
+ * refusal of a non-URL target, and never presses "Send test" (the target is
+ * a real-looking Slack URL). Delivery is covered by the server's unit tests
+ * with a fake fetch.
  */
 
 function slackUrl(): string {
@@ -57,11 +58,11 @@ test("Slack: create a channel in the UI; only the masked origin is ever shown", 
 		expect(JSON.stringify(response)).not.toContain(target);
 	});
 
-	await test.step("a non-Slack URL is refused for a Slack channel", async () => {
+	await test.step("a target that is not an http(s) URL is refused for a Slack channel", async () => {
 		const refused = await api.post(`/api/servers/${server.id}/notifications`, {
 			events: ["server.crashed"],
 			kind: "slack",
-			target: "https://example.com/services/T0/B0/x",
+			target: "ftp://hooks.slack.com/services/T0/B0/x",
 		});
 		expect(refused.status).toBe(400);
 	});

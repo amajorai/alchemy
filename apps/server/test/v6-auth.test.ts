@@ -14,18 +14,25 @@ import {
 	PASSWORD_RESET_PATH,
 } from "@alchemy/shared/account-security";
 import { LEGAL_VERSION } from "@alchemy/shared/legal";
+import { Hono } from "hono";
 import mongoose from "mongoose";
+
+import { errorBody, toApiHttpError } from "../src/lib/errors";
 
 import {
 	accountSecurity,
 	recordAccountAuthEvent,
 } from "../src/services/account-security";
+import { requireUser } from "../src/services/session";
+import type { AppDeps, AppEnv } from "../src/types";
 import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
 
 let mongo: TestMongo | null = null;
 let auth: Auth;
 const mails: { to: string; url: string }[] = [];
 const events: AccountAuthEvent[] = [];
+/** What the reset mail transport does after recording the mail (default: succeed). */
+let mailTransport: () => Promise<void> = () => Promise.resolve();
 
 const BASE = "https://api.test";
 const ORIGIN = "https://app.test";
@@ -53,7 +60,7 @@ beforeAll(async () => {
 			},
 			sendResetPassword: ({ url, user }) => {
 				mails.push({ to: user.email, url });
-				return Promise.resolve();
+				return mailTransport();
 			},
 		}
 	);
@@ -69,6 +76,7 @@ afterAll(async () => {
 beforeEach(async () => {
 	mails.length = 0;
 	events.length = 0;
+	mailTransport = () => Promise.resolve();
 	if (mongo) {
 		await Promise.all(
 			[
@@ -275,6 +283,93 @@ describe("v6 U6 password reset", () => {
 		}
 	);
 
+	itMongo(
+		"a successful reset revokes the user's other reset links",
+		async () => {
+			const browser = new Client("203.0.113.30");
+			await signUp(browser, "sib@example.test", "old-password-1");
+			const body = {
+				email: "sib@example.test",
+				redirectTo: `${ORIGIN}${PASSWORD_RESET_PATH}`,
+			};
+			const stranger = new Client("203.0.113.31");
+			expect(
+				(await stranger.call("POST", "/request-password-reset", body)).status
+			).toBe(200);
+			expect(
+				(await stranger.call("POST", "/request-password-reset", body)).status
+			).toBe(200);
+			expect(mails).toHaveLength(2);
+			const tokenOf = (url: string) =>
+				new URL(url).pathname.split("/").at(-1) ?? "";
+			const first = tokenOf(mails[0]?.url ?? "");
+			const second = tokenOf(mails[1]?.url ?? "");
+			expect(first).not.toBe(second);
+
+			const reset = await stranger.json("POST", "/reset-password", {
+				newPassword: "new-password-2",
+				token: second,
+			});
+			expect(reset.status).toBe(200);
+
+			const stale = await stranger.json<{ code?: string }>(
+				"POST",
+				"/reset-password",
+				{ newPassword: "attacker-password-3", token: first }
+			);
+			expect(stale.status).toBe(400);
+			expect(stale.body.code).toBe("INVALID_TOKEN");
+			const landing = await stranger.call("GET", mails[0]?.url ?? "");
+			expect(landing.headers.get("location")).toContain("error=INVALID_TOKEN");
+		}
+	);
+
+	itMongo(
+		"answers without waiting for the mail transport, and a failing transport still answers 200",
+		async () => {
+			const browser = new Client("203.0.113.40");
+			const userId = await signUp(browser, "slow@example.test", "password-123");
+			let release: () => void = () => undefined;
+			mailTransport = () =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			const body = {
+				email: "slow@example.test",
+				redirectTo: `${ORIGIN}${PASSWORD_RESET_PATH}`,
+			};
+			const stranger = new Client("203.0.113.41");
+			// Resolves although the transport has not finished.
+			const requested = await stranger.json(
+				"POST",
+				"/request-password-reset",
+				body
+			);
+			expect(requested.status).toBe(200);
+			expect(mails).toHaveLength(1);
+			expect(
+				events.some(
+					(event) => event.type === "account.password_reset_requested"
+				)
+			).toBe(false);
+			release();
+			await Bun.sleep(20);
+			const audited = events.find(
+				(event) => event.type === "account.password_reset_requested"
+			);
+			expect(audited?.userId).toBe(userId);
+
+			mailTransport = () => Promise.reject(new Error("resend down"));
+			const failed = await stranger.json(
+				"POST",
+				"/request-password-reset",
+				body
+			);
+			expect(failed.status).toBe(200);
+			expect(failed.body).toEqual(requested.body);
+		}
+	);
+
 	itMongo("caps reset requests at 3 per 15 minutes per IP", async () => {
 		const client = new Client("203.0.113.20");
 		await signUp(client, "bob@example.test", "password-123");
@@ -384,6 +479,64 @@ describe("v6 L8 two-factor authentication", () => {
 					"account.two_factor_disabled",
 				])
 			);
+		}
+	);
+});
+
+describe("v6 fresh sessions for persistent credentials", () => {
+	itMongo(
+		"a revoked session served from the cookie cache cannot mint keys, SFTP logins or socket tickets",
+		async () => {
+			const browser = new Client("192.0.2.1");
+			const userId = await signUp(browser, "kim@example.test", "password-123");
+			// Populate the signed session cache cookie.
+			await browser.call("GET", "/get-session");
+			expect(
+				[...browser.cookies.keys()].some((name) =>
+					name.endsWith("session_data")
+				)
+			).toBe(true);
+
+			const app = new Hono<AppEnv>();
+			app.onError((error, c) => {
+				const http = toApiHttpError(error);
+				return c.json(errorBody(http.code, http.message), http.status);
+			});
+			app.use(
+				"/api/*",
+				requireUser({
+					apiKeys: { verify: () => Promise.reject(new Error("unused")) },
+					auth,
+				} as unknown as Pick<AppDeps, "apiKeys" | "auth">)
+			);
+			app.all("/api/*", (c) => c.json({ userId: c.get("user")?.id }));
+			const call = (method: string, path: string) =>
+				app.request(path, {
+					headers: {
+						cookie: [...browser.cookies]
+							.map(([name, value]) => `${name}=${value}`)
+							.join("; "),
+						origin: ORIGIN,
+					},
+					method,
+				});
+
+			expect((await call("POST", "/api/account/api-keys")).status).toBe(200);
+			await mongoose.connection
+				.collection("session")
+				.deleteMany({ userId: new mongoose.Types.ObjectId(userId) });
+
+			// Read-only routes may still use the (≤ 5 min) cache...
+			expect((await call("GET", "/api/account/api-keys")).status).toBe(200);
+			// ...but nothing that creates or changes a lasting credential.
+			for (const [method, path] of [
+				["POST", "/api/account/api-keys"],
+				["PATCH", "/api/account/api-keys/k_1"],
+				["POST", "/api/account/sftp"],
+				["POST", "/api/ws-ticket"],
+			] as const) {
+				expect((await call(method, path)).status).toBe(401);
+			}
 		}
 	);
 });

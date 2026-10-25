@@ -165,6 +165,14 @@ describe("v5 fixes: small seams", () => {
 	test("account deletion needs a fresh session", () => {
 		expect(needsFreshSession("POST", "/api/account/deletion")).toBe(true);
 		expect(needsFreshSession("GET", "/api/account/deletion")).toBe(false);
+		// v6: persistent credentials are never minted from a cached session.
+		expect(needsFreshSession("POST", "/api/account/api-keys")).toBe(true);
+		expect(needsFreshSession("POST", "/api/account/api-keys/")).toBe(true);
+		expect(needsFreshSession("PATCH", "/api/account/api-keys/k_1")).toBe(true);
+		expect(needsFreshSession("POST", "/api/account/sftp")).toBe(true);
+		expect(needsFreshSession("POST", "/api/ws-ticket")).toBe(true);
+		expect(needsFreshSession("GET", "/api/account/api-keys")).toBe(false);
+		expect(needsFreshSession("GET", "/api/account/sftp")).toBe(false);
 	});
 
 	test("a shared Firewall lookup without a cache throws", async () => {

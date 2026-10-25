@@ -236,6 +236,24 @@ export async function revokeAccountSession(
 	return toAccountSessionDto(row, currentSessionId);
 }
 
+/**
+ * v6: whether Better Auth session `sessionId` still exists and is
+ * unexpired (sockets opened with it re-check this).
+ */
+export async function sessionActive(
+	sessionId: string,
+	now = new Date()
+): Promise<boolean> {
+	if (!isObjectIdString(sessionId)) {
+		return false;
+	}
+	const row = await sessions().findOne(
+		{ _id: toObjectId(sessionId), expiresAt: { $gt: now } },
+		{ projection: { _id: 1 } }
+	);
+	return row !== null;
+}
+
 /** Delete every session of the caller except `currentSessionId`. */
 export async function revokeOtherAccountSessions(
 	userId: string,

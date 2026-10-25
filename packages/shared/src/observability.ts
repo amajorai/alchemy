@@ -590,7 +590,9 @@ export function platformStatusFromHealth(
 	if (!health.mongo.ok) {
 		provisioning = "outage";
 	} else if (
-		!health.ok ||
+		// A draining instance reports ok=false by design (it is shutting
+		// down, not failing), so only a non-drain failure degrades here.
+		!(health.ok || health.draining) ||
 		(health.provisioner.oldestQueuedAgeSec ?? 0) > t.provisionerQueuedAgeSeconds
 	) {
 		provisioning = "degraded";

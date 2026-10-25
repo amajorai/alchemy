@@ -7,6 +7,13 @@ import {
 import { observeWakeToReady } from "./counters";
 
 /**
+ * A request older than this is a leftover (a wake that failed or never
+ * started the game, then a start much later), not a wake: cleared but not
+ * recorded. Above the capacity waits of a wake (5 + 15 + 60 min).
+ */
+export const MAX_WAKE_TO_READY_SECONDS = 3 * 60 * 60;
+
+/**
  * v6 L13: the agent reports the game running. When a wake request is open
  * (`GameServer.wakeRequest`, set by `queueWake`), clear it atomically (one
  * API instance observes it) and record the time from the request into
@@ -33,6 +40,9 @@ export async function observeWakeReady(
 		0,
 		(now.getTime() - new Date(request.at).getTime()) / 1000
 	);
+	if (seconds > MAX_WAKE_TO_READY_SECONDS) {
+		return null;
+	}
 	observeWakeToReady(before.location, source, seconds);
 	return seconds;
 }

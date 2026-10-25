@@ -224,6 +224,11 @@ function SignIn() {
 								<ForgotPasswordLink />
 
 								<Button
+									accessibilityLabel={isSubmitting ? "Signing in" : "Sign In"}
+									accessibilityState={{
+										busy: isSubmitting,
+										disabled: isSubmitting,
+									}}
 									className="mt-1"
 									isDisabled={isSubmitting}
 									onPress={form.handleSubmit}

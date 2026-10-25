@@ -75,6 +75,8 @@ const HEARTBEAT_STALE_MS = 10 * 60_000;
 const SWEEP_INTERVAL_MS = 60_000;
 const MAX_CONCURRENT_JOBS = 4;
 const MINUTE_MS = 60_000;
+/** v6 M1: how long a finished redeploy waits for its agent to restart the game. */
+const REDEPLOY_RESTART_WAIT_MS = 10 * MINUTE_MS;
 /**
  * v5 B3: a wake that finds no Hetzner stock retries the same type after
  * these delays, then falls back to a CPX type with the same RAM (and
@@ -875,6 +877,12 @@ export class ProvisionerWorker {
 			if (network) {
 				await this.applyNetworkSuccess(job, jobLog, result, rotate);
 			} else {
+				// v6 M1: a redeploy usually keeps the VM (only the agent
+				// restarts) and the game prepareShutdown stopped stays stopped
+				// unless it is started again here.
+				if (action === "redeploy" && shutdown?.called) {
+					await this.restartAfterRedeploy(job, jobLog, shutdown);
+				}
 				await this.applySuccess(job, jobLog, result);
 			}
 			if (driver.name === "alchemy") {
@@ -882,7 +890,7 @@ export class ProvisionerWorker {
 			}
 		} catch (error) {
 			if (shutdown?.called) {
-				await this.undoShutdown(job, jobLog, shutdown);
+				await this.undoShutdown(job, (text) => jobLog.line(text), shutdown);
 			}
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
@@ -940,10 +948,49 @@ export class ProvisionerWorker {
 		return shutdown;
 	}
 
-	/** v6 M1: the job failed while the VM may still exist. */
-	private async undoShutdown(
+	/**
+	 * v6 M1: a redeploy succeeded. Undo `host.prepareShutdown` (clears the
+	 * shutdown mode of an agent that was not restarted) and start the game
+	 * it stopped when the server should run. An agent still reconnecting is
+	 * handled when it comes back (best effort, this instance only).
+	 */
+	private async restartAfterRedeploy(
 		job: ProvisionJobDoc,
 		jobLog: JobLog,
+		shutdown: Extract<PrepareShutdownOutcome, { called: true }>
+	): Promise<void> {
+		const { hub } = this.deps;
+		const serverId = job.serverId.toString();
+		if (hub.isConnected(serverId)) {
+			await this.undoShutdown(job, (text) => jobLog.line(text), shutdown);
+			return;
+		}
+		jobLog.line(
+			"The agent is reconnecting; the game is started again once it is back."
+		);
+		hub
+			.waitForConnection(serverId, REDEPLOY_RESTART_WAIT_MS)
+			.then(async (connected) => {
+				if (connected) {
+					await this.undoShutdown(
+						job,
+						(text) => log.info(text, { serverId }),
+						shutdown
+					);
+				}
+			})
+			.catch((error: unknown) =>
+				log.warn("could not restart the game after a redeploy", {
+					error: errorMessage(error),
+					serverId,
+				})
+			);
+	}
+
+	/** v6 M1: the job failed (or a redeploy finished) while the VM may still exist. */
+	private async undoShutdown(
+		job: ProvisionJobDoc,
+		line: (text: string) => void,
 		shutdown: Extract<PrepareShutdownOutcome, { called: true }>
 	): Promise<void> {
 		const serverId = job.serverId.toString();
@@ -952,17 +999,12 @@ export class ProvisionerWorker {
 			.lean()
 			.exec()
 			.catch(() => null);
-		await cancelVmShutdown(
-			this.deps.hub,
-			serverId,
-			(text) => jobLog.line(text),
-			{
-				restartGame:
-					shutdown.result?.stoppedGame === true &&
-					job.action === "redeploy" &&
-					current?.desiredState === "running",
-			}
-		);
+		await cancelVmShutdown(this.deps.hub, serverId, line, {
+			restartGame:
+				shutdown.result?.stoppedGame === true &&
+				job.action === "redeploy" &&
+				current?.desiredState === "running",
+		});
 	}
 
 	/** v4: a network job succeeded: keep the status, record the outputs. */
@@ -1183,9 +1225,14 @@ export class ProvisionerWorker {
 					...next,
 					// A job that failed for good ends any plan change in progress
 					// (planId already holds the target; the next VM start applies it).
+					// v6 L13: a wake that failed for good is not measured later.
 					...(willRetry
 						? {}
-						: { agentTokenHashNext: null, pendingPlanId: null }),
+						: {
+								agentTokenHashNext: null,
+								pendingPlanId: null,
+								...(action === "wake" ? { wakeRequest: null } : {}),
+							}),
 				},
 			});
 		}

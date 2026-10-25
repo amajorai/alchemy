@@ -93,7 +93,14 @@ export async function createServices(
 			nativeOrigins: config.nativeAppOrigins,
 			nodeEnv: config.nodeEnv,
 			// v6 L8: sign-ins, password and 2FA changes in the audit log.
-			onAccountEvent: recordAccountAuthEvent,
+			onAccountEvent: async (event) => {
+				// v6: a password reset (or change) deletes sessions: open
+				// sockets of those sessions re-check and close.
+				if (event.type === "account.password_changed") {
+					bus.publishSessionsRevoked(event.userId);
+				}
+				await recordAccountAuthEvent(event);
+			},
 			polarProducts: config.polarProducts,
 			...(sendResetPassword ? { sendResetPassword } : {}),
 			...(sendVerificationEmail ? { sendVerificationEmail } : {}),

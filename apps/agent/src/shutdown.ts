@@ -245,7 +245,10 @@ export class HostShutdown {
 		return this.serialize(() => this.doPrepare(params));
 	}
 
-	/** `host.cancelShutdown`. */
+	/**
+	 * `host.cancelShutdown`. Rejects (and stays shutting down) when the data
+	 * Volume cannot be remounted, so the game never resumes onto the root disk.
+	 */
 	cancel(): Promise<{ ok: true; remounted: boolean }> {
 		return this.serialize(() => this.doCancel());
 	}
@@ -301,7 +304,16 @@ export class HostShutdown {
 		let remounted = false;
 		const mountPoint = this.unmountedAt;
 		if (mountPoint !== null) {
-			remounted = await this.remount(mountPoint);
+			if (!(await this.remount(mountPoint))) {
+				// Keep shuttingDown/unmountedAt: never resume onto the empty mount
+				// point on the root disk. The guard keeps answering `busy`, and a
+				// later cancel retries the mount.
+				throw new AgentError(
+					"internal",
+					`Could not remount ${mountPoint}; the server stays stopped`
+				);
+			}
+			remounted = true;
 		} else if (this.unmountedBelow.length > 0) {
 			// The data mount stayed busy but nested mounts were released.
 			await this.restoreNestedMounts();

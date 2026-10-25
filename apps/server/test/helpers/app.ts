@@ -179,8 +179,10 @@ export function createTestApp(options: TestAppOptions = {}) {
 				return Promise.resolve(
 					user
 						? {
+								// A real `session` row id only when the test names one
+								// (v6: session sockets re-check their row).
 								session: {
-									id: headers.get(TEST_SESSION_HEADER) ?? `s-${user.id}`,
+									id: headers.get(TEST_SESSION_HEADER) ?? undefined,
 									userId: user.id,
 								},
 								user: {

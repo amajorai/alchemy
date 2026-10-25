@@ -10,9 +10,12 @@ import { useCallback, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { AuthField, FormError } from "@/components/auth-field";
-import { parseTwoFactorCode, type TwoFactorMode } from "@/lib/account-security";
+import {
+	parseTwoFactorCode,
+	type TwoFactorMode,
+	twoFactorSignInFailure,
+} from "@/lib/account-security";
 import { authClient } from "@/lib/auth-client";
-import { authErrorMessage } from "@/lib/auth-form";
 import { routes, safeNextPath } from "@/lib/routes";
 
 import { AuthShell } from "./auth-shell";
@@ -57,6 +60,10 @@ export function TwoFactorForm() {
 	const [mode, setMode] = useState<TwoFactorMode>("totp");
 	const [trustDevice, setTrustDevice] = useState(false);
 	const [formError, setFormError] = useState<string | null>(null);
+	// The challenge is gone (expired cookie, attempts used up): retrying
+	// cannot work, so the form offers "Sign in again" instead of Verify.
+	const [restart, setRestart] = useState(false);
+	const loginHref = routes.login(next === routes.dashboard ? undefined : next);
 
 	const validate = useCallback(
 		({ value }: { value: { code: string } }) => {
@@ -81,14 +88,9 @@ export function TwoFactorForm() {
 					? await authClient.twoFactor.verifyTotp(input)
 					: await authClient.twoFactor.verifyBackupCode(input);
 			if (error) {
-				setFormError(
-					authErrorMessage(
-						error,
-						mode === "totp"
-							? "That code didn't work. Check the time on your phone and try again."
-							: "That backup code didn't work."
-					)
-				);
+				const failure = twoFactorSignInFailure(mode, error);
+				setFormError(failure.message);
+				setRestart(failure.restart);
 				return;
 			}
 			toast.success("Signed in");
@@ -127,7 +129,7 @@ export function TwoFactorForm() {
 			footer={
 				<Link
 					className="rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-					href={routes.login(next === routes.dashboard ? undefined : next)}
+					href={loginHref}
 				>
 					Back to sign in
 				</Link>
@@ -140,6 +142,7 @@ export function TwoFactorForm() {
 						<AuthField
 							autoComplete="one-time-code"
 							autoFocus
+							disabled={restart}
 							field={field}
 							hint={copy.hint}
 							inputMode={mode === "totp" ? "numeric" : "text"}
@@ -159,28 +162,42 @@ export function TwoFactorForm() {
 					</label>
 				</div>
 				<FormError message={formError} />
-				<form.Subscribe selector={submitSelector}>
-					{({ canSubmit, isSubmitting }) => (
-						<Button
-							className="w-full"
-							disabled={!canSubmit || isSubmitting}
-							size="lg"
-							type="submit"
-						>
-							{isSubmitting ? "Verifying…" : "Verify"}
-						</Button>
-					)}
-				</form.Subscribe>
+				{restart ? (
+					<Button
+						className="w-full"
+						nativeButton={false}
+						render={<Link href={loginHref} />}
+						size="lg"
+					>
+						Sign in again
+					</Button>
+				) : (
+					<form.Subscribe selector={submitSelector}>
+						{({ canSubmit, isSubmitting }) => (
+							<Button
+								className="w-full"
+								disabled={!canSubmit || isSubmitting}
+								size="lg"
+								type="submit"
+							>
+								{isSubmitting ? "Verifying…" : "Verify"}
+							</Button>
+						)}
+					</form.Subscribe>
+				)}
 			</form>
-			<div className="mt-3 text-center">
-				<Button
-					className="text-muted-foreground hover:text-foreground"
-					onClick={onSwitchMode}
-					variant="link"
-				>
-					{copy.switchLabel}
-				</Button>
-			</div>
+			{/* A dead challenge cannot be answered with either kind of code. */}
+			{restart ? null : (
+				<div className="mt-3 text-center">
+					<Button
+						className="text-muted-foreground hover:text-foreground"
+						onClick={onSwitchMode}
+						variant="link"
+					>
+						{copy.switchLabel}
+					</Button>
+				</div>
+			)}
 		</AuthShell>
 	);
 }

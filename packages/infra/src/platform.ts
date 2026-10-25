@@ -153,6 +153,9 @@ export const WEB_PASSTHROUGH = [
 	"LEGAL_JURISDICTION",
 	"LEGAL_CONTACT_EMAIL",
 	"LEGAL_EFFECTIVE_DATE",
+	// v6 OPS-2: security.txt Contact (falls back to SUPPORT_EMAIL, then the API catalog).
+	"SECURITY_CONTACT_EMAIL",
+	"SUPPORT_EMAIL",
 ] as const;
 /** Variables the docs site is built with when set. */
 export const DOCS_PASSTHROUGH = [

@@ -32,6 +32,7 @@ import {
 } from "../src/cloud-init";
 import {
 	collectApiEnv,
+	collectWebEnv,
 	OBSERVABILITY_PASSTHROUGH,
 	observabilityWarnings,
 	readPlatformInputs,
@@ -601,5 +602,36 @@ describe("CI-2/CI-3: owned workflows", () => {
 		expect(workflow).toMatch(READ_ONLY);
 		// The workflow-level token stays read-only.
 		expect(workflow).toContain("permissions:\n  contents: read\n");
+	});
+});
+
+describe("OPS-2: security.txt contact reaches the web", () => {
+	const hosts = { apiHost: "api.example.com" };
+
+	test("SECURITY_CONTACT_EMAIL and SUPPORT_EMAIL pass through to the web env", () => {
+		const web = collectWebEnv(
+			{
+				SECURITY_CONTACT_EMAIL: "security@example.com",
+				SUPPORT_EMAIL: "help@example.com",
+			},
+			hosts
+		);
+		expect(web.SECURITY_CONTACT_EMAIL).toBe("security@example.com");
+		expect(web.SUPPORT_EMAIL).toBe("help@example.com");
+	});
+
+	test("they stay out of the web env when unset", () => {
+		const web = collectWebEnv({}, hosts);
+		expect(web).not.toHaveProperty("SECURITY_CONTACT_EMAIL");
+		expect(web).not.toHaveProperty("SUPPORT_EMAIL");
+	});
+
+	test("the platform workflow exports SECURITY_CONTACT_EMAIL", () => {
+		const workflow = readFileSync(
+			join(repoRoot, ".github/workflows/platform.yml"),
+			"utf8"
+		);
+		const key = "SECURITY_CONTACT_EMAIL";
+		expect(workflow).toContain(`      ${key}: \${{ vars.${key} }}`);
 	});
 });

@@ -211,6 +211,8 @@ export function createAccountRoutes(deps: AppDeps) {
 	app.post("/api/account/sessions/revoke-others", async (c) => {
 		const current = await currentSessionId(c.req.raw.headers);
 		const revoked = await revokeOtherAccountSessions(c.var.user.id, current);
+		// v6: open sockets of the revoked sessions close at once.
+		bus.publishSessionsRevoked(c.var.user.id);
 		await logAccountEvent(c.var.user.id, "account.sessions_revoked", {
 			count: revoked,
 		});
@@ -224,6 +226,7 @@ export function createAccountRoutes(deps: AppDeps) {
 			c.req.param("sessionId"),
 			current
 		);
+		bus.publishSessionsRevoked(c.var.user.id);
 		await logAccountEvent(c.var.user.id, "account.session_revoked", {
 			current: removed.current,
 			device: removed.device,
@@ -287,6 +290,7 @@ export function createAccountRoutes(deps: AppDeps) {
 				keyId: principal?.keyId ?? null,
 				scope: principal?.scope ?? null,
 				serverId,
+				sessionId: principal?.sessionId ?? null,
 				userId: c.var.user.id,
 			}),
 			201

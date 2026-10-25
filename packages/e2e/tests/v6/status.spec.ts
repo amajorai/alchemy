@@ -45,6 +45,12 @@ test("/status renders the components and the footer links to it", async ({
 		await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
 	}
 	await expect(page.getByText(/operational/i).first()).toBeVisible();
-	await expect(page.getByText(/outage|degraded/i)).toHaveCount(0);
+	// The uptime legend names every tone ("Degraded", "Outage"); nothing
+	// outside it may mention one.
+	const legendMentions = await page
+		.getByRole("list", { name: "Legend" })
+		.getByText(/outage|degraded/i)
+		.count();
+	await expect(page.getByText(/outage|degraded/i)).toHaveCount(legendMentions);
 	await anonymous.close();
 });

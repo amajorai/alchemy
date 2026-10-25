@@ -30,6 +30,7 @@ import {
 	sessionRows,
 	totpSecretFromUri,
 	twoFactorPath,
+	twoFactorSignInFailure,
 	validateForgotPassword,
 	validateResetPassword,
 } from "./account-security";
@@ -48,6 +49,7 @@ import {
 } from "./security-txt";
 import {
 	formatUptime,
+	incidentBars,
 	meanUptime,
 	STATUS_PATH,
 	statusPageLink,
@@ -467,5 +469,104 @@ describe("v6 OPS-2 security.txt", () => {
 		expect(
 			securityTxt({ contactEmail: "a@b.co", now }).includes("Policy:")
 		).toBe(false);
+	});
+});
+
+describe("v6 L8 two-factor sign-in failures", () => {
+	test("dead challenges ask the user to sign in again", () => {
+		expect(
+			twoFactorSignInFailure("totp", {
+				code: "INVALID_TWO_FACTOR_COOKIE",
+				message: "Invalid two factor cookie",
+				status: 401,
+			})
+		).toEqual({
+			message: "The sign-in attempt expired. Sign in again.",
+			restart: true,
+		});
+		expect(
+			twoFactorSignInFailure("totp", {
+				code: "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE",
+				message: "Too many attempts. Please request a new code.",
+			})
+		).toEqual({
+			message: "Too many attempts. Sign in again to get a new challenge.",
+			restart: true,
+		});
+		const locked = twoFactorSignInFailure("backup", {
+			code: "ACCOUNT_TEMPORARILY_LOCKED",
+		});
+		expect(locked.restart).toBe(true);
+		expect(locked.message).toContain("temporarily locked");
+	});
+
+	test("rate limits wait without restarting", () => {
+		expect(
+			twoFactorSignInFailure("totp", {
+				message: "Too many requests",
+				status: 429,
+			})
+		).toEqual({
+			message: "Too many attempts. Wait a minute and try again.",
+			restart: false,
+		});
+	});
+
+	test("wrong codes get friendly copy per mode, not Better Auth's", () => {
+		const totp = twoFactorSignInFailure("totp", {
+			code: "INVALID_CODE",
+			message: "Invalid code",
+		});
+		expect(totp.restart).toBe(false);
+		expect(totp.message).toContain("Check the time on your phone");
+		const backup = twoFactorSignInFailure("backup", {
+			code: "INVALID_BACKUP_CODE",
+			message: "Invalid backup code",
+		});
+		expect(backup.restart).toBe(false);
+		expect(backup.message).toContain("backup code didn't work");
+	});
+
+	test("unknown errors fall back to the server message", () => {
+		expect(
+			twoFactorSignInFailure("totp", {
+				code: "SOMETHING_ELSE",
+				message: "Boom",
+			})
+		).toEqual({ message: "Boom", restart: false });
+		expect(twoFactorSignInFailure("backup", null).restart).toBe(false);
+	});
+});
+
+describe("v6 L12 status incidents", () => {
+	test("degraded and outage days are listed newest first", () => {
+		const model = statusViewModel({
+			...STATUS,
+			history: [
+				{ date: "2026-10-13", uptimePct: 80, worst: "outage" },
+				{ date: "2026-10-24", uptimePct: 99.5, worst: "degraded" },
+				{ date: "2026-10-25", uptimePct: 100, worst: "operational" },
+			],
+		});
+		expect(model.incidents.map((bar) => [bar.date, bar.tone])).toEqual([
+			["2026-10-24", "degraded"],
+			["2026-10-13", "outage"],
+		]);
+		expect(model.incidents[1]?.label).toBe("2026-10-13: 80.00% uptime, outage");
+	});
+
+	test("an all-operational history has no incidents", () => {
+		expect(
+			incidentBars(
+				uptimeBars(
+					[{ date: "2026-10-25", uptimePct: 100, worst: "operational" }],
+					"2026-10-25T00:00:00.000Z",
+					3
+				)
+			)
+		).toEqual([]);
+		expect(
+			statusViewModel({ ...STATUS, history: undefined }).incidents
+		).toEqual([]);
 	});
 });

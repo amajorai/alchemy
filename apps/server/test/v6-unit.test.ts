@@ -10,9 +10,17 @@ import {
 import { APIError } from "better-auth/api";
 import type { DrainContext } from "evlog";
 
-import { metricsRouteLabel, withClientIpHeader } from "../src/app";
+import {
+	metricsRouteLabel,
+	redactSecretPath,
+	withClientIpHeader,
+} from "../src/app";
 import { logDrainConfig } from "../src/config";
-import { createLogDrains, errorsOnly } from "../src/lib/log-drains";
+import {
+	createLogDrains,
+	errorsOnly,
+	setActiveLogDrains,
+} from "../src/lib/log-drains";
 import { DeliveryError, deliver } from "../src/notifications/deliver";
 import {
 	countFinishedJob,
@@ -29,6 +37,8 @@ import {
 import { accountEventMessage } from "../src/services/account-security";
 import { diffAlerts, opsWebhookBody } from "../src/services/platform-watchdog";
 import { wakeSourceOf } from "../src/services/power";
+import { createTestApp } from "./helpers/app";
+import { waitFor } from "./helpers/wait";
 
 const PUBLIC_HOST = () => Promise.resolve(["93.184.216.34"]);
 const SLACK_URL = "https://hooks.slack.com/services/T000/B000/XXXX";
@@ -310,6 +320,56 @@ describe("v6 OBS-2 metrics", () => {
 		);
 		expect(metricsRouteLabel("GET", "/api/whatever")).toBe("/api/*");
 		expect(metricsRouteLabel("GET", "/favicon.ico")).toBe("other");
+	});
+});
+
+describe("v6 secret-bearing paths are redacted from logs", () => {
+	test("redactSecretPath", () => {
+		expect(redactSecretPath("/api/auth/reset-password/abc123")).toBe(
+			"/api/auth/reset-password/[redacted]"
+		);
+		expect(redactSecretPath("/api/invites/tok/accept")).toBe(
+			"/api/invites/[redacted]/accept"
+		);
+		expect(redactSecretPath("/api/invites/tok")).toBe(
+			"/api/invites/[redacted]"
+		);
+		expect(redactSecretPath("/api/auth/reset-password")).toBe(
+			"/api/auth/reset-password"
+		);
+		expect(redactSecretPath("/api/servers/x")).toBe("/api/servers/x");
+	});
+
+	test("drained events never carry a reset or invite token", async () => {
+		const drained: DrainContext[] = [];
+		setActiveLogDrains({
+			drain: (ctx) => {
+				drained.push(ctx);
+			},
+			flush: () => Promise.resolve(),
+			kinds: [],
+		});
+		try {
+			// Outside production the middleware drain carries LOG_DRAIN (in
+			// production the global drain does, after the same enrich step).
+			const { app } = createTestApp({ config: { nodeEnv: "development" } });
+			await app.request(
+				"/api/auth/reset-password/SECRETTOKEN?callbackURL=%2Freset"
+			);
+			await app.request("/api/invites/INVITESECRET/accept", {
+				method: "POST",
+			});
+			await waitFor(() => drained.length >= 2);
+			const text = JSON.stringify(drained.map((ctx) => ctx.event));
+			expect(text).not.toContain("SECRETTOKEN");
+			expect(text).not.toContain("INVITESECRET");
+			expect(text).toContain("/api/auth/reset-password/[redacted]");
+			expect(JSON.stringify(drained.map((ctx) => ctx.request))).not.toContain(
+				"SECRETTOKEN"
+			);
+		} finally {
+			setActiveLogDrains(null);
+		}
 	});
 });
 

@@ -471,7 +471,9 @@ deployed, Caddy serves the host, and the web gets
 `RESEND_API_KEY`, `EMAIL_FROM`, `SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`,
 `STATUS_PAGE_URL`, `LEGAL_*` and `HETZNER_LIMIT_*` pass through to the API;
 `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_DOCS_URL` and `LEGAL_*` to the web
-build. The plan warns while `RESEND_API_KEY`/`EMAIL_FROM` or the docs are
+build. `SECURITY_CONTACT_EMAIL` and `SUPPORT_EMAIL` also reach the web (v6
+OPS-2): `/.well-known/security.txt` lists `SECURITY_CONTACT_EMAIL`, falling
+back to `SUPPORT_EMAIL`, then the API catalog's support email. The plan warns while `RESEND_API_KEY`/`EMAIL_FROM` or the docs are
 missing, and refuses `E2E_*` / `NOTIFY_ALLOW_PRIVATE_HOSTS` on the API. It
 also checks that `GS_DNS_ZONE` exists in the customer project.
 

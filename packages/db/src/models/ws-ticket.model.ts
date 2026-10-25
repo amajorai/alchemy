@@ -14,6 +14,11 @@ export interface WsTicketFields {
 	/** Snapshot of the key scope (re-intersected with live access per frame). */
 	scope: unknown;
 	serverId: string;
+	/**
+	 * v6: Better Auth session that requested it (its socket closes when the
+	 * session is revoked); null for API keys and pre-v6 tickets.
+	 */
+	sessionId?: string | null;
 	userId: string;
 }
 
@@ -24,6 +29,7 @@ const wsTicketSchema = new Schema<WsTicketFields>(
 		keyId: { default: null, type: String },
 		scope: { default: null, type: Schema.Types.Mixed },
 		serverId: { required: true, type: String },
+		sessionId: { default: null, type: String },
 		userId: { required: true, type: String },
 	},
 	{ collection: "ws_tickets", versionKey: false }

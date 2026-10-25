@@ -471,6 +471,30 @@ describe("v6 OBS observability", () => {
 			platformAlertsFromHealth({ ...down, draining: true }, { now: NOW })
 		).toEqual([]);
 	});
+
+	test("a draining instance does not show provisioning as degraded", () => {
+		const draining = health({ draining: true, ok: false });
+		expect(platformStatusFromHealth(draining, { now: NOW }).status).toBe(
+			"operational"
+		);
+		const backlog = health({
+			draining: true,
+			ok: false,
+			provisioner: {
+				lastTickAt: NOW.toISOString(),
+				oldestQueuedAgeSec: 3600,
+				queued: 7,
+				running: 1,
+			},
+		});
+		expect(
+			platformStatusFromHealth(backlog, { now: NOW }).components[1]?.status
+		).toBe("degraded");
+		expect(
+			platformStatusFromHealth(health({ ok: false }), { now: NOW })
+				.components[1]?.status
+		).toBe("degraded");
+	});
 });
 
 describe("v6 route registry", () => {

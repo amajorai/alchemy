@@ -27,10 +27,11 @@ import {
 	loadScopedServerAccess,
 	missingPermissionMessage,
 } from "../services/access";
+import { sessionActive } from "../services/account-security";
 import { performPower } from "../services/power";
 import {
 	authenticateApiKey,
-	getSessionUser,
+	getSessionIdentity,
 	presentedApiKey,
 } from "../services/session";
 import { findSessionUser } from "../services/users";
@@ -54,12 +55,15 @@ interface SocketContext {
 	keyId: string | null;
 	scope: ApiKeyScope | null;
 	server: GameServerDoc;
+	sessionId: string | null;
 	user: SessionUser;
 }
 
 interface SocketCaller {
 	keyId: string | null;
 	scope: ApiKeyScope | null;
+	/** v6: the Better Auth session behind a session socket (null: key / pre-v6 ticket). */
+	sessionId: string | null;
 	user: SessionUser;
 }
 
@@ -80,6 +84,7 @@ async function socketCaller(
 			? {
 					keyId: redeemed.keyId,
 					scope: redeemed.scope,
+					sessionId: redeemed.keyId ? null : redeemed.sessionId,
 					user: user as SessionUser,
 				}
 			: null;
@@ -88,13 +93,25 @@ async function socketCaller(
 	if (token) {
 		try {
 			const { principal, user } = await authenticateApiKey(deps.apiKeys, token);
-			return { keyId: principal.keyId, scope: principal.scope, user };
+			return {
+				keyId: principal.keyId,
+				scope: principal.scope,
+				sessionId: null,
+				user,
+			};
 		} catch {
 			return null;
 		}
 	}
-	const user = await getSessionUser(deps, headers);
-	return user ? { keyId: null, scope: null, user } : null;
+	const identity = await getSessionIdentity(deps, headers);
+	return identity
+		? {
+				keyId: null,
+				scope: null,
+				sessionId: identity.sessionId,
+				user: identity.user,
+			}
+		: null;
 }
 
 /**
@@ -367,6 +384,69 @@ function keyGuard(
 	};
 }
 
+/**
+ * v6: keeps a socket opened with a session honest. The session is
+ * re-checked before every action, every KEY_RECHECK_MS (revocations on
+ * other instances) and at once when the user's sessions are revoked
+ * (`bus.onSessionsRevoked`): a deleted or expired session closes the
+ * socket. Null for API keys and pre-v6 tickets (no session id).
+ */
+function sessionGuard(
+	deps: Pick<AppDeps, "bus">,
+	serverId: string,
+	caller: SocketCaller,
+	socket: { isRevoked: () => boolean; revoke: () => void }
+): KeyGuard | null {
+	const { keyId, sessionId, user } = caller;
+	if (keyId || !sessionId) {
+		return null;
+	}
+	let timer: ReturnType<typeof setInterval> | null = null;
+	let off: (() => void) | null = null;
+	const check = async (): Promise<boolean> => {
+		if (socket.isRevoked()) {
+			return false;
+		}
+		const active = await sessionActive(sessionId);
+		if (socket.isRevoked()) {
+			return false;
+		}
+		if (!active) {
+			socket.revoke();
+			return false;
+		}
+		return true;
+	};
+	const recheck = () => {
+		check().catch((error) =>
+			log.warn("session re-check failed", {
+				error: errorMessage(error),
+				serverId,
+			})
+		);
+	};
+	return {
+		check,
+		start: () => {
+			timer = setInterval(recheck, KEY_RECHECK_MS);
+			timer.unref?.();
+			off = deps.bus.onSessionsRevoked((revokedUserId) => {
+				if (revokedUserId === user.id) {
+					recheck();
+				}
+			});
+		},
+		stop: () => {
+			if (timer) {
+				clearInterval(timer);
+				timer = null;
+			}
+			off?.();
+			off = null;
+		},
+	};
+}
+
 /** `GET /api/servers/:id/ws` — live panel socket. */
 export function createSocketRoutes(deps: AppDeps) {
 	const { bus, store } = deps;
@@ -420,6 +500,7 @@ export function createSocketRoutes(deps: AppDeps) {
 			const caller: SocketCaller = {
 				keyId: context.keyId,
 				scope: context.scope,
+				sessionId: context.sessionId,
 				user,
 			};
 			let { access } = context;
@@ -501,14 +582,17 @@ export function createSocketRoutes(deps: AppDeps) {
 					}
 				},
 				async onOpen(_event, ws) {
-					guard = keyGuard(deps, serverId, caller, {
+					const handle = {
 						isRevoked: () => revoked,
 						revoke: () => onAccess(ws, null),
-						setAccess: (next) => {
+						setAccess: (next: ServerAccess) => {
 							access = next;
 							send(ws, { access: next, type: "access" });
 						},
-					});
+					};
+					guard =
+						keyGuard(deps, serverId, caller, handle) ??
+						sessionGuard(deps, serverId, caller, handle);
 					guard?.start();
 					unsubscribe = bus.subscribe(
 						serverId,

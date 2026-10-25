@@ -31,6 +31,7 @@ export class ServerBus {
 	>();
 
 	private readonly keyListeners = new Set<(keyId: string) => void>();
+	private readonly sessionListeners = new Set<(userId: string) => void>();
 
 	private readonly publicListeners = new Set<(labels: string[]) => void>();
 
@@ -74,6 +75,28 @@ export class ServerBus {
 		return () => {
 			this.keyListeners.delete(listener);
 		};
+	}
+
+	/**
+	 * v6: observe session revocations of a user (revoke one / others,
+	 * password reset), so sockets opened with a session re-check it at once.
+	 */
+	onSessionsRevoked(listener: (userId: string) => void): () => void {
+		this.sessionListeners.add(listener);
+		return () => {
+			this.sessionListeners.delete(listener);
+		};
+	}
+
+	/** Sessions of `userId` were deleted. */
+	publishSessionsRevoked(userId: string): void {
+		for (const listener of [...this.sessionListeners]) {
+			try {
+				listener(userId);
+			} catch {
+				// A listener must not break the others.
+			}
+		}
 	}
 
 	/** An API key was deleted, disabled or rescoped. */

@@ -203,6 +203,70 @@ export function parseTwoFactorCode(
 		: { error: "Enter one of your backup codes", ok: false };
 }
 
+const TWO_FACTOR_INVALID_COPY: Record<TwoFactorMode, string> = {
+	backup: "That backup code didn't work. It may already have been used.",
+	totp: "That code didn't work. Check the time on your phone and try again.",
+};
+const HTTP_TOO_MANY_REQUESTS = 429;
+
+/** Better Auth client error as the `twoFactor.verify*` actions return it. */
+export interface TwoFactorClientError {
+	code?: string | null;
+	message?: string | null;
+	status?: number | null;
+}
+
+export interface TwoFactorSignInFailure {
+	message: string;
+	/** The challenge is gone (expired cookie, attempts used up): sign in again. */
+	restart: boolean;
+}
+
+/**
+ * User-facing message for a failed `/sign-in/two-factor` verification.
+ * Mirrors native `twoFactorFailure` (apps/native/lib/two-factor.ts) so
+ * both apps explain expired challenges and lockouts the same way instead
+ * of showing Better Auth's raw messages ("Invalid two factor cookie").
+ */
+export function twoFactorSignInFailure(
+	mode: TwoFactorMode,
+	error: TwoFactorClientError | null | undefined
+): TwoFactorSignInFailure {
+	const code = error?.code ?? "";
+	if (code === "INVALID_TWO_FACTOR_COOKIE") {
+		return {
+			message: "The sign-in attempt expired. Sign in again.",
+			restart: true,
+		};
+	}
+	if (code === "ACCOUNT_TEMPORARILY_LOCKED") {
+		return {
+			message:
+				"Too many failed attempts. Your account is temporarily locked; try again later.",
+			restart: true,
+		};
+	}
+	if (code === "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE") {
+		return {
+			message: "Too many attempts. Sign in again to get a new challenge.",
+			restart: true,
+		};
+	}
+	if (error?.status === HTTP_TOO_MANY_REQUESTS) {
+		return {
+			message: "Too many attempts. Wait a minute and try again.",
+			restart: false,
+		};
+	}
+	if (code === "INVALID_CODE" || code === "INVALID_BACKUP_CODE") {
+		return { message: TWO_FACTOR_INVALID_COPY[mode], restart: false };
+	}
+	return {
+		message: error?.message?.trim() || TWO_FACTOR_INVALID_COPY[mode],
+		restart: false,
+	};
+}
+
 /** The base32 secret inside an `otpauth://` URI, for manual entry. */
 export function totpSecretFromUri(uri: string): string | null {
 	try {

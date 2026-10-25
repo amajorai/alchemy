@@ -10,6 +10,7 @@ import {
 } from "heroui-native";
 import { useCallback, useEffect, useState } from "react";
 import {
+	AccessibilityInfo,
 	KeyboardAvoidingView,
 	Modal,
 	Platform,
@@ -106,6 +107,8 @@ export function TwoFactorPrompt({
 			return;
 		}
 		setError(result.message);
+		// VoiceOver ignores live regions, so announce the failure explicitly.
+		AccessibilityInfo.announceForAccessibility(result.message);
 	}, [code, isSubmitting, method, onCancel, onVerified, trustDevice]);
 
 	return (
@@ -149,7 +152,12 @@ export function TwoFactorPrompt({
 							textContentType={method === "totp" ? "oneTimeCode" : "none"}
 							value={code}
 						/>
-						<FieldError isInvalid={error !== null}>{error}</FieldError>
+						<FieldError
+							accessibilityLiveRegion="polite"
+							isInvalid={error !== null}
+						>
+							{error}
+						</FieldError>
 					</TextField>
 
 					<View className="flex-row items-center gap-3">
@@ -178,7 +186,15 @@ export function TwoFactorPrompt({
 						<Button isDisabled={isSubmitting} onPress={cancel} variant="ghost">
 							<Button.Label>Cancel</Button.Label>
 						</Button>
-						<Button isDisabled={isSubmitting} onPress={submit}>
+						<Button
+							accessibilityLabel={isSubmitting ? "Verifying" : "Verify"}
+							accessibilityState={{
+								busy: isSubmitting,
+								disabled: isSubmitting,
+							}}
+							isDisabled={isSubmitting}
+							onPress={submit}
+						>
 							{isSubmitting ? (
 								<Spinner color="default" size="sm" />
 							) : (

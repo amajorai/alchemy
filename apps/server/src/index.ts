@@ -282,6 +282,9 @@ const shutdown = (signal: "SIGINT" | "SIGTERM") => {
 	}
 	shuttingDown = true;
 	runtimeState.draining = true;
+	// The watchdog stops (and hands its lease over) when draining starts,
+	// not after the drain: it would resolve every open alert meanwhile.
+	watchdog.stop().catch(() => undefined);
 	log.info("shutting down", {
 		drainMs: signal === "SIGTERM" ? config.provisionerDrainMs : 0,
 		runningJobs: worker.runningJobs,

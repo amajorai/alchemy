@@ -126,6 +126,18 @@ const METRICS_AREAS = [
 	"/api",
 ] as const;
 
+/** Path segments that carry a live secret (password reset / invite tokens). */
+const SECRET_PATH = /^(\/api\/auth\/reset-password|\/api\/invites)\/[^/]+/;
+
+/**
+ * v6: replace the token in secret-bearing paths before an event reaches the
+ * journal or any log drain (`/api/invites/<token>/accept` →
+ * `/api/invites/[redacted]/accept`).
+ */
+export function redactSecretPath(path: string): string {
+	return path.replace(SECRET_PATH, "$1/[redacted]");
+}
+
 /** Build the Hono application (no side effects; boot lives in index.ts). */
 export function createApp(deps: AppDeps) {
 	const { auth, config } = deps;
@@ -138,7 +150,7 @@ export function createApp(deps: AppDeps) {
 			log.error("unhandled error", {
 				error: error instanceof Error ? error.message : String(error),
 				method: c.req.method,
-				path: c.req.path,
+				path: redactSecretPath(c.req.path),
 				stack: error instanceof Error ? error.stack : undefined,
 			});
 		}
@@ -202,6 +214,15 @@ export function createApp(deps: AppDeps) {
 				config.nodeEnv === "production"
 					? undefined
 					: composeDrains(createFsDrain(), activeLogDrain()),
+			// Runs before the journal output and every drain (global or not).
+			enrich: (ctx) => {
+				if (typeof ctx.event.path === "string") {
+					ctx.event.path = redactSecretPath(ctx.event.path);
+				}
+				if (ctx.request?.path) {
+					ctx.request.path = redactSecretPath(ctx.request.path);
+				}
+			},
 		})
 	);
 	const identifyUser = createAuthMiddleware(

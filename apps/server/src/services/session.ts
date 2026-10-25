@@ -73,6 +73,12 @@ const FRESH_SESSION_ROUTES: readonly [method: string, pattern: RegExp][] = [
 	["POST", /^\/api\/account\/deletion\/?$/],
 	// v6 L8: a revoked session must not list or revoke sessions.
 	["*", /^\/api\/account\/sessions(?:\/|$)/],
+	// v6: minting or changing persistent credentials (API keys, SFTP, socket
+	// tickets) must not run on a revoked / password-reset session that the
+	// cookie cache still serves.
+	["POST", /^\/api\/account\/(?:api-keys|sftp)\/?$/],
+	["PATCH", /^\/api\/account\/api-keys\/[^/]+\/?$/],
+	["POST", /^\/api\/ws-ticket\/?$/],
 ];
 
 export function needsFreshSession(method: string, path: string): boolean {
@@ -82,21 +88,40 @@ export function needsFreshSession(method: string, path: string): boolean {
 	);
 }
 
+/**
+ * Resolve the Better Auth session (user and session id) from request
+ * headers (cookie or Authorization: Bearer).
+ */
+export async function getSessionIdentity(
+	deps: Pick<AppDeps, "auth">,
+	headers: Headers,
+	options: { fresh?: boolean } = {}
+): Promise<{ sessionId: string | null; user: SessionUser } | null> {
+	try {
+		const session = await deps.auth.api.getSession({
+			headers,
+			...(options.fresh ? { query: { disableCookieCache: true } } : {}),
+		});
+		if (!session?.user) {
+			return null;
+		}
+		const id = (session.session as { id?: unknown } | undefined)?.id;
+		return {
+			sessionId: id ? String(id) : null,
+			user: session.user as SessionUser,
+		};
+	} catch {
+		return null;
+	}
+}
+
 /** Resolve the Better Auth session user from request headers (cookie or Authorization: Bearer). */
 export async function getSessionUser(
 	deps: Pick<AppDeps, "auth">,
 	headers: Headers,
 	options: { fresh?: boolean } = {}
 ): Promise<SessionUser | null> {
-	try {
-		const session = await deps.auth.api.getSession({
-			headers,
-			...(options.fresh ? { query: { disableCookieCache: true } } : {}),
-		});
-		return session?.user ?? null;
-	} catch {
-		return null;
-	}
+	return (await getSessionIdentity(deps, headers, options))?.user ?? null;
 }
 
 /** v6 L8: the request's client address and User-Agent for activity entries. */
@@ -140,17 +165,23 @@ export function requireUser(
 			);
 			return;
 		}
-		const user = await getSessionUser(deps, c.req.raw.headers, {
+		const identity = await getSessionIdentity(deps, c.req.raw.headers, {
 			fresh: needsFreshSession(c.req.method, c.req.path),
 		});
-		if (!user) {
+		if (!identity) {
 			throw unauthorized();
 		}
+		const { sessionId, user } = identity;
 		// v5 H7: an account scheduled for deletion keeps only its deletion,
 		// export and account routes.
 		await assertNotDeletionPending(c.req.method, c.req.path, user.id);
 		c.set("user", user);
-		c.set("principal", { keyId: null, scope: null, userId: user.id });
+		c.set("principal", {
+			keyId: null,
+			scope: null,
+			sessionId,
+			userId: user.id,
+		});
 		await runAsActor(
 			{ actorType: "user", keyId: null, ...requestOrigin(c) },
 			next

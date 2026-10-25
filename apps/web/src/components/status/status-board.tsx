@@ -17,12 +17,31 @@ const STATUS_ICONS: Record<ComponentStatus, typeof CircleCheck> = {
 	outage: CircleX,
 };
 
+/**
+ * Colour plus height: bad days dip (degraded 3/4, outage 1/2) so they can
+ * be told apart without colour. "No data" is a lighter grey that keeps 3:1
+ * contrast on the black background.
+ */
 const BAR_TONE: Record<UptimeTone, string> = {
 	degraded: "bg-amber-500",
-	none: "bg-muted",
+	none: "bg-muted-foreground/40",
 	operational: "bg-emerald-500",
 	outage: "bg-red-500",
 };
+
+const BAR_HEIGHT: Record<UptimeTone, string> = {
+	degraded: "h-3/4",
+	none: "h-full",
+	operational: "h-full",
+	outage: "h-1/2",
+};
+
+const LEGEND: { label: string; tone: UptimeTone }[] = [
+	{ label: "Operational", tone: "operational" },
+	{ label: "Degraded", tone: "degraded" },
+	{ label: "Outage", tone: "outage" },
+	{ label: "No data", tone: "none" },
+];
 
 function StatusIcon({
 	status,
@@ -93,23 +112,60 @@ export function StatusBoard({ model }: { model: StatusViewModel }) {
 							</span>
 						) : null}
 					</div>
-					<div
-						aria-label={`Daily uptime for the last ${model.history.length} days${model.uptimeLabel ? `, ${model.uptimeLabel} on average` : ""}`}
-						className="flex h-8 items-stretch gap-px"
-						role="img"
-					>
+					{/* Decorative for assistive tech: the incident list below carries
+					    the same information as text. Titles stay for mouse users. */}
+					<div aria-hidden className="flex h-8 items-end gap-px">
 						{model.history.map((bar) => (
 							<span
-								className={cn("flex-1 rounded-[1px]", BAR_TONE[bar.tone])}
+								className={cn(
+									"flex-1 rounded-[1px]",
+									BAR_TONE[bar.tone],
+									BAR_HEIGHT[bar.tone]
+								)}
 								key={bar.date}
 								title={bar.label}
 							/>
 						))}
 					</div>
-					<div className="mt-2 flex justify-between text-muted-foreground text-xs">
+					<div
+						aria-hidden
+						className="mt-2 flex justify-between text-muted-foreground text-xs"
+					>
 						<span>{model.history.length} days ago</span>
 						<span>Today</span>
 					</div>
+					<ul
+						aria-label="Legend"
+						className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground text-xs"
+					>
+						{LEGEND.map((item) => (
+							<li className="flex items-center gap-1.5" key={item.tone}>
+								<span
+									aria-hidden
+									className={cn(
+										"inline-block h-3 w-1.5 rounded-[1px]",
+										BAR_TONE[item.tone]
+									)}
+								/>
+								{item.label}
+							</li>
+						))}
+					</ul>
+					<h3 className="mt-4 font-medium text-xs">Days with incidents</h3>
+					{model.incidents.length === 0 ? (
+						<p className="mt-1 text-muted-foreground text-xs">
+							No incidents in the last {model.history.length} days.
+						</p>
+					) : (
+						<ul className="mt-1 grid gap-1 text-xs">
+							{model.incidents.map((bar) => (
+								<li className="flex items-center gap-1.5" key={bar.date}>
+									<StatusIcon className="size-3.5" status={bar.tone} />
+									{bar.label}
+								</li>
+							))}
+						</ul>
+					)}
 				</section>
 			) : null}
 		</div>

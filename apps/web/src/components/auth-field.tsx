@@ -19,6 +19,7 @@ export function AuthField({
 	hint,
 	inputMode,
 	autoFocus,
+	disabled,
 }: {
 	field: AnyFieldApi;
 	label: string;
@@ -28,6 +29,7 @@ export function AuthField({
 	/** v6: `numeric` for one-time codes. */
 	inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
 	autoFocus?: boolean;
+	disabled?: boolean;
 }) {
 	const [revealed, setRevealed] = useState(false);
 	const toggleReveal = useCallback(() => setRevealed((value) => !value), []);
@@ -59,6 +61,7 @@ export function AuthField({
 					autoComplete={autoComplete}
 					autoFocus={autoFocus}
 					className={isPassword ? "pr-9" : undefined}
+					disabled={disabled}
 					id={field.name}
 					inputMode={inputMode}
 					name={field.name}
