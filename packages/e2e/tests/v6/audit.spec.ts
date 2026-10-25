@@ -15,7 +15,8 @@ import {
 import { signIn } from "../../src/lib/accounts";
 import { Api } from "../../src/lib/api";
 
-const AUDIT_PAGE = "/settings/audit";
+/** The web lane put the page under Account (the plan said `/settings/audit`). */
+const AUDIT_PAGE = "/account/audit";
 const CSV_FILENAME = /^alchemy-audit-\d{4}-\d{2}-\d{2}\.csv$/;
 const CSV_HEADER = AUDIT_CSV_COLUMNS.join(",");
 const EXPECTED_TYPES = [

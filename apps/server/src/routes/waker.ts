@@ -237,6 +237,7 @@ export async function handleWakeRequest(
 				remote: request.remote ?? null,
 				username: request.username ?? null,
 			},
+			source: "waker",
 			type: "server.autowake",
 		});
 		return { status: "queued" };

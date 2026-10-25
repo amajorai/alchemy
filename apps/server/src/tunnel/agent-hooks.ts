@@ -19,6 +19,7 @@ import {
 import { createLogger, errorMessage } from "../lib/logger";
 import { buildRuntimeConfig } from "../lib/runtime-config";
 import { applyPendingConfig } from "../migrations/rcon-passwords";
+import { observeWakeReady } from "../observability/wake-to-ready";
 import { IDLE_HIBERNATE_REASON, type JobQueue } from "../provisioner/queue";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
@@ -69,6 +70,8 @@ export function helloUpdate(
 			connectedAt: new Date(),
 			egress: hello.egress ?? null,
 			egressCheckedAt: hello.egress ? new Date() : null,
+			// v6 H1: SNAT of game egress to the Floating IP (newer agents).
+			...(hello.snat ? { snat: hello.snat } : {}),
 			features: meta.features ?? [],
 			hostname: hello.hostname,
 			protocolVersion: hello.protocolVersion,
@@ -262,6 +265,9 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		) {
 			set.statusMessage = null;
 		}
+		if (event.state === "running") {
+			await observeWakeReady(serverId).catch(() => null);
+		}
 		if (event.state === "crashed") {
 			await logActivity({
 				message: `Game crashed${event.reason ? `: ${event.reason}` : ""}`,
@@ -347,6 +353,7 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		const set: Record<string, unknown> = {
 			"agent.egress": event.egress,
 			"agent.egressCheckedAt": new Date(),
+			...(event.snat ? { "agent.snat": event.snat } : {}),
 		};
 		if (event.sftp?.hostKeyFingerprint) {
 			set["agent.sftpFingerprint"] = event.sftp.hostKeyFingerprint;
@@ -357,6 +364,9 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 		).exec();
 		if (event.egress === "missing") {
 			log.warn("agent reports missing egress rules", { serverId });
+		}
+		if (event.snat === "missing") {
+			log.warn("agent reports missing SNAT rules", { serverId });
 		}
 	};
 
@@ -480,6 +490,9 @@ export function createAgentHooks(deps: AgentHooksDeps): TunnelHooks {
 				startAfterWake.add(serverId);
 			}
 			const updated = await store.update(serverId, { $set: set });
+			if (hello.state === "running") {
+				await observeWakeReady(serverId).catch(() => null);
+			}
 			// v4 F9: the agent gained SFTP support: open the firewall port.
 			const hadSftp = (server.agent?.features ?? []).includes("sftp");
 			if (

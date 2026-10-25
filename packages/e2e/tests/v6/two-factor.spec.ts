@@ -17,7 +17,6 @@ import { type Account, freshSession, signIn } from "../../src/lib/accounts";
 import { totp } from "../../src/lib/totp";
 
 const TWO_FACTOR_PAGE = /\/sign-in\/two-factor(\?|$)/;
-const BACKUP_SWITCH = /backup code/i;
 
 async function passwordStep(page: Page, account: Account): Promise<void> {
 	await page.goto("/login");
@@ -63,10 +62,10 @@ test("2FA: enable with TOTP, sign in with a code, then with a backup code, disab
 
 	await test.step("sign in through the challenge page with a TOTP code", async () => {
 		await passwordStep(page, account);
-		await page.getByLabel(/code/i).first().fill(totp(setup.params));
 		await page
-			.getByRole("button", { name: /verify|continue|sign in/i })
-			.click();
+			.getByLabel("Authentication code", { exact: true })
+			.fill(totp(setup.params));
+		await page.getByRole("button", { exact: true, name: "Verify" }).click();
 		await expectSignedIn(page);
 		expect((await freshSession(api))?.user.email).toBe(account.email);
 	});
@@ -75,19 +74,9 @@ test("2FA: enable with TOTP, sign in with a code, then with a backup code, disab
 	await test.step("sign in with a backup code instead", async () => {
 		await signOut(api);
 		await passwordStep(page, account);
-		await page
-			.getByRole("button", { name: BACKUP_SWITCH })
-			.or(page.getByRole("switch", { name: BACKUP_SWITCH }))
-			.or(page.getByRole("link", { name: BACKUP_SWITCH }))
-			.first()
-			.click();
-		await page
-			.getByLabel(/backup code/i)
-			.last()
-			.fill(backupCode);
-		await page
-			.getByRole("button", { name: /verify|continue|sign in/i })
-			.click();
+		await page.getByRole("button", { name: "Use a backup code" }).click();
+		await page.getByLabel("Backup code", { exact: true }).fill(backupCode);
+		await page.getByRole("button", { exact: true, name: "Verify" }).click();
 		await expectSignedIn(page);
 		expect((await accountSecurity(api)).backupCodesRemaining).toBe(
 			BACKUP_CODE_COUNT - 1

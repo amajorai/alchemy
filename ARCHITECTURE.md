@@ -320,15 +320,16 @@ the agent tunnel included). It writes `ALCHEMY_SNAT_IPV4` to
 `ALCHEMY-SNAT` (`-s <game subnet> ! -d <game subnet> -j SNAT --to-source <floating
 ip>`) jumped from the top of `POSTROUTING`, ahead of Docker's MASQUERADE, so
 Steam and master servers see the address players connect to. Without the key the
-chain is removed. The agent reports `snat: active | missing | off | unknown`,
+chain is removed. A failed SNAT install never stops the server: it runs with
+egress from the VM address and the agent reports `missing`. The agent reports `snat: active | missing | off | unknown`,
 stored with the egress status in `GameServer.agent`.
 
 **Observability (OBS-1/2/3, L13).** `LOG_DRAIN` (`otlp`, `axiom`, `sentry`, from
 `parseLogDrains`) ships evlog events off the control VM next to the journal;
 production refuses to boot with an unknown drain or a missing drain variable;
 Sentry gets error-level events only. `GET /internal/metrics` (only with
-`METRICS_TOKEN`, constant-time bearer; 404 otherwise; Caddy forwards it only with
-an `Authorization` header) renders `PLATFORM_METRICS`: readiness gauges, capacity
+`METRICS_TOKEN`, constant-time bearer; 404 otherwise; Caddy answers 404 to
+requests without the bearer) renders `PLATFORM_METRICS`: readiness gauges, capacity
 ratios, open alerts, per-instance HTTP / job / notification counters and the
 `alchemy_wake_to_ready_seconds` histogram (wake request → agent reports
 `running`, by location and `WakeSource`). The **watchdog** runs every minute under
@@ -338,7 +339,15 @@ expectedWakerLocations: WAKER_LOCATIONS })` is diffed against the open set in
 and post to `OPS_ALERT_WEBHOOK_URL` (Discord or Slack by URL). Alerts:
 `mongo_down`, `not_ready`, `waker_stale` (per location, including expected ones
 that never polled), `provisioner_backlog`, `usage_backlog`, `state_backup_stale`.
-External monitoring of `/health/ready` stays an ops task.
+External monitoring of `/health/ready` stays an ops task. Deploy inputs (in
+`platform.yml`): secrets `OTEL_EXPORTER_OTLP_HEADERS`, `AXIOM_TOKEN`, `SENTRY_DSN`,
+`METRICS_TOKEN`, `OPS_ALERT_WEBHOOK_URL`; vars `LOG_DRAIN`,
+`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `AXIOM_DATASET`,
+`SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` (default: the deployed commit) and
+`WAKER_LOCATIONS`. `platform-scheduled.yml` needs a `platform` GitHub environment
+with a read-only `HCLOUD_TOKEN` and no required reviewers; a failing check opens
+or comments on one `ops-alert: <check> failing` issue (label `ops-alert`), closed
+by the next green run.
 
 **Platform status (L12/M16).** `GET /api/status` (public, cached 30 s) is
 `platformStatusFromHealth(readiness())`: components `api`, `provisioning` and

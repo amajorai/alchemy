@@ -443,6 +443,7 @@ async function runStep(
 			if (server.status !== "waking") {
 				await queueWake(deps, server, null, {
 					message: `Wake requested by schedule "${schedule.name}"`,
+					source: "schedule",
 				});
 			}
 			await waitForJobs(ctx, serverId, ["wake"]);

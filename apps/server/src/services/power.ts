@@ -1,7 +1,9 @@
 import type { GameServerDoc } from "@alchemy/db/models/game-server.model";
 import type { PowerAction } from "@alchemy/shared/api";
+import type { WakeSource } from "@alchemy/shared/observability";
 
 import type { BillingService } from "../billing/service";
+import { currentActor } from "../lib/actor-context";
 import { conflict, paymentRequired } from "../lib/errors";
 import type { TunnelHub } from "../tunnel/hub";
 import type { AppDeps } from "../types";
@@ -35,6 +37,20 @@ export type WakeDeps = Pick<AppDeps, "queue" | "store"> & {
 	billing: Pick<BillingService, "canRun">;
 };
 
+/** v6 L13: the `source` label of a wake. */
+export function wakeSourceOf(
+	explicit: WakeSource | undefined,
+	userId: string | null
+): WakeSource {
+	if (explicit) {
+		return explicit;
+	}
+	if (!userId) {
+		return "schedule";
+	}
+	return currentActor()?.actorType === "api_key" ? "api" : "manual";
+}
+
 /** Queue a wake for a hibernated server (shared by /wake and power "start"). */
 export async function queueWake(
 	deps: WakeDeps,
@@ -43,6 +59,11 @@ export async function queueWake(
 	activity: {
 		message?: string;
 		metadata?: Record<string, unknown>;
+		/**
+		 * v6 L13: who asked (wake-to-ready histogram). Default: `api` for API
+		 * key requests, `manual` for a user, `schedule` without one.
+		 */
+		source?: WakeSource;
 		type?: string;
 	} = {}
 ): Promise<GameServerDoc> {
@@ -75,7 +96,12 @@ export async function queueWake(
 	const serverId = server._id.toString();
 	await deps.queue.cancelQueued(serverId, "Superseded by wake");
 	const updated = await deps.store.update(serverId, {
-		$set: { desiredState: "running", statusMessage: "Wake queued" },
+		$set: {
+			desiredState: "running",
+			statusMessage: "Wake queued",
+			// v6 L13: observed when the agent first reports the game running.
+			wakeRequest: { at: new Date(), source: wakeSourceOf(activity.source, userId) },
+		},
 	});
 	await deps.queue.enqueue(serverId, "wake");
 	await logActivity({

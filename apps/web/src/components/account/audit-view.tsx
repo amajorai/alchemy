@@ -115,7 +115,8 @@ export function AuditView() {
 		select: (data) => data.servers,
 	});
 	const query = useInfiniteQuery({
-		getNextPageParam: (page: AccountAuditResponse) => page.nextCursor ?? undefined,
+		getNextPageParam: (page: AccountAuditResponse) =>
+			page.nextCursor ?? undefined,
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam }) =>
 			api.account.audit({

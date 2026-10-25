@@ -42,13 +42,20 @@ test("sessions: list both browsers, revoke the other one, it is signed out", asy
 		);
 	});
 
-	await test.step("the sessions card shows this device", async () => {
-		await page.goto("/account");
-		await expect(page.getByText("This device").first()).toBeVisible();
+	await test.step("revoke the other session from the first browser's sessions card", async () => {
+		await page.goto("/account/security");
+		const list = page.getByRole("list", { name: "Signed-in sessions" });
+		await expect(list.getByRole("listitem")).toHaveCount(2);
+		await expect(list.getByText("This device")).toHaveCount(1);
+		await list
+			.getByRole("listitem")
+			.filter({ hasNotText: "This device" })
+			.getByRole("button", { name: /^Revoke session on / })
+			.click();
+		await expect(list.getByRole("listitem")).toHaveCount(1);
 	});
 
-	await test.step("revoke the other session from the first browser", async () => {
-		await api.ok("DELETE", `/api/account/sessions/${otherSession?.id}`);
+	await test.step("the second browser is signed out", async () => {
 		expect(await freshSession(otherApi)).toBeNull();
 		const afterwards = await otherApi.get("/api/account/sessions");
 		expect(afterwards.status).toBe(401);

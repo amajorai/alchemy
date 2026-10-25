@@ -121,6 +121,19 @@ Add these repository or environment secrets: `HCLOUD_TOKEN`, `ALCHEMY_STATE_URL`
 `POLAR_PRODUCTS`, `GOOGLE_GENERATIVE_AI_API_KEY` and `PLATFORM_GIT_TOKEN`, plus
 variables for `PLATFORM_DOMAIN`, `PLATFORM_REPO_URL` and similar.
 
+Since v6 the workflow also passes these optional
+[observability](/docs/self-hosting/observability) inputs to the API when set:
+
+| Kind | Names |
+| --- | --- |
+| Secrets | `OTEL_EXPORTER_OTLP_HEADERS`, `AXIOM_TOKEN`, `SENTRY_DSN`, `METRICS_TOKEN`, `OPS_ALERT_WEBHOOK_URL` |
+| Variables | `LOG_DRAIN`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `AXIOM_DATASET`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` (defaults to the deployed commit), `WAKER_LOCATIONS` |
+
+`WAKER_LOCATIONS` is normally derived from the wakers the stack deploys; set the
+variable only to override it. The scheduled Hetzner checks
+(`platform-scheduled.yml`) need a `platform` environment with a read-only
+`HCLOUD_TOKEN`; see [Hetzner checks in CI](/docs/self-hosting/observability#hetzner-checks-in-ci).
+
 <Callout type="warn" title="State must be shared">
   If the platform is deployed from CI with Postgres state, set the same
   `ALCHEMY_STATE=postgres` and `ALCHEMY_STATE_URL` for the API (they're passed

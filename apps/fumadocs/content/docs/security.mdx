@@ -81,7 +81,9 @@ needs to send email, for example for a forum plugin, should use an HTTPS email A
 Outbound game traffic leaves from the server's
 [Static IP](/docs/static-ip) when it has one, so Steam and master servers see the
 same address players connect to. Without the add-on it leaves from the VM's own
-address.
+address. If the SNAT rule can't be installed, the server still runs (egress then
+leaves from the VM's address) and the agent reports SNAT as `missing` in the
+operator fleet view.
 
 ## RCON passwords
 

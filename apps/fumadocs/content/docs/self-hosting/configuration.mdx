@@ -111,7 +111,7 @@ them.
 | `AXIOM_DATASET` | – | Required by the `axiom` drain: the dataset name |
 | `SENTRY_DSN` | – | Sensitive. Required by the `sentry` drain. Sentry receives error-level events only |
 | `SENTRY_ENVIRONMENT` | – | Sentry environment, e.g. `production` |
-| `SENTRY_RELEASE` | – | Sentry release, e.g. the deployed commit SHA |
+| `SENTRY_RELEASE` | deployed commit | Sentry release. The Platform stack defaults it to the deployed commit SHA |
 | `METRICS_TOKEN` | – | Sensitive, 32+ characters. Bearer token for [`/internal/metrics`](/docs/self-hosting/observability#metrics). Unset: the route answers `404` |
 | `OPS_ALERT_WEBHOOK_URL` | – | Sensitive. Discord or Slack incoming webhook for [watchdog alerts](/docs/self-hosting/observability#watchdog-alerts), in addition to the email to `ADMIN_EMAILS` |
 | `WAKER_LOCATIONS` | – | Comma-separated locations that must have a polling [waker](/docs/self-hosting/wakers), e.g. `fsn1`. The Platform stack sets it from the wakers it deploys. A listed location whose waker never polled raises a `waker_stale` alert |

@@ -973,6 +973,8 @@ export class ProvisionerWorker {
 					action === "destroy" ? null : (fresh?.agentTokenHash ?? null),
 				agentTokenHashNext: null,
 				powerState: null,
+				// v6 L13: a wake that never reached running is not measured later.
+				wakeRequest: null,
 			});
 		}
 		if (action === "destroy") {

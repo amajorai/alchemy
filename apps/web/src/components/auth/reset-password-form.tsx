@@ -51,7 +51,9 @@ function InvalidLink({ missing }: { missing: boolean }) {
 					Back to sign in
 				</Link>
 			}
-			title={missing ? "Reset link missing" : "This link has expired"}
+			title={
+				missing ? "Reset link missing" : "This link is invalid or has expired"
+			}
 		>
 			<Alert variant="destructive">
 				<LinkIcon />
@@ -63,7 +65,7 @@ function InvalidLink({ missing }: { missing: boolean }) {
 				<AlertDescription>
 					{missing
 						? "This page needs the link we emailed you. It may have been cut off when copied."
-						: "Reset links work once and expire after 1 hour. Request a new one to continue."}
+						: "Each link works once and expires after 1 hour. Send a new link to continue."}
 				</AlertDescription>
 			</Alert>
 			<Button

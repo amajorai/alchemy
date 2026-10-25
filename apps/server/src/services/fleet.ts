@@ -138,6 +138,7 @@ export class FleetService {
 						features: [...(server.agent.features ?? [])],
 						hostname: server.agent.hostname ?? "",
 						protocolVersion: server.agent.protocolVersion ?? 0,
+						snat: server.agent.snat ?? null,
 						version: server.agent.version ?? "",
 					}
 				: null,

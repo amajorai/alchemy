@@ -25,7 +25,7 @@ export function AccountNav() {
 	const pathname = usePathname();
 	return (
 		<nav aria-label="Account" className="border-b">
-			<ul className="-mb-px flex gap-0.5 overflow-x-auto">
+			<ul className="flex gap-0.5 overflow-x-auto">
 				{LINKS.map(({ href, icon: Icon, label }) => {
 					const active = pathname === href;
 					return (

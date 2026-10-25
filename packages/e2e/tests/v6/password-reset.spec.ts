@@ -40,8 +40,8 @@ test("forgot password: mailed link, new password, old sessions revoked", async (
 	});
 
 	await test.step("request a reset: the same confirmation for any address", async () => {
-		await resetPage.getByLabel(/email/i).fill(account.email);
-		await resetPage.getByRole("button", { name: /reset|send/i }).click();
+		await resetPage.getByLabel("Email", { exact: true }).fill(account.email);
+		await resetPage.getByRole("button", { name: "Send reset link" }).click();
 		await expect(
 			resetPage.getByText(/if an account exists/i).first()
 		).toBeVisible();
@@ -59,11 +59,13 @@ test("forgot password: mailed link, new password, old sessions revoked", async (
 	});
 
 	await test.step("set a new password and land on sign-in", async () => {
-		await resetPage.getByLabel(/^new password/i).fill(NEW_PASSWORD);
-		await resetPage.getByLabel(/confirm/i).fill(NEW_PASSWORD);
 		await resetPage
-			.getByRole("button", { name: /reset|save|set|update/i })
-			.click();
+			.getByLabel("New password", { exact: true })
+			.fill(NEW_PASSWORD);
+		await resetPage
+			.getByLabel("Confirm new password", { exact: true })
+			.fill(NEW_PASSWORD);
+		await resetPage.getByRole("button", { name: "Set new password" }).click();
 		await expect(resetPage).toHaveURL(/\/login(\?|$)/);
 	});
 
@@ -109,7 +111,7 @@ test("an invalid or expired reset token shows the error state", async ({
 	);
 	await expect(page.getByText(/invalid|expired/i).first()).toBeVisible();
 	// The error state offers a new link instead of a password form.
-	await expect(page.getByLabel(/^new password/i)).toHaveCount(0);
+	await expect(page.getByLabel("New password", { exact: true })).toHaveCount(0);
 	const NEW_LINK = /new link|try again|request/i;
 	await page
 		.getByRole("link", { name: NEW_LINK })

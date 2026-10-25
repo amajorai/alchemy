@@ -62,8 +62,9 @@ issues are grouped per environment and regressions point at a release.
 until you set `METRICS_TOKEN` (32 or more random characters), and then needs
 `Authorization: Bearer <METRICS_TOKEN>`; without the token the route answers
 `404`, as if it didn't exist. The token is compared in constant time. The Caddy
-proxy in front of the API only forwards `/internal/metrics` requests that carry
-an `Authorization` header.
+proxy in front of the API answers `404` to any `/internal/metrics` request that
+doesn't carry `Authorization: Bearer <METRICS_TOKEN>`, so scrapers must send that
+header.
 
 ```bash
 curl -H "Authorization: Bearer $METRICS_TOKEN" https://api.example.com/internal/metrics
@@ -186,6 +187,27 @@ page), that link wins. See [Platform status](/docs/status) for the customer view
 `.github/workflows/platform-scheduled.yml` runs the
 [Hetzner preflight](/docs/self-hosting/hetzner-limits) daily and the live
 [unit-economics check](/docs/self-hosting/unit-economics) weekly, with the
-`HCLOUD_TOKEN` secret of the `platform` environment (a read-only token is
-enough). A failing check opens (or updates) one GitHub issue labelled
-`ops-alert`, which is closed by the next green run.
+`HCLOUD_TOKEN` secret of the `platform` GitHub environment.
+
+<Steps>
+<Step>
+In Hetzner, create a **read-only** API token in the customer project. Both
+checks only read prices, server types and stock.
+</Step>
+<Step>
+In GitHub, open **Settings → Environments** and create (or reuse) an environment
+named `platform`. Add the token as the secret `HCLOUD_TOKEN`. Don't add **required
+reviewers** to this environment, or the scheduled runs wait for an approval that
+never comes. If your deploys need reviewers, keep the read-only token here and the
+deploy token elsewhere.
+</Step>
+<Step>
+Run the workflow once by hand (**Actions → platform-scheduled → Run workflow**) to
+check the setup.
+</Step>
+</Steps>
+
+When a check fails, the workflow opens one issue per check titled
+`ops-alert: <check> failing` with the label `ops-alert`, or comments on it if it is
+already open. The next green run of that check closes the issue. Watch the label
+(or subscribe to the repository's issues) to be notified.
