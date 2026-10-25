@@ -1,0 +1,141 @@
+name: Platform scheduled checks
+
+# v6 N-ci-schedules / H4 / CI-4: the launch gates of platform.yml also run on
+# a schedule, so a Hetzner price rise or a sold-out server type is caught
+# within a day instead of at the next deploy.
+#
+#   hetzner-preflight      daily 04:37 UTC   scripts/hetzner-preflight.ts
+#                                            (every sellable plan in stock
+#                                            somewhere in the EU, waker
+#                                            candidates, memory table drift)
+#   check-unit-economics   Mondays 04:41 UTC scripts/check-unit-economics.ts
+#                                            (live GET /v1/pricing, >= 10%
+#                                            gross margin on every price)
+#
+# Both run on workflow_dispatch too (input "check"). A failing check opens
+# (or comments on) one issue labelled ops-alert per check, titled
+# "ops-alert: <check> failing", and the next green run closes it
+# (scripts/ops-alert-issue.sh, with gh and this job's GITHUB_TOKEN).
+#
+# Requires the HCLOUD_TOKEN secret of the "platform" environment. Both checks
+# only read (GET /v1/server_types, GET /v1/pricing), so use a READ-ONLY
+# Hetzner token of the customer project here, not the deploy token. Keep the
+# environment free of required reviewers, or every scheduled run waits for
+# an approval.
+
+on:
+  schedule:
+    - cron: "37 4 * * *"
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      check:
+        description: "which check to run"
+        required: true
+        default: all
+        type: choice
+        options: [all, hetzner-preflight, check-unit-economics]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-scheduled-${{ github.event.schedule || github.event.inputs.check }}
+  cancel-in-progress: false
+
+jobs:
+  hetzner-preflight:
+    if: >-
+      github.event.schedule == '37 4 * * *' ||
+      (github.event_name == 'workflow_dispatch' &&
+      (github.event.inputs.check == 'all' || github.event.inputs.check == 'hetzner-preflight'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: platform
+    permissions:
+      contents: read
+      issues: write
+    env:
+      CHECK: hetzner-preflight
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Availability preflight (EU stock)
+        id: check
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: |
+          set +e
+          bun scripts/hetzner-preflight.ts 2>&1 | tee check.log
+          code="${PIPESTATUS[0]}"
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $CHECK: exit $code"
+            echo '```'
+            tail -c 30000 check.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Open, update or close the ops-alert issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXIT_CODE: ${{ steps.check.outputs.exit_code || 'setup-failed' }}
+        run: bash scripts/ops-alert-issue.sh "$CHECK" "$EXIT_CODE" check.log
+      - name: Fail on a failing check
+        if: steps.check.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.check.outputs.exit_code || 'setup-failed' }}
+        run: |
+          echo "::error::$CHECK failed (exit $EXIT_CODE)"
+          exit 1
+
+  check-unit-economics:
+    if: >-
+      github.event.schedule == '41 4 * * 1' ||
+      (github.event_name == 'workflow_dispatch' &&
+      (github.event.inputs.check == 'all' || github.event.inputs.check == 'check-unit-economics'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: platform
+    permissions:
+      contents: read
+      issues: write
+    env:
+      CHECK: check-unit-economics
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: Unit economics (live Hetzner prices, >= 10% margin)
+        id: check
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: |
+          set +e
+          bun scripts/check-unit-economics.ts 2>&1 | tee check.log
+          code="${PIPESTATUS[0]}"
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $CHECK: exit $code"
+            echo '```'
+            tail -c 30000 check.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Open, update or close the ops-alert issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXIT_CODE: ${{ steps.check.outputs.exit_code || 'setup-failed' }}
+        run: bash scripts/ops-alert-issue.sh "$CHECK" "$EXIT_CODE" check.log
+      - name: Fail on a failing check
+        if: steps.check.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.check.outputs.exit_code || 'setup-failed' }}
+        run: |
+          echo "::error::$CHECK failed (exit $EXIT_CODE)"
+          exit 1

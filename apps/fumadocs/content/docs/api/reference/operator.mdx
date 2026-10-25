@@ -50,6 +50,15 @@ Fleet agents and rollouts.
                   "features": { "type": "array", "items": { "type": "string" } },
                   "hostname": { "type": "string" },
                   "protocolVersion": { "type": "number" },
+                  "snat": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["active", "missing", "off", "unknown"]
+                      },
+                      { "type": "null" }
+                    ]
+                  },
                   "version": { "type": "string" }
                 },
                 "required": [

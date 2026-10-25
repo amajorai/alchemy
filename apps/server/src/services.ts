@@ -9,6 +9,7 @@ import { ENV } from "./env.server";
 import { createFeatureServices } from "./feature-services";
 import {
 	createMailSinkTransport,
+	createPasswordResetSender,
 	createResendTransport,
 	createVerificationSender,
 } from "./lib/email";
@@ -19,6 +20,7 @@ import { Notifier } from "./notifications/notifier";
 import { JobQueue } from "./provisioner/queue";
 import { ServerBus } from "./realtime/bus";
 import { Scheduler } from "./scheduler/scheduler";
+import { recordAccountAuthEvent } from "./services/account-security";
 import { ApiKeyService } from "./services/api-keys";
 import { ModrinthClient } from "./services/modrinth";
 import { ServerStore } from "./services/server-store";
@@ -72,6 +74,8 @@ export async function createServices(
 		? createMailSinkTransport(config.e2e.mailSinkUrl)
 		: createResendTransport(config.resendApiKey, config.emailFrom);
 	const sendVerificationEmail = createVerificationSender(email, config.nodeEnv);
+	// v6 U6: the same mailer sends password reset links.
+	const sendResetPassword = createPasswordResetSender(email, config.nodeEnv);
 	const auth = createAuth(
 		{
 			BETTER_AUTH_SECRET: config.betterAuthSecret,
@@ -88,7 +92,17 @@ export async function createServices(
 			desktopOrigins: config.corsOrigins.slice(1),
 			nativeOrigins: config.nativeAppOrigins,
 			nodeEnv: config.nodeEnv,
+			// v6 L8: sign-ins, password and 2FA changes in the audit log.
+			onAccountEvent: async (event) => {
+				// v6: a password reset (or change) deletes sessions: open
+				// sockets of those sessions re-check and close.
+				if (event.type === "account.password_changed") {
+					bus.publishSessionsRevoked(event.userId);
+				}
+				await recordAccountAuthEvent(event);
+			},
 			polarProducts: config.polarProducts,
+			...(sendResetPassword ? { sendResetPassword } : {}),
 			...(sendVerificationEmail ? { sendVerificationEmail } : {}),
 			webhooks: billing.webhookHandlers(),
 		}

@@ -80,8 +80,9 @@ function isHttpUrl(value: string): boolean {
 /**
  * Whether `target` is valid for `kind`. With the e2e seam
  * NOTIFY_ALLOW_PRIVATE_HOSTS (refused in production by the config) a
- * webhook may also be a plain http URL; otherwise the shared contract
- * (https only).
+ * webhook or (v6) Slack channel may also be any plain http(s) URL (a
+ * local fake); otherwise the shared contract (https only, Slack only on
+ * hooks.slack.com).
  */
 export function validChannelTarget(
 	kind: NotificationKind,
@@ -93,7 +94,7 @@ export function validChannelTarget(
 	}
 	return (
 		allowPrivateHosts &&
-		kind === "webhook" &&
+		(kind === "webhook" || kind === "slack") &&
 		target.length <= NOTIFICATION_TARGET_MAX_CHARS &&
 		isHttpUrl(target)
 	);

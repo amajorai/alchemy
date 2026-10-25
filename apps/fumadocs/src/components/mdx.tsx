@@ -15,12 +15,20 @@ import {
   LocationList,
   PlanTable,
 } from "@/components/catalog";
+import {
+  AuditCsvColumns,
+  LogDrainTable,
+  MetricsTable,
+  PlatformAlertsTable,
+  StatusComponentsTable,
+} from "@/components/observability";
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
     ...defaultMdxComponents,
     Accordion,
     Accordions,
+    AuditCsvColumns,
     BackupSlotsTable,
     Callout,
     Card,
@@ -30,8 +38,12 @@ export function getMDXComponents(components?: MDXComponents) {
     GamePorts,
     GameVariables,
     LocationList,
+    LogDrainTable,
+    MetricsTable,
     PlanTable,
+    PlatformAlertsTable,
     Step,
+    StatusComponentsTable,
     Steps,
     Tab,
     Tabs,

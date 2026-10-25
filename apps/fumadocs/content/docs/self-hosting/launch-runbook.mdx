@@ -138,7 +138,10 @@ All of these must be true:
 - [ ] A [restore drill](/docs/self-hosting/disaster-recovery) has passed.
 - [ ] The abuse mailbox has an owner and an on-call rotation.
 - [ ] The capacity gauge alerts at <Fact name="capacityAlert" /> (all `HETZNER_LIMIT_*` set).
-- [ ] The status page is live (`STATUS_PAGE_URL`), subscribed to Hetzner's status.
+- [ ] The status page is live (`/status`, or a hosted one in `STATUS_PAGE_URL` subscribed to Hetzner's status).
+- [ ] [Observability](/docs/self-hosting/observability) is on: a log drain and Sentry (`LOG_DRAIN`), `METRICS_TOKEN` with a scraper, `OPS_ALERT_WEBHOOK_URL`, and an external uptime monitor on `/health/ready`.
+- [ ] `SECURITY_CONTACT_EMAIL` is a monitored mailbox and `/.well-known/security.txt` shows it.
+- [ ] `platform-scheduled.yml` has run once by hand and is green.
 - [ ] Support email and Discord are staffed (`SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`).
 - [ ] Existing Inferno/Titan customers have had 30 days' notice of the new lineup.
 - [ ] Nightly CI has been green for 7 days.

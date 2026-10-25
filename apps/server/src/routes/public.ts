@@ -261,6 +261,7 @@ export function createPublicRoutes(deps: AppDeps) {
 			await queueWake(deps, server, null, {
 				message: "Woken from the public status page",
 				metadata: { remote: ip },
+				source: "public",
 				type: "server.public_wake",
 			});
 		} catch (error) {

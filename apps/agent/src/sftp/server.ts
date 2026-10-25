@@ -405,6 +405,11 @@ export class SftpServer {
 		return count;
 	}
 
+	/** Accepted sockets that have not authenticated yet. */
+	get pendingConnections(): number {
+		return this.pending.size;
+	}
+
 	status(): SftpStatus {
 		return {
 			hostKeyFingerprint: this.fingerprint,

@@ -76,38 +76,5 @@
     "parser": {
       "tailwindDirectives": true
     }
-  },
-  "overrides": [
-    {
-      "includes": ["packages/ui/src/**"],
-      "linter": {
-        "rules": {
-          "a11y": {
-            "noLabelWithoutControl": "off",
-            "noNoninteractiveElementInteractions": "off",
-            "useFocusableInteractive": "off",
-            "useKeyWithClickEvents": "off",
-            "useSemanticElements": "off"
-          },
-          "correctness": {
-            "useExhaustiveDependencies": "off"
-          },
-          "performance": {
-            "noBarrelFile": "off",
-            "noJsxPropsBind": "off",
-            "noNamespaceImport": "off"
-          },
-          "style": {
-            "noExportedImports": "off",
-            "useConsistentTypeDefinitions": "off"
-          },
-          "suspicious": {
-            "noDocumentCookie": "off",
-            "noLeakedRender": "off",
-            "noShadow": "off"
-          }
-        }
-      }
-    }
-  ]
+  }
 }

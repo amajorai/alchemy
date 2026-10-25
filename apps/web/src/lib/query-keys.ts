@@ -2,8 +2,13 @@
 export const queryKeys = {
 	/** `GET /api/account` (v4). */
 	account: ["account"] as const,
+	/** `GET /api/account/audit` (v6 L8), per server filter. */
+	accountAudit: (serverId: string | null) =>
+		["account", "audit", serverId ?? "all"] as const,
 	/** `GET /api/account/deletion` (v5 H7). */
 	accountDeletion: ["account", "deletion"] as const,
+	/** `GET /api/account/sessions` (v6 L8). */
+	accountSessions: ["account", "sessions"] as const,
 	adminFleet: ["admin", "fleet"] as const,
 	apiKeys: ["account", "api-keys"] as const,
 	catalog: ["catalog"] as const,

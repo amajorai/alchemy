@@ -368,9 +368,17 @@ describe("notifications (F1)", () => {
 			kind: "email",
 			target: "ops@example.com",
 		});
-		expect(() =>
-			createInputFromDraft({ ...newChannelDraft(), kind: "slack" })
-		).toThrow();
+		// v6: Slack channels can be created.
+		expect(
+			createInputFromDraft({
+				...newChannelDraft(),
+				kind: "slack",
+				target: " https://hooks.slack.com/services/T/B/C ",
+			})
+		).toMatchObject({
+			kind: "slack",
+			target: "https://hooks.slack.com/services/T/B/C",
+		});
 		const draft = draftFromChannel(channel);
 		expect(updateInputFromDraft(channel, draft)).toEqual({});
 		expect(

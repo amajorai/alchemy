@@ -11,8 +11,12 @@ their address and **wake when a player joins**.
 - **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
 - **User and operator docs:** [`apps/fumadocs`](apps/fumadocs) (run it locally
   with `bun run dev` in that folder, then open http://localhost:4000)
-- **Launch backlog and runbook:** [docs/v5-backlog.md](docs/v5-backlog.md)
+- **Launch backlog and runbook:** [docs/v5-backlog.md](docs/v5-backlog.md);
+  launch hardening plan: [docs/v6-plan.md](docs/v6-plan.md)
+- **Testing:** [docs/testing.md](docs/testing.md)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security:** report vulnerabilities privately as described in
+  [SECURITY.md](SECURITY.md), never in a public issue
 
 ## Repository layout
 
@@ -27,8 +31,9 @@ their address and **wake when a player joins**.
 | `apps/fumadocs` | Documentation site |
 | `packages/shared` | The contract: games, plans and prices, protocol, API DTOs. Import through subpaths such as `@alchemy/shared/plans` |
 | `packages/infra` | Alchemy stacks: per-server `game-server.ts`, `customer-base.ts` (shared Firewalls), `platform.ts` (control plane) |
-| `packages/db`, `packages/auth`, `packages/ui`, `packages/config` | Mongoose models, Better Auth setup, shared UI primitives, shared TS config |
-| `scripts` | Operator scripts: unit economics, Hetzner preflight, launch smoke test, image digests, backups, API reference |
+| `packages/db`, `packages/auth`, `packages/ui`, `packages/config` | Mongoose models, Better Auth setup (incl. password reset and 2FA), shared UI primitives, shared TS config |
+| `packages/e2e` | Playwright end-to-end suites against a local stack |
+| `scripts` | Operator scripts: unit economics, Hetzner preflight, firewall healing, launch smoke test, image digests, backups, API reference |
 
 ## Requirements
 
@@ -69,6 +74,10 @@ for details.
 | `HCLOUD_TOKEN=… bun scripts/check-unit-economics.ts` | Compare plan prices with Hetzner's live prices; fails below a 10% margin |
 | `HCLOUD_TOKEN=… bun scripts/hetzner-preflight.ts` | Report sold-out plans per launch location |
 
+Both Hetzner checks also run on a schedule in
+`.github/workflows/platform-scheduled.yml` (preflight daily, unit economics
+weekly) and open an `ops-alert` issue when they fail.
+
 ## Pricing at a glance
 
 Prices live in `packages/shared/src/plans.ts` and are guarded by
@@ -86,6 +95,8 @@ CustomerBase stack. Follow the docs in order:
 [Platform stack](apps/fumadocs/content/docs/self-hosting/platform-stack.mdx),
 [Hetzner limits](apps/fumadocs/content/docs/self-hosting/hetzner-limits.mdx) and
 the [launch runbook](apps/fumadocs/content/docs/self-hosting/launch-runbook.mdx).
+For logs, metrics and alerts in production, see
+[Observability](apps/fumadocs/content/docs/self-hosting/observability.mdx).
 
 ## License
 

@@ -21,6 +21,9 @@ WXT + React (MV3 for Chrome, MV2 for Firefox).
   custom origins.
 
 Requests use `credentials: "include"` and reuse the web app's Better Auth cookie.
+The extension has no sign-in form of its own, so two-factor authentication and
+"Forgot password?" are handled by the web sign-in page (`test/auth.test.ts`
+fails if a password or Better Auth sign-in call is ever added here).
 Add the extension origin (`chrome-extension://<id>`) to the API server's
 `CORS_EXTRA_ORIGINS`.
 

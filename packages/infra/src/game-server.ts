@@ -25,6 +25,7 @@
 import AgentService, {
 	AGENT_VOLUME_MOUNT_PATH,
 	AgentDeployment,
+	DEFAULT_STATE_DIR,
 } from "@alchemy/agent/service";
 import type { GameServerStackEnv } from "@alchemy/shared/api";
 import { GameServerStackEnvSchema } from "@alchemy/shared/api";
@@ -412,6 +413,20 @@ export const gameServerVmProps = (inputs: GameServerInputs) => {
 };
 
 /**
+ * The VM's first-boot script: the host options of {@link gameServerVmProps}
+ * plus, with a Static IP, the Floating IPv4 (configured on the interface
+ * and, v6 H1, the SNAT source of game egress). The M11 boot contract test
+ * renders exactly this.
+ */
+export const gameServerVmUserData = (
+	host: ReturnType<typeof gameServerVmProps>["host"],
+	floatingIpv4: string | undefined
+): string =>
+	gameServerUserData(
+		floatingIpv4 === undefined ? host : { ...host, floatingIpv4 }
+	);
+
+/**
  * `GS_NETWORK_ONLY` backstop: a network job of a running server whose
  * declared Static IP setting (`stableIp`) differs from the deployed stack
  * (a Floating IP labelled with this server exists or not) would change the
@@ -495,7 +510,7 @@ export const agentUnitEnv = (
 	AGENT_SERVER_ID: env.GS_SERVER_ID,
 	// Per-VM state on the root disk; the launcher mirrors the files that
 	// must survive VM replacement (the SFTP host key) to the Volume.
-	AGENT_STATE_DIR: "/var/lib/alchemy-agent",
+	AGENT_STATE_DIR: DEFAULT_STATE_DIR,
 	AGENT_TOKEN: env.GS_AGENT_TOKEN,
 });
 
@@ -698,9 +713,9 @@ const gameServerProgram = Effect.gen(function* () {
 		const hostOptions = vm.host;
 		const userData = floatingIp
 			? mapOutput(floatingIp.ip as unknown as Output<string>, (ip) =>
-					gameServerUserData({ ...hostOptions, floatingIpv4: ip })
+					gameServerVmUserData(hostOptions, ip)
 				)
-			: gameServerUserData(hostOptions);
+			: gameServerVmUserData(hostOptions, undefined);
 
 		// No `volumes` here: a userData/serverType change replaces the Server
 		// create-first, and Hetzner refuses to attach a Volume that is still

@@ -1,12 +1,12 @@
 ---
 title: Notifications
-description: Get a Discord message, a signed webhook or an email when your server crashes, a backup fails or the disk fills up.
+description: Get a Discord or Slack message, a signed webhook or an email when your server crashes, a backup fails or the disk fills up.
 icon: Bell
 ---
 
 Notifications tell you about problems while nobody has the panel open. Each server
 can have up to **10 channels**. A channel is a destination (a Discord channel, a
-webhook URL or an email address) plus the events it should receive.
+Slack channel, a webhook URL or an email address) plus the events it should receive.
 
 ## Events
 
@@ -31,7 +31,7 @@ Open **Settings → Notifications** (needs the **Settings** permission), click
 **Save**. Then use **Send test** to check that it arrives. The test uses the
 channel's first event and is marked `[Test]`.
 
-<Tabs items={["Discord", "Webhook", "Email"]}>
+<Tabs items={["Discord", "Slack", "Webhook", "Email"]}>
 <Tab value="Discord">
 
 <Steps>
@@ -54,6 +54,15 @@ panel. The colour shows the severity: red for critical, amber for warning and bl
 for info. Messages never mention `@everyone` or roles.
 
 </Tab>
+<Tab value="Slack">
+
+Create an **incoming webhook** for your Slack channel
+(`https://hooks.slack.com/services/…`) and paste it as the destination of a
+**Slack** channel. Messages show the severity, the event, the server name and a
+link to the panel. See [Slack notifications](/docs/panel/slack-notifications) for
+the step-by-step setup in Slack.
+
+</Tab>
 <Tab value="Webhook">
 
 Enter any public `https://` URL. Each event is sent as a JSON `POST`, signed with
@@ -73,9 +82,6 @@ have configured email (`RESEND_API_KEY`).
 
 </Tab>
 </Tabs>
-
-Slack is not available yet. Until it is, use a Slack workflow or app that accepts
-a webhook and point a **Webhook** channel at it.
 
 ## Delivery and failures
 

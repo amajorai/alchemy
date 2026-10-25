@@ -19,6 +19,7 @@ import {
 	LayoutDashboard,
 	LogOut,
 	Shield,
+	ShieldCheck,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -124,6 +125,11 @@ export default function UserMenu() {
 					{billingEnabled ? (
 						<DropdownMenuItem onClick={openBillingPortal}>
 							<CreditCard /> Billing
+						</DropdownMenuItem>
+					) : null}
+					{account.data ? (
+						<DropdownMenuItem render={<Link href={routes.accountSecurity} />}>
+							<ShieldCheck /> Security
 						</DropdownMenuItem>
 					) : null}
 					{account.data ? (

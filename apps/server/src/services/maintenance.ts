@@ -5,6 +5,7 @@ import { PLAN_LIST, PLANS, type PlanId } from "@alchemy/shared/plans";
 import { escapeHtml } from "../lib/email";
 import { createLogger, errorMessage } from "../lib/logger";
 import type { AppDeps } from "../types";
+import { sweepActivityOriginsDaily } from "./account-audit";
 import { purgeDueAccountDeletions } from "./account-deletion";
 import { logActivity } from "./activity";
 import { retryPendingTrialUpgrades } from "./plan-change";
@@ -125,6 +126,8 @@ export class MaintenanceLoop {
 			["paid trial upgrades", () => retryPendingTrialUpgrades(deps)],
 			["retired plan notices", () => sendRetiredPlanNotices(deps)],
 			["waitlist retention", () => purgeNotifiedWaitlist()],
+			// v6 L8: IPs and user agents of activity older than 90 days (daily).
+			["activity IP retention", () => sweepActivityOriginsDaily()],
 		];
 	}
 

@@ -20,7 +20,8 @@ export default function AccountLayout({ children }: { children: ReactNode }) {
 							Account
 						</h1>
 						<p className="mt-1.5 text-muted-foreground text-sm">
-							Credentials that work across all your servers, and your data.
+							Sign-in security, credentials that work across all your servers,
+							and your data.
 						</p>
 					</div>
 					<AccountNav />

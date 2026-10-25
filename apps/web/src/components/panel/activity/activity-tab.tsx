@@ -19,26 +19,10 @@ import {
 import { Input } from "@alchemy/ui/components/input";
 import { Skeleton } from "@alchemy/ui/components/skeleton";
 import { useQuery } from "@tanstack/react-query";
-import {
-	Archive,
-	Bot,
-	CalendarClock,
-	CreditCard,
-	FileText,
-	History,
-	type LucideIcon,
-	Moon,
-	Power,
-	Puzzle,
-	RefreshCw,
-	Server,
-	Settings,
-	SquareTerminal,
-	UserPlus,
-	Users,
-} from "lucide-react";
+import { History, RefreshCw } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
+import { activityIcon, actorVia } from "@/components/activity/activity-meta";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/panel/format";
 import {
@@ -50,33 +34,6 @@ import {
 import { useServerSocket } from "@/lib/panel/use-server-socket";
 
 import { usePanel } from "../panel-context";
-
-const ICONS: [prefix: string, icon: LucideIcon][] = [
-	["power", Power],
-	["files", FileText],
-	["backup", Archive],
-	["console", SquareTerminal],
-	["command", SquareTerminal],
-	["billing", CreditCard],
-	["hibernat", Moon],
-	["wake", Moon],
-	["ai", Bot],
-	["server.updated", Settings],
-	["schedule", CalendarClock],
-	["players", Users],
-	["mods", Puzzle],
-	["members", UserPlus],
-	["server", Server],
-	["provision", Server],
-];
-
-function iconFor(entry: ActivityEntry): LucideIcon {
-	if (entry.metadata?.via === "ai") {
-		return Bot;
-	}
-	const type = entry.type.toLowerCase();
-	return ICONS.find(([prefix]) => type.startsWith(prefix))?.[1] ?? History;
-}
 
 function dayLabel(iso: string): string {
 	const date = new Date(iso);
@@ -98,7 +55,7 @@ function dayLabel(iso: string): string {
 }
 
 function ActivityItem({ entry }: { entry: ActivityEntry }) {
-	const Icon = iconFor(entry);
+	const Icon = activityIcon(entry);
 	return (
 		<li className="flex gap-3 py-2.5">
 			<div className="flex size-7 shrink-0 items-center justify-center rounded-lg border text-muted-foreground">
@@ -124,6 +81,14 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 					{actorVia(entry) ? <> · {actorVia(entry)}</> : null}
 					{" · "}
 					<code className="font-mono">{entry.type}</code>
+					{entry.ip ? (
+						<>
+							{" · "}
+							<span className="font-mono" title={entry.userAgent ?? undefined}>
+								{entry.ip}
+							</span>
+						</>
+					) : null}
 				</p>
 			</div>
 		</li>
@@ -131,22 +96,6 @@ function ActivityItem({ entry }: { entry: ActivityEntry }) {
 }
 
 const ACTIVITY_POLL_MS = 30_000;
-
-/** "via API key" / "via SFTP" / "by a schedule" for v4 entries (`actorType`). */
-function actorVia(entry: ActivityEntry): string | null {
-	switch (entry.actorType) {
-		case "api_key":
-			return "via API key";
-		case "sftp":
-			return "via SFTP";
-		case "schedule":
-			return "by a schedule";
-		case "waker":
-			return "by a player joining";
-		default:
-			return null;
-	}
-}
 
 export function ActivityTab() {
 	const { server } = usePanel();

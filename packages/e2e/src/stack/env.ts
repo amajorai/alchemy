@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import {
 	API_URL,
 	apiPort,
+	DOCS_URL,
 	MAIL_SINK_URL,
 	WEB_MODE,
 	WEB_URL,
@@ -94,10 +95,34 @@ export function apiValues(input: {
 /** Web env: points the app at the e2e API. */
 export function webValues(): Record<string, string> {
 	return {
+		// Only read at build time by `next build`; `next dev` reads them here.
+		ALLOW_LOCAL_DOCS_URL: "1",
+		NEXT_PUBLIC_DOCS_URL: DOCS_URL,
 		NEXT_PUBLIC_SERVER_URL: API_URL,
 		NEXT_PUBLIC_SITE_URL: WEB_URL,
 		NEXT_TELEMETRY_DISABLED: "1",
 		NODE_ENV: WEB_MODE === "start" ? "production" : "development",
 		PORT: String(webPort),
 	};
+}
+
+/**
+ * The env a production web build for the e2e stack needs (the values
+ * `next build` inlines), as e2e.yml sets them.
+ */
+export function productionBuildEnv(): Record<string, string> {
+	return {
+		ALLOW_LOCAL_DOCS_URL: "1",
+		NEXT_PUBLIC_DOCS_URL: DOCS_URL,
+		NEXT_PUBLIC_SERVER_URL: API_URL,
+		NEXT_PUBLIC_SITE_URL: WEB_URL,
+	};
+}
+
+/** Shell command that makes the production build `E2E_WEB_MODE=start` serves. */
+export function productionBuildCommand(): string {
+	const assignments = Object.entries(productionBuildEnv())
+		.map(([key, value]) => `${key}=${value}`)
+		.join(" ");
+	return `${assignments} bun run --cwd apps/web build`;
 }

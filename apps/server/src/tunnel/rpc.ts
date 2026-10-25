@@ -1,4 +1,5 @@
 import {
+	PREPARE_SHUTDOWN_TIMEOUT_MS,
 	type RpcErrorCode,
 	type RpcMethod,
 	RpcMethods,
@@ -41,6 +42,7 @@ export const RPC_TIMEOUTS: Partial<Record<RpcMethod, number>> = {
 	"fs.extract": LONG_RPC_TIMEOUT_MS,
 	"fs.pull": LONG_RPC_TIMEOUT_MS,
 	"game.reinstall": LONG_RPC_TIMEOUT_MS,
+	"host.prepareShutdown": PREPARE_SHUTDOWN_TIMEOUT_MS,
 	"power.restart": 2 * MINUTE,
 	"power.stop": 2 * MINUTE,
 	"world.activate": 2 * MINUTE,

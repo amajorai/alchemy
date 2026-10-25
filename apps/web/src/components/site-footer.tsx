@@ -6,6 +6,7 @@ import { routes } from "@/lib/routes";
 import { DOCS_URL } from "@/lib/site";
 
 import { Logo } from "./logo";
+import { StatusLink } from "./status/status-link";
 
 export function SiteFooter() {
 	return (
@@ -64,6 +65,9 @@ export function SiteFooter() {
 						<Link className="hover:text-foreground" href={routes.support}>
 							Support
 						</Link>
+					</li>
+					<li>
+						<StatusLink className="hover:text-foreground" />
 					</li>
 					<li>
 						<a

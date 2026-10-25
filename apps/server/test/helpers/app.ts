@@ -29,6 +29,8 @@ import { TunnelHub } from "../../src/tunnel/hub";
 import type { AppDeps } from "../../src/types";
 
 export const TEST_USER_HEADER = "x-test-user";
+/** v6: the fake session's id (default `s-<userId>`). */
+export const TEST_SESSION_HEADER = "x-test-session";
 
 export interface TestUser {
 	email: string;
@@ -63,10 +65,13 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		hetznerRateLimitReserve: 300,
 		legal: {},
 		localDataRoot: "/tmp/.alchemy-local",
+		logDrains: { kinds: [], missing: [], unknown: [] },
 		maxServersPerUser: 5,
+		metricsToken: null,
 		nativeAppOrigins: ["alchemy://"],
 		// "production" keeps the evlog fs drain off in tests.
 		nodeEnv: "production",
+		opsAlertWebhookUrl: null,
 		platformHcloudToken: null,
 		polarAccessToken: null,
 		polarProducts: {},
@@ -87,6 +92,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 		support: { discordUrl: null, email: null, statusPageUrl: null },
 		trialEnabled: true,
 		turnstile: { secretKey: null, siteKey: null },
+		wakerLocations: [],
 		wakerServerIds: {},
 		wakerToken: null,
 		...overrides,
@@ -173,7 +179,12 @@ export function createTestApp(options: TestAppOptions = {}) {
 				return Promise.resolve(
 					user
 						? {
-								session: { id: `s-${user.id}`, userId: user.id },
+								// A real `session` row id only when the test names one
+								// (v6: session sockets re-check their row).
+								session: {
+									id: headers.get(TEST_SESSION_HEADER) ?? undefined,
+									userId: user.id,
+								},
 								user: {
 									...user,
 									createdAt: new Date(),

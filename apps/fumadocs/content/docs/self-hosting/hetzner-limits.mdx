@@ -98,7 +98,9 @@ It reports every sold-out plan × location, the CPX fallbacks in stock there, an
 in-stock waker type per launch zone, and drift between the platform's memory table
 and Hetzner's. It exits `1` when a sellable plan is in stock in **no** launch
 location, a waker zone has no candidate, or the memory table drifted (`--strict`:
-also on any sold-out pair). Run it daily in CI and before launch.
+also on any sold-out pair). It runs daily in CI
+(`.github/workflows/platform-scheduled.yml`, which opens an `ops-alert` issue on
+failure); also run it before launch.
 
 ## Rate limits
 

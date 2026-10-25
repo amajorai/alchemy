@@ -13,6 +13,13 @@ name: CI
 #               root, so the uid-dropping file/SFTP/backup tests run; any
 #               skipped test fails the job (REQUIRE_ROOT_TESTS=1).
 # - build:      server, web, extension and docs builds.
+# - coverage:   lcov for server, agent, shared and web plus a summary table
+#               (v6 TEST-4). Informational only: continue-on-error, never a
+#               required check.
+#
+# Runners are pinned to ubuntu-24.04 (not ubuntu-latest) and every action is
+# on a Node 24 major; Dependabot (.github/dependabot.yml) proposes bumps
+# weekly as one grouped PR.
 #
 # The Playwright e2e suite lives in e2e.yml, not here: it is triggered by
 # the "e2e" label, and a `labeled` event in this workflow would report every
@@ -21,7 +28,8 @@ name: CI
 # ever skipped by event action.
 #
 # Make lint, typecheck, unit, agent-root and build required checks in the
-# branch protection rules (E2E / e2e is required on labelled PRs only).
+# branch protection rules (E2E / e2e is required on labelled PRs only); see
+# docs/testing.md "Required checks".
 
 on:
   pull_request:
@@ -48,9 +56,9 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -58,7 +66,7 @@ jobs:
       - run: bunx ultracite check
 
   typecheck:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -78,7 +86,7 @@ jobs:
           - { dir: packages/ui, script: check-types }
     name: typecheck (${{ matrix.dir }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -88,7 +96,7 @@ jobs:
         run: bun run ${{ matrix.script }}
 
   unit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -100,20 +108,20 @@ jobs:
           - { name: native, dir: apps/native, cmd: "bun test", mongo: false }
           - { name: extension, dir: apps/extension, cmd: "bun test", mongo: false }
           - { name: infra, dir: packages/infra, cmd: "bun test", mongo: false }
-          # packages/shared has no `test` script; run its suites directly.
-          - { name: shared, dir: packages/shared, cmd: "bun test", mongo: false }
+          - { name: shared, dir: packages/shared, cmd: "bun run test", mongo: false }
+          - { name: docs, dir: apps/fumadocs, cmd: "bun test", mongo: false }
           - { name: e2e-stack, dir: packages/e2e, cmd: "bun test src", mongo: false }
           - { name: scripts, dir: ., cmd: "bun test ./scripts", mongo: false }
     name: unit (${{ matrix.name }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - name: Cache the mongod binary
         if: matrix.mongo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
           key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -137,7 +145,7 @@ jobs:
           fi
 
   agent-root:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       image: oven/bun:1.4.2
       options: --user root
@@ -150,7 +158,7 @@ jobs:
       # ship in the base image.
       - name: Install git and the tools the agent suite spawns
         run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates zip unzip python3 procps
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Required tools present
         shell: bash
         run: |
@@ -181,7 +189,7 @@ jobs:
           fi
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -195,7 +203,7 @@ jobs:
       # The web build needs an API URL; any valid one will do here.
       NEXT_PUBLIC_SERVER_URL: https://api.example.com
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -203,3 +211,64 @@ jobs:
       - name: Build
         working-directory: ${{ matrix.dir }}
         run: bun run ${{ matrix.script }}
+
+  # TEST-4: line/function coverage report. NOT a required check and never
+  # gating: the job is continue-on-error and no threshold is set. Each suite
+  # uploads its lcov.info; coverage-summary writes one table to the run's
+  # step summary.
+  coverage:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: server, dir: apps/server, args: "", mongo: true }
+          - { name: agent, dir: apps/agent, args: "--timeout 60000", mongo: false }
+          - { name: shared, dir: packages/shared, args: "", mongo: false }
+          - { name: web, dir: apps/web, args: "src/lib src/app", mongo: false }
+    name: coverage (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - name: Cache the mongod binary
+        if: matrix.mongo
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.MONGOMS_DOWNLOAD_DIR }}
+          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: mongodb-binaries-${{ runner.os }}-
+      - name: Require mongod
+        if: matrix.mongo
+        run: bun packages/e2e/src/ci/require-mongod.ts
+      - name: Test with coverage
+        working-directory: ${{ matrix.dir }}
+        run: bun test ${{ matrix.args }} --coverage --coverage-reporter=lcov --coverage-dir=coverage
+      - name: Upload lcov
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.name }}
+          path: ${{ matrix.dir }}/coverage/lcov.info
+          if-no-files-found: warn
+          retention-days: 14
+
+  coverage-summary:
+    needs: coverage
+    if: always()
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: coverage
+      - name: Coverage table
+        run: bun packages/e2e/src/ci/coverage-summary.ts coverage >> "$GITHUB_STEP_SUMMARY"

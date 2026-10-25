@@ -110,9 +110,13 @@ export async function buildAccountExport(
 			keyId: entry.keyId ?? null,
 			message: entry.message,
 			metadata: entry.metadata ?? {},
-			serverId: entry.serverId.toString(),
+			// v6 L8: account events have no server ("" in this layout).
+			serverId: entry.serverId?.toString() ?? "",
 			type: entry.type,
 			userId: entry.userId ?? null,
+			// v6 L8: the caller's own entries and entries on servers they own.
+			...(entry.ip ? { ip: entry.ip } : {}),
+			...(entry.userAgent ? { userAgent: entry.userAgent } : {}),
 		})),
 		apiKeys: await deps.apiKeys.list(user.id).catch(() => []),
 		billing: { customerId, subscriptions },

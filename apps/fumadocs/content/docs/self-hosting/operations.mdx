@@ -13,7 +13,8 @@ icon: Wrench
 | Agent not connecting | `ssh root@<vm-ip> journalctl -u agent-… -f` (the unit name is in the stack outputs) |
 | Game can't reach something | `journalctl -k \| grep 'alchemy-egress drop'` on the VM (see [Outbound traffic](/docs/security#outbound-traffic)) |
 | Game won't start | Panel console; `docker ps -a` and `docker logs` on the VM |
-| API errors | API logs (structured evlog wide events) |
+| API errors | API logs (structured evlog wide events): the control VM's journal, and your [log drain](/docs/self-hosting/observability#log-drains) and Sentry when `LOG_DRAIN` is set |
+| Is the platform degraded? | [Watchdog alerts](/docs/self-hosting/observability#watchdog-alerts) (email to `ADMIN_EMAILS`, `OPS_ALERT_WEBHOOK_URL`), [metrics](/docs/self-hosting/observability#metrics) and the public [status page](/docs/status) |
 | Billing state | Polar dashboard (orders, subscriptions, events) and the server's Activity log |
 
 ## Health checks
@@ -38,11 +39,16 @@ icon: Wrench
 }
 ```
 
-Alert on `ok: false`, `provisioner.oldestQueuedAgeSec` above a few minutes,
-`usage.pendingOlderThan1h > 0` (Polar isn't accepting usage), a waker whose age is
-above a minute, and `agents.unreachable` growing. `state.lastBackupAt` is the last
+The built-in [watchdog](/docs/self-hosting/observability#watchdog-alerts) alerts
+on this report for you: MongoDB down, `ok: false`, a stale or missing waker, a
+provisioning backlog, usage stuck on the way to Polar, and a stale
+`state.lastBackupAt` (the last
 [platform backup](/docs/self-hosting/disaster-recovery#platform-backups) of the
-Alchemy state. The API's evlog events are shipped off the VM when `EVLOG_*` is set.
+Alchemy state). Watch `agents.unreachable` on the
+[metrics](/docs/self-hosting/observability#metrics) dashboard, and monitor
+`/health/ready` from outside, since the watchdog can't report its own outage. The
+API's evlog events are shipped off the VM when
+[`LOG_DRAIN`](/docs/self-hosting/observability#log-drains) is set.
 
 ## Releases and graceful drain
 

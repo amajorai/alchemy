@@ -96,6 +96,10 @@ After it finishes, `https://app.example.com` serves the web app and
 2. Copied from your deploy environment: `DATABASE_URL`, `BETTER_AUTH_SECRET`,
    `GOOGLE_GENERATIVE_AI_API_KEY`, `ALCHEMY_STATE*`, `WAKER_TOKEN`, and every `POLAR_*`,
    `BETTER_AUTH_*`, `BILLING_*`, `PROVISIONER_*`, `GS_*`, `AI_*` and `EVLOG_*` variable.
+   v6 adds the [observability](/docs/self-hosting/observability) variables
+   `LOG_DRAIN`, `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `AXIOM_*`, `SENTRY_*`,
+   `METRICS_TOKEN` and `OPS_ALERT_WEBHOOK_URL`, and sets `WAKER_LOCATIONS` from the
+   wakers it deploys.
    v4 adds the optional `BACKUP_S3_*` ([offsite backups](/docs/self-hosting/offsite-backups)),
    `CF_API_KEY`, `TURNSTILE_SECRET_KEY`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (also
    passed to the web build), `ADMIN_EMAILS`, `ADMIN_TOKEN`, `TRIAL_ENABLED` and
@@ -116,6 +120,19 @@ Add these repository or environment secrets: `HCLOUD_TOKEN`, `ALCHEMY_STATE_URL`
 `DATABASE_URL`, `BETTER_AUTH_SECRET`, `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`,
 `POLAR_PRODUCTS`, `GOOGLE_GENERATIVE_AI_API_KEY` and `PLATFORM_GIT_TOKEN`, plus
 variables for `PLATFORM_DOMAIN`, `PLATFORM_REPO_URL` and similar.
+
+Since v6 the workflow also passes these optional
+[observability](/docs/self-hosting/observability) inputs to the API when set:
+
+| Kind | Names |
+| --- | --- |
+| Secrets | `OTEL_EXPORTER_OTLP_HEADERS`, `AXIOM_TOKEN`, `SENTRY_DSN`, `METRICS_TOKEN`, `OPS_ALERT_WEBHOOK_URL` |
+| Variables | `LOG_DRAIN`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `AXIOM_DATASET`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE` (defaults to the deployed commit), `WAKER_LOCATIONS` |
+
+`WAKER_LOCATIONS` is normally derived from the wakers the stack deploys; set the
+variable only to override it. The scheduled Hetzner checks
+(`platform-scheduled.yml`) need a `platform` environment with a read-only
+`HCLOUD_TOKEN`; see [Hetzner checks in CI](/docs/self-hosting/observability#hetzner-checks-in-ci).
 
 <Callout type="warn" title="State must be shared">
   If the platform is deployed from CI with Postgres state, set the same

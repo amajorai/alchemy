@@ -23,6 +23,7 @@ import { createAgentHooks } from "../src/tunnel/agent-hooks";
 import { TunnelHub } from "../src/tunnel/hub";
 import { createTunnelRoutes } from "../src/tunnel/route";
 import { mongoTest, startTestMongo, type TestMongo } from "./helpers/mongo";
+import { waitFor } from "./helpers/wait";
 
 let mongo: TestMongo | null = null;
 
@@ -359,7 +360,18 @@ describe("agent tunnel over a real WebSocket (mongo)", () => {
 						type: "event",
 					})
 				);
-				await Bun.sleep(300);
+				await waitFor(() => bus.consoleTail(serverId).includes("hello"), {
+					message: "the console line",
+				});
+				await waitFor(() => queue.hasPendingJob(serverId, ["hibernate"]), {
+					message: "the idle hibernate",
+				});
+				await waitFor(
+					() => seen.includes("console") && seen.includes("server"),
+					{
+						message: "the socket frames",
+					}
+				);
 				expect(bus.consoleTail(serverId)).toEqual(["old line", "hello"]);
 				expect(seen).toContain("console");
 				expect(seen).toContain("server");
@@ -371,7 +383,13 @@ describe("agent tunnel over a real WebSocket (mongo)", () => {
 				expect(await queue.hasPendingJob(serverId, ["hibernate"])).toBe(true);
 
 				ws.close();
-				await Bun.sleep(300);
+				await waitFor(
+					async () =>
+						!hub.isConnected(serverId) &&
+						(await GameServer.findById(serverId).lean())?.agentConnected ===
+							false,
+					{ message: "the agent disconnect to persist" }
+				);
 				const after = await GameServer.findById(serverId).lean();
 				expect(after?.agentConnected).toBe(false);
 				expect(hub.isConnected(serverId)).toBe(false);

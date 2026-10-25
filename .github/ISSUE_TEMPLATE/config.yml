@@ -1,0 +1,7 @@
+# Security vulnerabilities are never reported in public issues: the contact
+# link sends reporters to SECURITY.md (private disclosure).
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/titantf/alchemy/blob/main/SECURITY.md
+    about: Please report vulnerabilities privately as described in SECURITY.md, not in a public issue.

@@ -430,9 +430,22 @@ const DEFAULT_DOCS_PORT = 4000;
 const PORT_NUMBER = /^[1-9]\d{1,4}$/;
 
 /**
+ * v6 OBS-2: the API's Prometheus endpoint (`METRICS_PATH` in
+ * `@alchemy/shared/observability`; not imported so the supervisor bundle
+ * stays free of the shared contract and zod).
+ */
+export const CADDY_METRICS_PATH = "/internal/metrics";
+
+/**
  * The Caddyfile: TLS for app.<domain> (web, :3000), api.<domain> (API,
  * :3001, unbuffered for WebSockets/SSE) and, with PLATFORM_DOCS_HOST, the
  * docs site (v5 B8, PLATFORM_DOCS_PORT, default 4000). Pure.
+ *
+ * v6 OBS-2: on the API host, {@link CADDY_METRICS_PATH} is only forwarded
+ * with an `Authorization: Bearer …` header; without one Caddy answers 404
+ * itself, so the endpoint is never public even if the API's own
+ * `METRICS_TOKEN` check were misconfigured. The API still compares the
+ * bearer (constant time) and answers 404 when `METRICS_TOKEN` is unset.
  */
 export const renderCaddyfile = (input: {
 	readonly acmeEmail?: string | undefined;
@@ -469,6 +482,11 @@ ${input.docsHost} {
 
 ${input.apiHost} {
 \tencode zstd gzip
+\t@metricsWithoutBearer {
+\t\tpath ${CADDY_METRICS_PATH} ${CADDY_METRICS_PATH}/*
+\t\tnot header Authorization "Bearer *"
+\t}
+\trespond @metricsWithoutBearer 404
 \treverse_proxy 127.0.0.1:${API_PORT} {
 \t\tflush_interval -1
 \t}

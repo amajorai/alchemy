@@ -90,6 +90,8 @@ export class GameManager {
 	private installAbort: AbortController | null = null;
 	private startedPattern: RegExp | null = null;
 	private shuttingDown = false;
+	/** v6 M1: the host is about to be deleted (`host.prepareShutdown`). */
+	private hostShutdown = false;
 	/** The current run printed the game's EULA refusal (v5 B7). */
 	private sawEulaRefusal = false;
 	/** The current run reached `running`. */
@@ -123,6 +125,11 @@ export class GameManager {
 
 	get isRunning(): boolean {
 		return this.handle !== null;
+	}
+
+	/** A crash restart is scheduled. */
+	get restartPending(): boolean {
+		return this.restartTimer !== null;
 	}
 
 	/** Whether the game is stopped because its EULA is not accepted (v5 B7). */
@@ -250,7 +257,13 @@ export class GameManager {
 			await this.persist();
 		});
 		if (
-			!(this.handle || this.gaveUp || this.restartTimer || this.eulaBlocked) &&
+			!(
+				this.handle ||
+				this.gaveUp ||
+				this.restartTimer ||
+				this.eulaBlocked ||
+				this.hostShutdown
+			) &&
 			this._state !== "installing" &&
 			this.shouldAutoStart()
 		) {
@@ -330,7 +343,7 @@ export class GameManager {
 		}
 		this.console.flush();
 		this.removePidFile();
-		if (this.expectingExit || this.shuttingDown) {
+		if (this.expectingExit || this.shuttingDown || this.hostShutdown) {
 			this.expectingExit = false;
 			this.systemLine("Server stopped.");
 			this.setState("stopped");
@@ -389,7 +402,7 @@ export class GameManager {
 		if (this.handle) {
 			return;
 		}
-		if (this.shuttingDown) {
+		if (this.shuttingDown || this.hostShutdown) {
 			throw new AgentError("busy", "Agent is shutting down");
 		}
 		this.cancelPendingRestart();
@@ -611,6 +624,31 @@ export class GameManager {
 		}));
 		const limit = (this._config?.memoryLimitMb ?? 0) * 1024 * 1024;
 		return { ...usage, memoryLimitBytes: limit || usage.memoryLimitBytes };
+	}
+
+	/**
+	 * v6 M1 `host.prepareShutdown`: stop the game gracefully exactly as
+	 * `power.stop` does, and refuse starts and crash restarts until
+	 * {@link resumeAfterHostShutdown}. Returns whether the game was running.
+	 */
+	async prepareHostShutdown(): Promise<boolean> {
+		this.hostShutdown = true;
+		this.cancelPendingRestart();
+		this.installAbort?.abort();
+		const wasRunning = await this.lock.run(async () => {
+			const running = this.handle !== null;
+			this.markUserIntent(false);
+			await this.persist();
+			await this.doStop();
+			return running;
+		});
+		this.console.flush();
+		return wasRunning;
+	}
+
+	/** v6 M1 `host.cancelShutdown`: accept starts again; the game stays stopped. */
+	resumeAfterHostShutdown(): void {
+		this.hostShutdown = false;
 	}
 
 	/** Graceful shutdown: stop the game with its stop command. */

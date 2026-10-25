@@ -44,6 +44,20 @@ export async function currentSession(
 }
 
 /**
+ * The signed-in user per the database, bypassing Better Auth's 5-minute
+ * session cookie cache: use it to check that a session was revoked.
+ */
+export async function freshSession(
+	api: Api
+): Promise<z.infer<typeof SessionSchema>> {
+	const response = await api.get(
+		"/api/auth/get-session?disableCookieCache=true"
+	);
+	expect(response.status, JSON.stringify(response.json)).toBe(200);
+	return SessionSchema.parse(response.json);
+}
+
+/**
  * Open the verification link from the mail sink in `api`'s cookie jar;
  * Better Auth signs the user in (autoSignInAfterVerification).
  */

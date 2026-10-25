@@ -452,12 +452,18 @@ export function createServerRoutes(deps: AppDeps) {
 
 	/** Additive: activity feed (with the acting user resolved, F5). */
 	app.get("/:id/activity", async (c) => {
-		const { serverId } = await serverFor(c, null);
+		const { access, serverId } = await serverFor(c, null);
 		const { limit } = readQuery(
 			c,
 			z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) })
 		);
-		return c.json({ activity: await listActivity(serverId, limit) });
+		// v6 L8: IP and user agent only for the owner and the actor themselves.
+		return c.json({
+			activity: await listActivity(serverId, limit, {
+				isOwner: access.role === "owner",
+				userId: c.var.user.id,
+			}),
+		});
 	});
 
 	/** F6: change the plan (billing + hibernate/wake onto the new server type). */

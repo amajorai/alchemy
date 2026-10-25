@@ -14,6 +14,7 @@ import {
 import { Button } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
 import {
+	Activity,
 	AlertTriangle,
 	CloudOff,
 	CreditCard,
@@ -31,6 +32,7 @@ import {
 import type { Route } from "next";
 import Link from "next/link";
 import { type ReactNode, useCallback } from "react";
+import { StatusLink } from "@/components/status/status-link";
 import { READY_IN } from "@/lib/copy";
 import { formatRelativeTime } from "@/lib/format";
 import { diskBannerView } from "@/lib/panel/live-state";
@@ -53,6 +55,15 @@ function HelpLink() {
 			variant="ghost"
 		>
 			<LifeBuoy /> Get help
+		</Button>
+	);
+}
+
+/** v6 M16: is it us? The platform status page from failure and offline screens. */
+function PlatformStatusLink() {
+	return (
+		<Button nativeButton={false} render={<StatusLink />} variant="ghost">
+			<Activity /> Platform status
 		</Button>
 	);
 }
@@ -381,6 +392,7 @@ export function ErrorScreen() {
 						Open settings
 					</Button>
 					<HelpLink />
+					<PlatformStatusLink />
 				</>
 			}
 			icon={<ServerCrash className="size-6" />}
@@ -444,6 +456,7 @@ export function UnreachableScreen() {
 					</Button>
 					{canRedeploy ? <RetryDeployButton /> : null}
 					<HelpLink />
+					<PlatformStatusLink />
 				</>
 			}
 			icon={<WifiOff className="size-6" />}

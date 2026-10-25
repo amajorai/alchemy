@@ -3,11 +3,13 @@
 import { Button } from "@alchemy/ui/components/button";
 import { useForm } from "@tanstack/react-form";
 import type { Route } from "next";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import z from "zod";
 
+import { needsTwoFactor, twoFactorPath } from "@/lib/account-security";
 import { authClient } from "@/lib/auth-client";
 import { authErrorMessage, firstInvalidField } from "@/lib/auth-form";
 import { routes } from "@/lib/routes";
@@ -52,7 +54,12 @@ export default function SignInForm({
 					onError: (error) => {
 						setFormError(authErrorMessage(error.error));
 					},
-					onSuccess: () => {
+					onSuccess: (context) => {
+						// v6 L8: accounts with 2FA get a challenge instead of a session.
+						if (needsTwoFactor(context.data)) {
+							router.push(twoFactorPath(redirectTo));
+							return;
+						}
 						router.push(redirectTo);
 						toast.success("Signed in");
 					},
@@ -111,6 +118,14 @@ export default function SignInForm({
 						/>
 					)}
 				</form.Field>
+				<div className="-mt-2 flex justify-end">
+					<Link
+						className="rounded-sm text-muted-foreground text-xs outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+						href={routes.forgotPassword}
+					>
+						Forgot password?
+					</Link>
+				</div>
 				<FormError message={formError} />
 				<form.Subscribe selector={submitSelector}>
 					{({ canSubmit, isSubmitting }) => (

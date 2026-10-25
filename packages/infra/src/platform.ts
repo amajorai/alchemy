@@ -16,6 +16,13 @@
  * All inputs come from process.env at deploy time — see README.md.
  */
 import { parseBackupS3Config } from "@alchemy/shared/backups-offsite";
+import {
+	LOG_DRAIN_ENV,
+	LOG_DRAIN_OPTIONAL_ENV,
+	LOG_DRAIN_REQUIRED_ENV,
+	METRICS_TOKEN_ENV,
+	parseLogDrains,
+} from "@alchemy/shared/observability";
 import type { LocationId, NetworkZone } from "@alchemy/shared/plans";
 import {
 	LAUNCH_WAKER_NETWORK_ZONES,
@@ -66,6 +73,24 @@ export const PLATFORM_STACK_NAME = "Platform";
 const LIST_SEPARATOR = /[,\n]/;
 const ANYWHERE = ["0.0.0.0/0", "::/0"];
 
+/** v6 OBS-2/3: locations that must have a polling waker (comma list). */
+export const WAKER_LOCATIONS_ENV = "WAKER_LOCATIONS";
+
+/**
+ * v6 OBS-1/2/3: the drain selector and every evlog drain variable
+ * (`@alchemy/shared/observability`), the `/internal/metrics` bearer and the
+ * operator alert webhook. Each is optional; unset = that feature is off.
+ */
+export const OBSERVABILITY_PASSTHROUGH: readonly string[] = [
+	...new Set([
+		LOG_DRAIN_ENV.drain,
+		...Object.values(LOG_DRAIN_REQUIRED_ENV).flat(),
+		...Object.values(LOG_DRAIN_OPTIONAL_ENV).flat(),
+		METRICS_TOKEN_ENV,
+		LOG_DRAIN_ENV.opsAlertWebhook,
+	]),
+];
+
 /** Variables copied verbatim from the deploy environment into the API env. */
 const API_PASSTHROUGH = [
 	"DATABASE_URL",
@@ -106,6 +131,11 @@ const API_PASSTHROUGH = [
 	"AUTH_COOKIE_SAME_SITE",
 	"AGENT_IP_BINDING",
 	"WAKER_SERVER_IDS",
+	// v6 OBS-1/2/3: log drains + error tracking, the metrics bearer and the
+	// watchdog's webhook. WAKER_LOCATIONS is derived from the deployed wakers
+	// ({@link wakerLocationsEnv}); an explicit value wins.
+	...OBSERVABILITY_PASSTHROUGH,
+	WAKER_LOCATIONS_ENV,
 ];
 /**
  * Variables the web app is built with when set (Next.js inlines
@@ -123,6 +153,9 @@ export const WEB_PASSTHROUGH = [
 	"LEGAL_JURISDICTION",
 	"LEGAL_CONTACT_EMAIL",
 	"LEGAL_EFFECTIVE_DATE",
+	// v6 OPS-2: security.txt Contact (falls back to SUPPORT_EMAIL, then the API catalog).
+	"SECURITY_CONTACT_EMAIL",
+	"SUPPORT_EMAIL",
 ] as const;
 /** Variables the docs site is built with when set. */
 export const DOCS_PASSTHROUGH = [
@@ -296,7 +329,81 @@ export const collectApiEnv = (
 			{ cause: error }
 		);
 	}
+	// v6 OBS-1: the production API refuses to boot with an unknown drain or
+	// a drain whose required variables are missing; fail the plan instead.
+	const drains = parseLogDrains(apiEnv);
+	const drainErrors = [
+		...drains.unknown.map(
+			(name) =>
+				`${LOG_DRAIN_ENV.drain}: unknown drain "${name}" (expected ${Object.keys(LOG_DRAIN_REQUIRED_ENV).join(", ")})`
+		),
+		...drains.missing.map(
+			(entry) =>
+				`${LOG_DRAIN_ENV.drain}: the ${entry.kind} drain needs ${entry.env}`
+		),
+	];
+	if (drainErrors.length > 0) {
+		throw new Error(`Platform stack: ${drainErrors.join("; ")}`);
+	}
 	return apiEnv;
+};
+
+/**
+ * v6 OBS-2/3: `WAKER_LOCATIONS` of the API, the comma list of the locations
+ * that run a waker (whichever stack deploys them), so the watchdog alerts
+ * when one of them stops polling. An explicit value (passthrough or
+ * `PLATFORM_API_ENV_WAKER_LOCATIONS`) wins; no wakers = unset.
+ */
+export const wakerLocationsEnv = (
+	apiEnv: Readonly<Record<string, string | undefined>>,
+	wakers: WakerInputs
+): Record<string, string> => {
+	if (apiEnv[WAKER_LOCATIONS_ENV]?.trim() || wakers.nodes.length === 0) {
+		return {};
+	}
+	return {
+		[WAKER_LOCATIONS_ENV]: wakers.nodes.map((node) => node.location).join(","),
+	};
+};
+
+/** Minimum length of `METRICS_TOKEN` before the plan warns. */
+const MIN_METRICS_TOKEN_LENGTH = 32;
+
+/**
+ * v6 plan-time warnings about observability: no log drain (logs only in
+ * the control VM's journal), no metrics token, nobody to receive watchdog
+ * alerts, or a short metrics bearer.
+ */
+export const observabilityWarnings = (
+	apiEnv: Readonly<Record<string, string | undefined>>
+): string[] => {
+	const warnings: string[] = [];
+	if (!apiEnv[LOG_DRAIN_ENV.drain]?.trim()) {
+		warnings.push(
+			`${LOG_DRAIN_ENV.drain} is not set: production logs stay in the control VM's journal and errors are not tracked. Set ${LOG_DRAIN_ENV.drain} (otlp, axiom and/or sentry) with the drain's variables.`
+		);
+	}
+	const metricsToken = apiEnv[METRICS_TOKEN_ENV]?.trim();
+	if (!metricsToken) {
+		warnings.push(
+			`${METRICS_TOKEN_ENV} is not set: /internal/metrics answers 404 and nothing can scrape the platform metrics.`
+		);
+	} else if (metricsToken.length < MIN_METRICS_TOKEN_LENGTH) {
+		warnings.push(
+			`${METRICS_TOKEN_ENV} is shorter than ${MIN_METRICS_TOKEN_LENGTH} characters: use a long random bearer (openssl rand -hex 32).`
+		);
+	}
+	if (
+		!(
+			apiEnv[LOG_DRAIN_ENV.opsAlertWebhook]?.trim() ||
+			apiEnv.ADMIN_EMAILS?.trim()
+		)
+	) {
+		warnings.push(
+			`Neither ${LOG_DRAIN_ENV.opsAlertWebhook} nor ADMIN_EMAILS is set: platform watchdog alerts (stale wakers, backlogs, state backups) reach nobody.`
+		);
+	}
+	return warnings;
 };
 
 /**
@@ -444,10 +551,14 @@ export const readPlatformInputs = (
 	if (!Number.isInteger(stateVolumeGb) || stateVolumeGb < 10) {
 		throw new Error("PLATFORM_STATE_VOLUME_GB must be an integer >= 10");
 	}
-	const apiEnv = collectApiEnv(env, { apiHost, appHost });
+	const wakers = readWakerInputs(env);
+	const collectedApiEnv = collectApiEnv(env, { apiHost, appHost });
+	const apiEnv = {
+		...collectedApiEnv,
+		...wakerLocationsEnv(collectedApiEnv, wakers),
+	};
 	const backup = readBackupInputs(env);
 	const docsHost = optional(env, "PLATFORM_DOCS_HOST")?.toLowerCase();
-	const wakers = readWakerInputs(env);
 	const wakersHere = platformOwnsWakers(env);
 	return {
 		acmeEmail: optional(env, "PLATFORM_ACME_EMAIL"),
@@ -480,6 +591,7 @@ export const readPlatformInputs = (
 		warnings: [
 			...platformWarnings(env, backup),
 			...launchWarnings(env, { docsHost, wakers }),
+			...observabilityWarnings(apiEnv),
 			...(wakers.nodes.length > 0 && !wakersHere
 				? [
 						"PLATFORM_WAKER_LOCATIONS: the wakers are deployed by the CustomerBase stack (customer project, PROVISIONER_HCLOUD_TOKEN), because a Floating IP can only be assigned to a server of its own project. This stack no longer declares them; a waker it declared before is removed. Deploy CustomerBase with the waker variables.",

@@ -267,11 +267,14 @@ describe("agent integration (process runtime + fake game)", () => {
 			"sftp",
 			"agent-health",
 			"agent-requests",
+			"prepare-shutdown",
 		]);
 		// Unbundled agents have no build id.
 		expect(hello.type === "hello" && hello.buildId).toBeUndefined();
 		// Process runtime: the egress policy cannot be checked.
 		expect(hello.type === "hello" && hello.egress).toBe("unknown");
+		// v6 H1: SNAT cannot be checked either.
+		expect(hello.type === "hello" && hello.snat).toBe("unknown");
 		expect(cp.authHeaders[0]).toEqual({
 			auth: `Bearer ${TOKEN}`,
 			id: SERVER_ID,
@@ -491,6 +494,7 @@ describe("agent integration (process runtime + fake game)", () => {
 			path: "plugins/hello.txt",
 		});
 		await cp.rpc("fs.writeText", { content: "new", path: "after-backup.txt" });
+		const runningBeforeRestore = cp.messages.filter(isState("running")).length;
 		const restored = await cp.rpc("backup.restore", { id: backupId }, 40_000);
 		expect(restored.ok).toBe(true);
 		expect(await Bun.file(join(dataDir, "plugins/hello.txt")).text()).toBe(
@@ -505,7 +509,14 @@ describe("agent integration (process runtime + fake game)", () => {
 				(b) => b.status
 			)
 		).toEqual(["ready"]);
-		await cp.waitFor(isState("running"), 20_000);
+		// The restore restarts the game: wait for that run to be up (not an
+		// earlier `running`), or the simulated crash below lands in `starting`.
+		await cp.waitFor(
+			(m) =>
+				isState("running")(m) &&
+				cp.messages.filter(isState("running")).length > runningBeforeRestore,
+			20_000
+		);
 
 		// Tunnel drop -> agent reconnects and says hello again.
 		const hellos = cp.messages.filter((m) => m.type === "hello").length;
@@ -651,4 +662,71 @@ describe("agent integration (process runtime + fake game)", () => {
 		const after = await cp.rpc("sftp.status", {});
 		expect(after.result).toMatchObject({ listening: false });
 	}, 60_000);
+
+	test("v6: prepareShutdown stops the game, refuses mutations and cancels", async () => {
+		const { cp, gamePort } = await launch();
+		await cp.waitFor((m) => m.type === "hello");
+		cp.send({
+			config: gameConfig(gamePort),
+			protocolVersion: 1,
+			type: "welcome",
+		});
+		await cp.waitFor(isState("running"), 20_000);
+
+		const prepared = await cp.rpc(
+			"host.prepareShutdown",
+			{ reason: "hibernate" },
+			60_000
+		);
+		expect(prepared.ok).toBe(true);
+		// Process runtime: stopped and synced, never unmounted.
+		expect(prepared.result).toMatchObject({
+			ok: true,
+			stoppedGame: true,
+			synced: true,
+			unmounted: false,
+		});
+		await cp.waitFor(isState("stopped"));
+		expect(cp.consoleText()).toContain("Stopping server...");
+
+		for (const [method, params] of [
+			["power.start", {}],
+			["console.command", { command: "list" }],
+			["fs.writeText", { content: "x", path: "late.txt" }],
+			["backup.list", {}],
+		] as const) {
+			const refused = await cp.rpc(method, params);
+			expect(refused.error?.code).toBe("busy");
+		}
+		expect((await cp.rpc("status.get", {})).result).toMatchObject({
+			state: "stopped",
+		});
+		expect((await cp.rpc("fs.list", { path: "" })).ok).toBe(true);
+
+		// Idempotent: the same shape again, the game still counted as stopped.
+		const again = await cp.rpc("host.prepareShutdown", {
+			reason: "hibernate",
+			unmount: false,
+		});
+		expect(again.result).toMatchObject({
+			ok: true,
+			stoppedGame: true,
+			unmounted: false,
+		});
+
+		const cancelled = await cp.rpc("host.cancelShutdown", {});
+		expect(cancelled.result).toEqual({ ok: true, remounted: false });
+		// The game stays stopped until the control plane starts it.
+		expect((await cp.rpc("status.get", {})).result).toMatchObject({
+			state: "stopped",
+		});
+		const written = await cp.rpc("fs.writeText", {
+			content: "x",
+			path: "late.txt",
+		});
+		expect(written.ok).toBe(true);
+		const started = await cp.rpc("power.start", {});
+		expect(started.ok).toBe(true);
+		await cp.waitFor(isState("running"), 20_000, false);
+	}, 90_000);
 });

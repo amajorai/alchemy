@@ -11,6 +11,7 @@ import {
 	type NotificationKind,
 	type NotificationPayload,
 	SIGNATURE_HEADER,
+	slackMessageFromPayload,
 } from "@alchemy/shared/notifications";
 
 import type { EmailTransport } from "../lib/email";
@@ -20,19 +21,29 @@ import {
 	isPrivateAddress,
 	resolveHost,
 } from "../lib/public-host";
-import { discordBody, notificationEmail } from "./render";
+import { discordBody, notificationEmail, panelUrl } from "./render";
 
 const USER_AGENT = "AlchemyGameCloud-Notifications/1";
 const DEFAULT_RETRY_AFTER_MS = 30_000;
 const MAX_RETRY_AFTER_MS = 15 * 60_000;
 const HTTP_TOO_MANY_REQUESTS = 429;
 
-/** A failed delivery; `retryAfterMs` set for rate limits (not counted as a channel failure). */
+/**
+ * A failed delivery; `retryAfterMs` set for rate limits (not counted as a
+ * channel failure). `permanent` (v6 F1): the destination is gone for good
+ * (a deleted Slack webhook), so the channel is disabled at once.
+ */
 export class DeliveryError extends Error {
+	readonly permanent: boolean;
 	readonly retryAfterMs: number | null;
-	constructor(message: string, retryAfterMs: number | null = null) {
+	constructor(
+		message: string,
+		retryAfterMs: number | null = null,
+		options: { permanent?: boolean } = {}
+	) {
 		super(message);
 		this.name = "DeliveryError";
+		this.permanent = options.permanent === true;
 		this.retryAfterMs = retryAfterMs;
 	}
 }
@@ -69,9 +80,14 @@ export interface DeliveryTarget {
 }
 
 interface PostResult {
+	/** The first bytes of the response body (only read when asked for). */
+	body: string;
 	retryAfter: string | null;
 	status: number;
 }
+
+/** Response bytes kept for Slack's status words (`ok`, `no_service`, …). */
+const RESPONSE_PEEK_BYTES = 256;
 
 /** Raised by the pinned lookup; its message is ours and safe to show. */
 class BlockedDestinationError extends Error {
@@ -173,7 +189,8 @@ function pinnedPost(
 	resolver: HostResolver,
 	url: string,
 	body: string,
-	headers: Record<string, string>
+	headers: Record<string, string>,
+	peek: boolean
 ): Promise<PostResult> {
 	return new Promise((resolve, reject) => {
 		const request = httpsRequest(
@@ -184,14 +201,31 @@ function pinnedPost(
 				method: "POST",
 			},
 			(response) => {
-				clearTimeout(deadline);
-				// The body is never echoed back; drain it so the socket closes.
-				response.resume();
 				const retryAfter = response.headers["retry-after"];
-				resolve({
-					retryAfter: typeof retryAfter === "string" ? retryAfter : null,
-					status: response.statusCode ?? 0,
+				const status = response.statusCode ?? 0;
+				const finish = (received: string) => {
+					clearTimeout(deadline);
+					resolve({
+						body: received,
+						retryAfter: typeof retryAfter === "string" ? retryAfter : null,
+						status,
+					});
+				};
+				if (!peek) {
+					// The body is never echoed back; drain it so the socket closes.
+					response.resume();
+					finish("");
+					return;
+				}
+				let text = "";
+				response.setEncoding("utf8");
+				response.on("data", (chunk: string) => {
+					if (text.length < RESPONSE_PEEK_BYTES) {
+						text += chunk.slice(0, RESPONSE_PEEK_BYTES - text.length);
+					}
 				});
+				response.on("end", () => finish(text));
+				response.on("error", () => finish(text));
 			}
 		);
 		const deadline = setTimeout(() => {
@@ -209,7 +243,8 @@ async function fetchPost(
 	fetchImpl: typeof fetch,
 	url: string,
 	body: string,
-	headers: Record<string, string>
+	headers: Record<string, string>,
+	peek: boolean
 ): Promise<PostResult> {
 	const response = await fetchImpl(url, {
 		body,
@@ -219,8 +254,17 @@ async function fetchPost(
 		redirect: "manual",
 		signal: AbortSignal.timeout(NOTIFICATION_DELIVERY_TIMEOUT_MS),
 	});
-	await response.body?.cancel().catch(() => undefined);
+	let text = "";
+	if (peek) {
+		text = (await response.text().catch(() => "")).slice(
+			0,
+			RESPONSE_PEEK_BYTES
+		);
+	} else {
+		await response.body?.cancel().catch(() => undefined);
+	}
 	return {
+		body: text,
 		retryAfter: response.headers.get("retry-after"),
 		status: response.status,
 	};
@@ -229,12 +273,66 @@ async function fetchPost(
 const HTTP_OK_MIN = 200;
 const HTTP_OK_MAX = 299;
 
+/** How a destination's answer is judged (v6 F1: Slack is stricter). */
+type ResponseCheck = (result: PostResult) => void;
+
+const HTTP_OK = 200;
+const HTTP_NOT_FOUND = 404;
+const HTTP_GONE = 410;
+const SLACK_NO_SERVICE = "no_service";
+const WHITESPACE = /\s/;
+
+/** Any 2xx is a delivery (Discord answers 204, webhooks vary). */
+const acceptAny2xx: ResponseCheck = (result) => {
+	if (result.status >= HTTP_OK_MIN && result.status <= HTTP_OK_MAX) {
+		return;
+	}
+	throw httpFailure(result);
+};
+
+/**
+ * v6 F1: a Slack incoming webhook answers 200 `ok`; anything else failed.
+ * A deleted webhook (404 `no_service`) or a removed channel or app (410)
+ * never recovers, so those disable the channel at once.
+ */
+export const acceptSlack: ResponseCheck = (result) => {
+	if (result.status === HTTP_OK) {
+		return;
+	}
+	const word = result.body.trim().split(WHITESPACE)[0] ?? "";
+	if (
+		result.status === HTTP_GONE ||
+		(result.status === HTTP_NOT_FOUND && word === SLACK_NO_SERVICE)
+	) {
+		throw new DeliveryError(
+			`Slack rejected the webhook for good (HTTP ${result.status}${word ? ` ${word}` : ""}); create a new one`,
+			null,
+			{ permanent: true }
+		);
+	}
+	throw httpFailure(result);
+};
+
+function httpFailure(result: PostResult): DeliveryError {
+	if (result.status === HTTP_TOO_MANY_REQUESTS) {
+		return new DeliveryError(
+			"Rate limited (429)",
+			parseRetryAfter(result.retryAfter)
+		);
+	}
+	// The response body is not echoed: it would turn the channel's error
+	// into an oracle for whatever answers at the destination.
+	return new DeliveryError(`HTTP ${result.status}`);
+}
+
 async function postJson(
 	deps: DeliveryDeps,
 	url: string,
 	body: string,
-	headers: Record<string, string>
+	headers: Record<string, string>,
+	check: ResponseCheck = acceptAny2xx
 ): Promise<void> {
+	const peek = check !== acceptAny2xx;
 	const resolver = deps.resolveHost ?? resolveHost;
 	if (!deps.allowPrivateHosts) {
 		try {
@@ -255,23 +353,12 @@ async function postJson(
 		const plainFetch =
 			deps.fetch ?? (deps.allowPrivateHosts ? globalThis.fetch : undefined);
 		result = plainFetch
-			? await fetchPost(plainFetch, url, body, allHeaders)
-			: await pinnedPost(resolver, url, body, allHeaders);
+			? await fetchPost(plainFetch, url, body, allHeaders, peek)
+			: await pinnedPost(resolver, url, body, allHeaders, peek);
 	} catch (error) {
 		throw new DeliveryError(requestFailure(error));
 	}
-	if (result.status >= HTTP_OK_MIN && result.status <= HTTP_OK_MAX) {
-		return;
-	}
-	if (result.status === HTTP_TOO_MANY_REQUESTS) {
-		throw new DeliveryError(
-			"Rate limited (429)",
-			parseRetryAfter(result.retryAfter)
-		);
-	}
-	// The response body is not echoed: it would turn the channel's error
-	// into an oracle for whatever answers at the destination.
-	throw new DeliveryError(`HTTP ${result.status}`);
+	check(result);
 }
 
 /** Deliver one payload to one channel. Throws `DeliveryError` on failure. */
@@ -287,6 +374,20 @@ export async function deliver(
 				channel.target,
 				JSON.stringify(discordBody(payload, deps.webUrl)),
 				{}
+			);
+			return;
+		case "slack":
+			// v6 F1: Block Kit message; only HTTP 200 counts.
+			await postJson(
+				deps,
+				channel.target,
+				JSON.stringify(
+					slackMessageFromPayload(payload, {
+						panelUrl: panelUrl(deps.webUrl, payload.server.id),
+					})
+				),
+				{},
+				acceptSlack
 			);
 			return;
 		case "webhook": {

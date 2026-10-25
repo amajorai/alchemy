@@ -62,7 +62,7 @@ const BUN_CANDIDATES = [
  * Pinned Bun installer written by cloud-init (`BUN_INSTALLER_PATH` in
  * packages/infra/src/cloud-init.ts).
  */
-const BUN_INSTALLER = "/usr/local/sbin/alchemy-install-bun";
+export const BUN_INSTALLER = "/usr/local/sbin/alchemy-install-bun";
 /**
  * SIGKILL backstop after a stop signal. The agent's graceful stop (game stop
  * command, then SIGTERM/`docker stop`) takes up to ~60s.
@@ -80,8 +80,11 @@ export const EGRESS_UNIT = "alchemy-egress.service";
 const EGRESS_UNIT_FILE = `/etc/systemd/system/${EGRESS_UNIT}`;
 const UNIT_FROM_CGROUP = /\/([A-Za-z0-9:_.@-]+\.service)$/m;
 
-/** The agent's default state dir (`AGENT_STATE_DIR`, on the VM's root disk). */
-const DEFAULT_STATE_DIR = "/var/lib/alchemy-agent";
+/**
+ * The agent's default state dir (`AGENT_STATE_DIR`, on the VM's root disk;
+ * cloud-init creates it root-only).
+ */
+export const DEFAULT_STATE_DIR = "/var/lib/alchemy-agent";
 /**
  * Root-only directory on the Volume holding the agent state files that must
  * survive hibernation and VM replacement (v4 F9). The rest of the state dir

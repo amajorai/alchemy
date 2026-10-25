@@ -9,6 +9,7 @@ import {
 	AGENT_CONNECT_PATH,
 	AGENT_PROTOCOL_VERSION,
 	DISK_FULL_PERCENT,
+	GAME_NETWORK_SUBNET,
 	PLAYERS_POLL_INTERVAL_MS,
 } from "@alchemy/shared/protocol";
 import { BackupManager } from "./backups";
@@ -16,7 +17,7 @@ import { type AgentConfigShape as AgentConfig, tunnelUrl } from "./config";
 import { DiskMonitor } from "./disk";
 import { FileManager } from "./fs";
 import { GameManager } from "./game";
-import { checkEgress, HealthReporter } from "./health";
+import { checkEgress, checkSnat, HealthReporter, readSnatIpv4 } from "./health";
 import { createLogger, registerSecret, setLogLevel } from "./log";
 import { discoverPublicIps } from "./metadata";
 import { parseOwner } from "./owner";
@@ -27,6 +28,7 @@ import { DockerDriver } from "./runtime/docker";
 import { ProcessDriver } from "./runtime/process";
 import type { RuntimeDriver } from "./runtime/types";
 import { SftpServer } from "./sftp/server";
+import { HostShutdown } from "./shutdown";
 import { StatsCollector } from "./stats";
 import { Tunnel } from "./tunnel";
 import { UploadManager } from "./uploads";
@@ -58,6 +60,7 @@ export const ADVERTISED_FEATURES: readonly AgentFeature[] = [
 	"sftp",
 	"agent-health",
 	"agent-requests",
+	"prepare-shutdown",
 ];
 
 /**
@@ -196,10 +199,16 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 	const disk = new DiskMonitor({ dir: config.dataDir, emit });
 	// Late-bound: the SFTP listener follows `GameRuntimeConfig.sftp` (v4 F9).
 	let sftp: SftpServer | null = null;
-	const applySftp = (runtime: GameRuntimeConfig["sftp"]) =>
-		(sftp?.apply(runtime) ?? Promise.resolve()).catch((error) =>
+	// Late-bound (v6 M1): no listener while the host is shutting down.
+	let hostShutdown: HostShutdown | null = null;
+	const applySftp = (runtime: GameRuntimeConfig["sftp"]) => {
+		if (hostShutdown?.active) {
+			return Promise.resolve();
+		}
+		return (sftp?.apply(runtime) ?? Promise.resolve()).catch((error) =>
 			log.error("failed to apply the SFTP settings", error)
 		);
+	};
 	const game = new GameManager({
 		dataDir: config.dataDir,
 		driver,
@@ -217,7 +226,20 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		runtime: driver,
 	});
 	const owner = () => parseOwner(game.config?.fileOwner);
-	const files = new FileManager(config.dataDir, owner, { disk });
+	const files = new FileManager(config.dataDir, owner, {
+		disk,
+		// v6 L15: fs.pull never reaches this VM, its Floating IP or the game network.
+		pullGuard: {
+			blockedCidrs: [GAME_NETWORK_SUBNET],
+			selfAddresses: async () => {
+				const [ips, floating] = await Promise.all([
+					discoverPublicIps(config.metadataUrl),
+					readSnatIpv4().catch(() => null),
+				]);
+				return [ips.ipv4, ips.ipv6, floating];
+			},
+		},
+	});
 	const uploads = new UploadManager(files);
 	const backups = new BackupManager({
 		allowInsecureTransfers: config.allowInsecureBackupUrls,
@@ -281,12 +303,43 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 			const status = sftpServer.status();
 			return status.listening || game.config?.sftp?.enabled ? status : null;
 		},
+		snat: () => checkSnat({ runtime: config.runtime }),
 	});
 	const sftpAvailable = await sftpServer.init();
 	sftp = sftpServer;
 	const features = ADVERTISED_FEATURES.filter(
 		(feature) => feature !== "sftp" || sftpAvailable
 	);
+
+	const shutdown = new HostShutdown({
+		afterRemount: () => hardenDataVolume(config),
+		dataDir: config.dataDir,
+		resume: async () => {
+			game.resumeAfterHostShutdown();
+			health.start();
+			stats.start();
+			players.start();
+			uploads.startTempSweeper();
+			await applySftp(game.config?.sftp);
+			health.changed();
+		},
+		runtime: config.runtime,
+		stopGame: () => game.prepareHostShutdown(),
+		suspend: async () => {
+			players.stop();
+			stats.stop();
+			health.stop();
+			await Promise.all([
+				sftpServer
+					.close()
+					.catch((error) =>
+						log.warn("could not close the SFTP listener", error)
+					),
+				uploads.suspend(),
+			]);
+		},
+	});
+	hostShutdown = shutdown;
 
 	const ok = { ok: true } as const;
 	const handlers: RpcHandlers = {
@@ -322,6 +375,8 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"fs.writeText": (p) => files.writeText(p.path, p.content),
 		"game.reinstall": (p) =>
 			withGrace(game.reinstall(p.wipeData), "game.reinstall"),
+		"host.cancelShutdown": () => shutdown.cancel(),
+		"host.prepareShutdown": (p) => shutdown.prepare(p),
 		"players.list": () => players.list(),
 		"power.kill": async () => {
 			await game.kill();
@@ -343,6 +398,8 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 		"world.list": (p) => worlds.list(p.sizes),
 		"world.reset": (p) => worlds.reset(p.name, p.seed),
 	};
+	// v6 M1: mutating RPCs answer `busy` while the host is shutting down.
+	const guardedHandlers = shutdown.guard(handlers);
 
 	const handleMessage = (message: ControlToAgentMessage) => {
 		switch (message.type) {
@@ -366,7 +423,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 					.catch((error) => log.error("failed to apply welcome config", error));
 				return;
 			case "rpc":
-				dispatchRpc(handlers, message.method, message.params).then(
+				dispatchRpc(guardedHandlers, message.method, message.params).then(
 					(outcome) => {
 						tunnel?.send(
 							outcome.ok
@@ -408,6 +465,7 @@ export async function startAgent(config: AgentConfig): Promise<Agent> {
 				publicIpv4: ips.ipv4,
 				publicIpv6: ips.ipv6,
 				serverId: config.serverId,
+				snat: health.snat,
 				state: game.state,
 				type: "hello",
 			};

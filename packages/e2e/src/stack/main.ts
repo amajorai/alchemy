@@ -32,7 +32,12 @@ import {
 	WEB_URL,
 	webPort,
 } from "./config";
-import { apiValues, isolatedEnv, webValues } from "./env";
+import {
+	apiValues,
+	isolatedEnv,
+	productionBuildCommand,
+	webValues,
+} from "./env";
 import { type HookReceiver, startHookReceiver } from "./hook-receiver";
 import { type MailSink, startMailSink } from "./mail-sink";
 import { type RunningMongo, startMongo } from "./mongo";
@@ -164,7 +169,7 @@ async function startApi(
 async function startWeb(): Promise<void> {
 	if (WEB_MODE === "start" && !existsSync(join(webDir, ".next", "BUILD_ID"))) {
 		throw new Error(
-			`E2E_WEB_MODE=start needs a production build: NEXT_PUBLIC_SERVER_URL=${API_URL} bun run --cwd apps/web build`
+			`E2E_WEB_MODE=start needs a production build: ${productionBuildCommand()}`
 		);
 	}
 	const web = startProcess({

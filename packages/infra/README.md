@@ -31,7 +31,7 @@ dependency and `bun x` would download whatever version npm serves.
 | `src/waker-bundle.ts`, `src/waker-entry.ts` | Same for the waker daemon (`runWaker(loadWakerConfigFromEnv())`, `apps/waker`). |
 | `src/bun-bundle.ts` | Shared `Bun.build` helper of both bundles (defines, `ALCHEMY_BUNDLE_CACHE`, native addon stubs). |
 | `src/bundle-hash.ts` | Content hash of a bundle's sources; `agentBuildId()` (side-effect free). |
-| `src/cloud-init.ts` | First-boot scripts (Docker, Bun, egress policy, Floating IP, Caddy, …). |
+| `src/cloud-init.ts` | First-boot scripts (Docker, Bun, egress policy + SNAT, Floating IP, Caddy, …). |
 | `src/platform-paths.ts` | Layout of the control VM's state Volume (releases, `current`, shared state). |
 | `src/platform-backup.ts` | Control-plane backup config, systemd timers, `platform_meta` record. |
 | `src/migrate-state.ts` | Local → Postgres state copy (run by `scripts/migrate-state.ts`). |
@@ -116,8 +116,10 @@ Only when `GS_RUNNING=true`:
   labels `alchemy-game-cloud/{server-id,game,plan,slug}`, the Firewall, the SSH
   keys, the Volume, and cloud-init (`src/cloud-init.ts`): sshd hardening,
   `curl tar zip unzip jq`, Docker (see "Host hardening"), the container
-  egress policy, Bun (pinned zip), UDP buffer sysctls, the Floating IP on the
-  primary interface (netplan), and a detached `systemd-run` pre-pull of the
+  egress policy (with SNAT to the Floating IP, v6 H1), Bun (pinned zip), UDP
+  buffer sysctls, the Floating IP on the primary interface (`ip addr replace`
+  at once, plus a netplan file for later boots: v6 M2, below), and a
+  detached `systemd-run` pre-pull of the
   game image (pinned by digest). Changing user data replaces the VM
   (harmless — data lives on the Volume).
 - `Agent` Service (`apps/agent/src/service.ts`) — systemd unit `agent-…` with
@@ -154,8 +156,14 @@ which stays stable while its rules are updated in place.
 - `FloatingIp` + `FloatingIpAssignment` work today; the only OS work is adding
   the address to the interface, done by cloud-init. Docker's published ports
   (DNAT + conntrack) answer from the address the client used, so the game is
-  reachable on the Floating IP. Outbound traffic still leaves via the VM's own
-  IPv4 (irrelevant for game servers).
+  reachable on the Floating IP. v6 H1: outbound game traffic is source-NATed
+  to the Floating IP too (see "Host hardening"), so Steam and master servers
+  see the stable address.
+- v6 M2: cloud-init adds the address with `ip addr replace <ip>/32 dev
+  <iface>` (live, idempotent) and writes `/etc/netplan/60-alchemy-floating-ip.yaml`
+  (`renderer: networkd`) followed by `netplan generate` only. Applying netplan
+  on a booted system restarts systemd-networkd and drops every connection,
+  the agent tunnel included, so it is never done.
 - DNS alone would change the IPv4 on every wake (bookmarked IPs break, DNS
   caches lag). With `GS_DNS_ZONE` we get both: a stable name pointing at a
   stable IP whose record never changes across hibernation.
@@ -255,6 +263,11 @@ the same deploy. The plan must be available in `GS_LOCATION`
 
 ### The agent unit
 
+v6 M11: `test/boot-contract.test.ts` renders the VM's cloud-init and the
+agent's env file (Alchemy's `renderEnvFile`) for every game × plan × Static
+IP case and parses the env with the agent's own `parseAgentConfig`, so a
+drift between this stack and `apps/agent` fails CI instead of a VM boot.
+
 `Hetzner.Service` units run under **Node 26** (`/usr/bin/env node`). The agent
 uses Bun APIs, so `apps/agent/src/service.ts` is a launcher: at plan time
 `src/agent-bundle.ts` bundles `src/agent-entry.ts`
@@ -319,6 +332,15 @@ Nothing on a VM is installed by piping the network into a shell:
   replies to connections the host opened, so containers cannot reach the
   host's addresses (bridge gateway, public IPv4/IPv6, Floating IP, sshd).
   Drops are logged with the prefix `alchemy-egress drop:`.
+- **SNAT** (v6 H1, Static IP only): cloud-init writes
+  `ALCHEMY_SNAT_IPV4=<Floating IP>` to `/etc/alchemy/egress.env`, and
+  `alchemy-egress` rebuilds the `nat` chain `ALCHEMY-SNAT`
+  (`-s 172.30.0.0/16 ! -d 172.30.0.0/16 -j SNAT --to-source <ip>`, one
+  `iptables-restore` transaction) and keeps exactly one jump to it as the
+  first `POSTROUTING` rule, ahead of Docker's MASQUERADE. Without the key it
+  removes the chain and the jump. SNAT needs the Floating IP on an interface;
+  when it is not (or the rule fails) SNAT stays off without failing the
+  unit, and the agent reports `snat: "missing"` (`off` without the key).
 
 `GS_ALLOW_SMTP` and `GS_USERNS_REMAP` come from the stack env contract; the
 provisioner also forwards platform-wide defaults of both from its own env
@@ -449,9 +471,23 @@ deployed, Caddy serves the host, and the web gets
 `RESEND_API_KEY`, `EMAIL_FROM`, `SUPPORT_EMAIL`, `SUPPORT_DISCORD_URL`,
 `STATUS_PAGE_URL`, `LEGAL_*` and `HETZNER_LIMIT_*` pass through to the API;
 `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_DOCS_URL` and `LEGAL_*` to the web
-build. The plan warns while `RESEND_API_KEY`/`EMAIL_FROM` or the docs are
+build. `SECURITY_CONTACT_EMAIL` and `SUPPORT_EMAIL` also reach the web (v6
+OPS-2): `/.well-known/security.txt` lists `SECURITY_CONTACT_EMAIL`, falling
+back to `SUPPORT_EMAIL`, then the API catalog's support email. The plan warns while `RESEND_API_KEY`/`EMAIL_FROM` or the docs are
 missing, and refuses `E2E_*` / `NOTIFY_ALLOW_PRIVATE_HOSTS` on the API. It
 also checks that `GS_DNS_ZONE` exists in the customer project.
+
+v6 observability: `LOG_DRAIN` (comma list of `otlp`, `axiom`, `sentry`),
+the drain variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `AXIOM_TOKEN`,
+`AXIOM_DATASET`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`),
+`METRICS_TOKEN` and `OPS_ALERT_WEBHOOK_URL` pass through to the API. The
+plan fails on an unknown drain or a drain without its required variables
+(the production API would refuse to boot), and warns while no drain, no
+metrics token, or no alert receiver (`OPS_ALERT_WEBHOOK_URL` or
+`ADMIN_EMAILS`) is set. `WAKER_LOCATIONS` (the locations whose waker the
+watchdog expects to poll) is derived from `PLATFORM_WAKER_LOCATIONS`
+whichever stack deploys the wakers; an explicit `WAKER_LOCATIONS` wins.
 
 The supervisor (Node unit) on every (re)start:
 
@@ -461,7 +497,10 @@ The supervisor (Node unit) on every (re)start:
    its provisioner jobs (`alchemy deploy` is never killed mid-apply); the
    API is SIGKILLed 15 s before the timeout;
 2. writes `/etc/caddy/Caddyfile` (`app.<domain>` → :3000, `api.<domain>` →
-   :3001, automatic HTTPS) and reloads Caddy;
+   :3001, automatic HTTPS) and reloads Caddy. v6 OBS-2: on the API host
+   `/internal/metrics` is answered with 404 by Caddy itself unless the
+   request carries `Authorization: Bearer …` (the API then checks
+   `METRICS_TOKEN`, and answers 404 while it is unset);
 3. fetches `PLATFORM_REPO_URL@PLATFORM_REPO_REF` into `/mnt/platform/repo`,
    exports that commit to `/mnt/platform/releases/<sha>` (`git archive`),
    links `.alchemy` and `.alchemy-local` to `/mnt/platform/shared/`, runs
@@ -619,6 +658,13 @@ monitor.
 | `scripts/hetzner-preflight.ts` | v5 B3: `GET /v1/server_types` → every sellable plan × launch location without stock (with in-stock CPX wake fallbacks), the EU waker type, memory-table drift. Exits 1 on a plan with no EU stock at all, no waker type or drift (`--strict`: any sold-out pair). |
 | `scripts/launch-smoke.ts` | Runbook stage 3: creates ONE REAL server per game through the API (`SMOKE_API_URL`, `SMOKE_API_KEY` of an internal account, `SMOKE_CS2_GSLT`), probes it as a player, hibernates, checks the waker, wakes and deletes it. Refuses to run without `--confirm-real-servers`; never run in CI. |
 | `scripts/game-probes.ts` | Player-side status probes (Minecraft SLP, A2S, RakNet) used by the smoke test. |
+
+| `scripts/ops-alert-issue.sh` | v6: `<check> <exit-code> [log]` opens (or comments on) the `ops-alert` issue "ops-alert: <check> failing", or closes it on exit 0; used by `.github/workflows/platform-scheduled.yml` |
+
+`.github/workflows/platform-scheduled.yml` (v6) runs `hetzner-preflight`
+daily (04:37 UTC) and the live `check-unit-economics` weekly (Mondays 04:41
+UTC) with the `HCLOUD_TOKEN` secret of the `platform` environment (use a
+read-only token), plus on demand.
 
 They are type-checked and tested with this package (`tsconfig.json`
 includes `../../scripts`).

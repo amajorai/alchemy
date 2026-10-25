@@ -18,6 +18,17 @@
  * the Volume), but keep the output deterministic for a given input.
  */
 
+import {
+	EGRESS_ENV_PATH,
+	SNAT_CHAIN,
+	SNAT_ENV_KEY,
+} from "@alchemy/shared/fleet";
+import {
+	GAME_NETWORK_BRIDGE_INTERFACE,
+	GAME_NETWORK_NAME,
+	GAME_NETWORK_SUBNET,
+} from "@alchemy/shared/protocol";
+
 const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._/:@-]{0,254}$/i;
 const IPV4 = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 /** One OpenSSH public key line: `<type> <base64> [comment]`, printable ASCII only. */
@@ -49,9 +60,9 @@ export const APT_KEY_FINGERPRINTS = {
  * `alchemy-egress` if missing (bridge `alchemy0`, inter-container traffic
  * off); the egress rules follow whatever bridge the network actually uses.
  */
-export const GAME_DOCKER_NETWORK = "alchemy";
-export const GAME_DOCKER_BRIDGE = "alchemy0";
-export const GAME_DOCKER_SUBNET = "172.30.0.0/16";
+export const GAME_DOCKER_NETWORK = GAME_NETWORK_NAME;
+export const GAME_DOCKER_BRIDGE = GAME_NETWORK_BRIDGE_INTERFACE;
+export const GAME_DOCKER_SUBNET = GAME_NETWORK_SUBNET;
 /** Hetzner metadata service and other link-local addresses. */
 const LINK_LOCAL_V4 = "169.254.0.0/16";
 /** Outbound SMTP ports dropped unless `GS_ALLOW_SMTP=1`. */
@@ -130,28 +141,48 @@ retry apt-get -o DPkg::Lock::Timeout=600 update
 apt_install ca-certificates curl gnupg jq tar zip unzip xz-utils
 `;
 
+/** Netplan file that keeps the Floating IP on the interface across reboots. */
+export const FLOATING_IP_NETPLAN_PATH =
+	"/etc/netplan/60-alchemy-floating-ip.yaml";
+
+/**
+ * v6 M2: put the Floating IP on the primary interface without a network
+ * blip. `ip addr replace` takes effect at once (and is idempotent); the
+ * netplan file (networkd renderer) only persists it for the next boot, so
+ * this runs `netplan generate` and never applies netplan to the live
+ * system, which would restart systemd-networkd and drop every connection,
+ * the agent tunnel included.
+ */
 const floatingIpSection = (ipv4: string): string => {
 	if (!IPV4.test(ipv4)) {
 		throw new Error(`Invalid floating IPv4 "${ipv4}"`);
 	}
 	return `
 # Stable public address: configure the Hetzner Floating IP on the primary
-# interface (Hetzner routes it to this VM once the assignment exists).
+# interface (Hetzner routes it to this VM once the assignment exists). It is
+# added live first; the netplan file only makes it survive a reboot.
 FLOATING_IPV4=${shellQuote(ipv4)}
 IFACE="$(ip -o -4 route show to default | awk '{print $5; exit}')"
 IFACE="\${IFACE:-eth0}"
-cat > /etc/netplan/60-alchemy-floating-ip.yaml <<NETPLAN
+if ip addr replace "\${FLOATING_IPV4}/32" dev "$IFACE"; then
+  log "floating IP \${FLOATING_IPV4} configured on $IFACE"
+else
+  log "could not add the floating IP \${FLOATING_IPV4} to $IFACE"
+fi
+cat > ${FLOATING_IP_NETPLAN_PATH} <<NETPLAN
 network:
   version: 2
+  renderer: networkd
   ethernets:
     \${IFACE}:
       addresses:
         - \${FLOATING_IPV4}/32
 NETPLAN
-chmod 600 /etc/netplan/60-alchemy-floating-ip.yaml
-if ! netplan apply; then
-  log "netplan apply failed; adding the floating IP directly"
-  ip addr add "\${FLOATING_IPV4}/32" dev "$IFACE" || true
+chmod 600 ${FLOATING_IP_NETPLAN_PATH}
+# Only render the networkd config for the next boot: applying netplan live
+# would restart networkd and briefly drop every connection.
+if ! netplan generate; then
+  log "netplan generate failed; the floating IP stays configured until the next reboot only"
 fi
 `;
 };
@@ -265,6 +296,8 @@ systemctl restart docker || systemctl start docker || true
 export interface EgressOptions {
 	/** `GS_ALLOW_SMTP=1`: let the container open outbound SMTP connections. */
 	readonly allowSmtp?: boolean;
+	/** v6 H1: Floating IPv4 that game egress is source-NATed to (Static IP only). */
+	readonly snatIpv4?: string;
 }
 
 /**
@@ -280,6 +313,15 @@ export interface EgressOptions {
  *   opened (agent RCON, Docker's port proxy). This covers the bridge
  *   gateway, the public IPv4/IPv6, the Floating IP and sshd.
  *
+ * With {@link SNAT_ENV_KEY} in {@link EGRESS_ENV_PATH} (v6 H1, Static IP
+ * only) it also source-NATs game egress (`-s` the game subnet, `! -d` it)
+ * to the Floating IP in the `nat` chain {@link SNAT_CHAIN}, jumped from the
+ * first POSTROUTING rule so it wins over Docker's MASQUERADE; without the
+ * key it removes the chain and the jump. SNAT needs the Floating IP on an
+ * interface (cloud-init adds it first); when it is not, or the rule fails,
+ * SNAT stays off, the exit status is unaffected and the agent reports
+ * `snat: "missing"`.
+ *
  * Drops are logged (rate-limited, prefix `alchemy-egress drop:`).
  * Idempotent: every run rebuilds its own chains in one atomic
  * `iptables-restore --noflush` transaction and adds each jump once. Exits
@@ -289,8 +331,8 @@ export interface EgressOptions {
  */
 export const egressScript = (): string => `#!/bin/bash
 # Container egress policy (v3 H4). Idempotent; run at boot and every 5 min
-# by alchemy-egress.timer. ALCHEMY_ALLOW_SMTP=1 (from /etc/alchemy/egress.env)
-# allows outbound SMTP.
+# by alchemy-egress.timer. From ${EGRESS_ENV_PATH}: ALCHEMY_ALLOW_SMTP=1 allows
+# outbound SMTP; ${SNAT_ENV_KEY}=<Floating IPv4> source-NATs game egress to it.
 set -uo pipefail
 ALLOW_SMTP="\${ALCHEMY_ALLOW_SMTP:-0}"
 NETWORK=${GAME_DOCKER_NETWORK}
@@ -374,17 +416,100 @@ fi
 if command -v ip6tables >/dev/null 2>&1; then
   apply ip6tables "" || log "ip6tables rules failed"
 fi
-log "applied (bridges: $IFACES, smtp: $([ "$ALLOW_SMTP" = "1" ] && echo allowed || echo blocked))"
+
+# v6 H1: source NAT of game egress to the Floating IP, so Steam and master
+# servers see the stable address instead of the VM's own IPv4. The chain is
+# jumped from the first POSTROUTING rule, ahead of Docker's MASQUERADE.
+# Without ${SNAT_ENV_KEY} (no Static IP) the chain and its jump are removed.
+# A failure here never blocks the agent: it reports SNAT as "missing".
+snat_jump_count() {
+  iptables -w -t nat -S POSTROUTING 2>/dev/null | grep -cxF -- "-A POSTROUTING -j ${SNAT_CHAIN}" || true
+}
+
+remove_snat() {
+  local n
+  for n in $(seq 1 "$(snat_jump_count)"); do
+    iptables -w -t nat -D POSTROUTING -j ${SNAT_CHAIN} 2>/dev/null || break
+  done
+  # Empty the chain in a restore transaction (like the filter chains), then
+  # delete it.
+  if iptables -w -t nat -nL ${SNAT_CHAIN} >/dev/null 2>&1; then
+    printf '*nat\\n:%s - [0:0]\\nCOMMIT\\n' ${SNAT_CHAIN} | iptables-restore -w --noflush \\
+      && iptables -w -t nat -X ${SNAT_CHAIN}
+  fi
+}
+
+apply_snat() {
+  local ip="$1"
+  if ! [[ "$ip" =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]]; then
+    log "${SNAT_ENV_KEY}='$ip' is not an IPv4 address; SNAT not installed"
+    return 1
+  fi
+  if ! ip -4 -o addr show 2>/dev/null | grep -qF " $ip/"; then
+    log "floating IP $ip is not on any interface; SNAT not installed"
+    remove_snat
+    return 1
+  fi
+  iptables-restore -w --noflush <<RULES || return 1
+*nat
+:${SNAT_CHAIN} - [0:0]
+-A ${SNAT_CHAIN} -s ${GAME_DOCKER_SUBNET} ! -d ${GAME_DOCKER_SUBNET} -j SNAT --to-source $ip
+COMMIT
+RULES
+  # Exactly one jump, and it must be the first POSTROUTING rule.
+  local first
+  first="$(iptables -w -t nat -S POSTROUTING 2>/dev/null | sed -n 2p)"
+  if [ "$first" != "-A POSTROUTING -j ${SNAT_CHAIN}" ] || [ "$(snat_jump_count)" != "1" ]; then
+    local n
+    for n in $(seq 1 "$(snat_jump_count)"); do
+      iptables -w -t nat -D POSTROUTING -j ${SNAT_CHAIN} 2>/dev/null || break
+    done
+    iptables -w -t nat -I POSTROUTING 1 -j ${SNAT_CHAIN} || return 1
+  fi
+}
+
+SNAT_IPV4="\${${SNAT_ENV_KEY}:-}"
+if [ -n "$SNAT_IPV4" ]; then
+  if apply_snat "$SNAT_IPV4"; then
+    snat="to $SNAT_IPV4"
+  else
+    snat="failed"
+  fi
+else
+  remove_snat
+  snat="off"
+fi
+log "applied (bridges: $IFACES, smtp: $([ "$ALLOW_SMTP" = "1" ] && echo allowed || echo blocked), snat: $snat)"
 exit "$status"
 `;
 
+/**
+ * `/etc/alchemy/egress.env` ({@link EGRESS_ENV_PATH}): the SMTP switch and,
+ * with a Static IP (v6 H1), {@link SNAT_ENV_KEY} = the Floating IPv4.
+ */
+export const egressEnv = (options: EgressOptions): Record<string, string> => {
+	const env: Record<string, string> = {
+		ALCHEMY_ALLOW_SMTP: options.allowSmtp ? "1" : "0",
+	};
+	if (options.snatIpv4 !== undefined) {
+		if (!IPV4.test(options.snatIpv4)) {
+			throw new Error(`Invalid SNAT IPv4 "${options.snatIpv4}"`);
+		}
+		env[SNAT_ENV_KEY] = options.snatIpv4;
+	}
+	return env;
+};
+
 const egressSection = (options: EgressOptions): string => `
 # Container egress policy (v3 H4): metadata service, host addresses, SMTP,
-# per-source connection rate. Re-applied every 5 minutes.
+# per-source connection rate, and (v6 H1) SNAT to the Floating IP.
+# Re-applied every 5 minutes.
 apt_install iptables
-mkdir -p /etc/alchemy
-cat > /etc/alchemy/egress.env <<'EGRESSENV'
-ALCHEMY_ALLOW_SMTP=${options.allowSmtp ? "1" : "0"}
+mkdir -p ${EGRESS_ENV_PATH.slice(0, EGRESS_ENV_PATH.lastIndexOf("/"))}
+cat > ${EGRESS_ENV_PATH} <<'EGRESSENV'
+${Object.entries(egressEnv(options))
+	.map(([key, value]) => `${key}=${value}`)
+	.join("\n")}
 EGRESSENV
 cat > ${EGRESS_SCRIPT_PATH} <<'EGRESS'
 ${egressScript()}EGRESS
@@ -397,7 +522,7 @@ Wants=docker.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/etc/alchemy/egress.env
+EnvironmentFile=-${EGRESS_ENV_PATH}
 ExecStart=${EGRESS_SCRIPT_PATH}
 
 [Install]
@@ -448,12 +573,15 @@ systemd-run --unit=alchemy-prepull --collect --no-block /bin/sh -c ${shellQuote(
 `;
 };
 
-export interface GameUserDataOptions
-	extends DockerDaemonOptions,
-		EgressOptions {
+export interface GameUserDataOptions extends DockerDaemonOptions {
+	/** `GS_ALLOW_SMTP=1`: let the container open outbound SMTP connections. */
+	readonly allowSmtp?: boolean;
 	/** Operator public keys appended to root's authorized_keys. */
 	readonly authorizedKeys?: readonly string[];
-	/** Floating IPv4 to configure on the primary interface (stable address mode). */
+	/**
+	 * Floating IPv4 (Static IP add-on): configured on the primary interface
+	 * and, v6 H1, the source address of game egress.
+	 */
 	readonly floatingIpv4?: string;
 	/** Docker image of the game, pre-pulled in the background. */
 	readonly image: string;
@@ -464,9 +592,14 @@ export const gameServerUserData = (options: GameUserDataOptions): string =>
 	[
 		COMMON_HEADER,
 		authorizedKeysSection(options.authorizedKeys ?? []),
+		// The Floating IP is on the interface before alchemy-egress first runs,
+		// so its SNAT rule (v6 H1) can be installed right away.
 		options.floatingIpv4 ? floatingIpSection(options.floatingIpv4) : "",
 		dockerSection(options),
-		egressSection(options),
+		egressSection({
+			allowSmtp: options.allowSmtp,
+			snatIpv4: options.floatingIpv4,
+		}),
 		BUN_SECTION,
 		GAME_TUNING_SECTION,
 		prepullSection(options.image),

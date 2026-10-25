@@ -6,7 +6,7 @@ import {
 	type GameServerDto,
 	GameServerDtoSchema,
 } from "@alchemy/shared/api";
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, APIResponse } from "@playwright/test";
 
 import { API_URL, WEB_URL } from "../stack/config";
 
@@ -66,6 +66,23 @@ export class Api {
 			}
 		}
 		return { json: json as T, status: response.status() };
+	}
+
+	/**
+	 * GET with the same headers as `call`, returning the raw response (for
+	 * non-JSON bodies such as CSV downloads, and for response headers).
+	 */
+	raw(path: string): Promise<APIResponse> {
+		return this.request.fetch(`${API_URL}${path}`, {
+			failOnStatusCode: false,
+			headers: {
+				[CLIENT_CAPABILITIES_HEADER]: formatClientCapabilities(),
+				Origin: WEB_URL,
+				"X-Forwarded-For": this.clientIp,
+			},
+			maxRedirects: 0,
+			method: "GET",
+		});
 	}
 
 	get<T = unknown>(path: string): Promise<ApiResponse<T>> {

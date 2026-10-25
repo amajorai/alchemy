@@ -4,12 +4,18 @@ import { Button } from "@alchemy/ui/components/button";
 import { cn } from "@alchemy/ui/lib/utils";
 import {
 	MessageScroller as MessageScrollerPrimitive,
-	useMessageScroller,
-	useMessageScrollerScrollable,
-	useMessageScrollerVisibility,
+	useMessageScroller as useMessageScrollerPrimitive,
+	useMessageScrollerScrollable as useMessageScrollerScrollablePrimitive,
+	useMessageScrollerVisibility as useMessageScrollerVisibilityPrimitive,
 } from "@shadcn/react/message-scroller";
 import { ArrowDownIcon } from "lucide-react";
 import type * as React from "react";
+
+// Re-exposed under the shadcn names so consumers import every scroller API from
+// this module; local bindings keep the export list free of re-exported imports.
+const useMessageScroller = useMessageScrollerPrimitive;
+const useMessageScrollerScrollable = useMessageScrollerScrollablePrimitive;
+const useMessageScrollerVisibility = useMessageScrollerVisibilityPrimitive;
 
 function MessageScrollerProvider(
 	props: React.ComponentProps<typeof MessageScrollerPrimitive.Provider>

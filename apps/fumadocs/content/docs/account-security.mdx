@@ -1,0 +1,186 @@
+---
+title: Account security
+description: Reset a forgotten password, turn on two-factor authentication, review and sign out sessions, and download your account's audit log.
+icon: LockKeyhole
+---
+
+Your account controls every server you own and every server shared with you, so
+it deserves the same care as the servers themselves. This page covers password
+reset, two-factor authentication (2FA), the sessions list and the audit log. On
+the web app, 2FA and sessions are under **Account → Security**
+(`/account/security`) and the audit log under **Account → Audit log**
+(`/account/audit`).
+
+## Forgot your password?
+
+<Steps>
+<Step>
+Click **Forgot password?** under the password field on the web sign-in page
+(it opens `/forgot-password`). In the mobile app, the same link opens that page
+in your browser.
+</Step>
+<Step>
+Enter your email address. The page always answers "If an account exists for this
+address, we've sent a link", whether or not an account exists, so nobody can use
+it to find out who has an account.
+</Step>
+<Step>
+Open the link in the email (it lands on `/reset-password`) within **<Fact name="passwordResetTtl" />** and choose a
+new password of at least <Fact name="passwordMinLength" /> (at most
+<Fact name="passwordMaxLength" />).
+</Step>
+</Steps>
+
+Setting a new password **signs out every session** of your account, on every
+device, including the mobile app and the browser extension. Sign in again with
+the new password. An expired or already used link shows "This link is invalid or
+has expired" with a **Send a new link** button.
+
+Reset requests are rate limited per IP address. Each request and each password
+change is recorded in your [audit log](#audit-log).
+
+<Callout type="info" title="No email?">
+  Check your spam folder and that you typed the address you signed up with. Links
+  come from the platform's sender address. If nothing arrives after a few minutes,
+  contact [support](/docs/support).
+</Callout>
+
+## Two-factor authentication
+
+With 2FA on, signing in needs your password **and** a 6-digit code from an
+authenticator app (1Password, Bitwarden, Google Authenticator, Authy, Aegis…). The
+code changes every 30 seconds, so a leaked password alone is no longer enough.
+
+### Turn it on
+
+<Steps>
+<Step>
+Open **Account → Security**, find the **Two-factor authentication** card and
+click **Enable**. Confirm with
+your password.
+</Step>
+<Step>
+Scan the QR code with your authenticator app. It appears as **Alchemy Game Cloud**
+with your email address. If you can't scan, copy the setup key into the app
+instead.
+</Step>
+<Step>
+Type the 6-digit code the app shows to confirm. 2FA is only switched on once a
+code has been accepted, so a failed scan can't lock you out.
+</Step>
+<Step>
+Save your **<Fact name="backupCodeCount" /> backup codes**. They are shown once:
+copy them or download them as a text file, and keep them somewhere safe, such as
+your password manager.
+</Step>
+</Steps>
+
+### Signing in with 2FA
+
+After your password, the web app moves to a second step (`/sign-in/two-factor`)
+that asks for the code from your authenticator app.
+
+- **Use a backup code** switches the prompt to a backup code. Each backup code
+  works once. **Account → Security** shows how many you have left.
+- **Trust this device for <Fact name="trustedDeviceDays" />** skips the code on
+  this browser or phone until then. Don't use it on shared computers.
+- The prompt expires after 10 minutes, and too many wrong codes end it. Sign in
+  with your password again to get a new one.
+
+The **mobile app** shows the same prompt after your password, with the backup
+code switch and the trusted-device option. The **browser extension** has no
+sign-in of its own: it uses your web session, so sign in on the web.
+
+### Backup codes and recovery
+
+- **Regenerate** backup codes in **Account → Security** (confirm with your
+  password) when you've used several or think they leaked. The old ones stop
+  working at once.
+- **Lost your phone?** Sign in with a backup code, then disable 2FA and enable it
+  again with your new phone.
+- **Lost your phone and your backup codes?** Contact [support](/docs/support) from
+  the email address of the account. For your safety, recovery takes longer than a
+  password reset.
+
+### Turn it off
+
+In **Account → Security**, click **Disable** on the **Two-factor authentication**
+card and confirm with your password.
+Turning 2FA on or off and regenerating backup codes are recorded in the audit log.
+
+### API keys and 2FA
+
+[API keys](/docs/api/api-keys) don't ask for a 2FA code: they are meant for
+scripts. They can only be created from a signed-in session, which has already
+passed 2FA, they can't manage the account, other keys or SFTP passwords, and
+their access is checked against yours on every request. Revoke keys you don't
+use; creating and revoking them is recorded in the audit log.
+
+## Sessions
+
+Every sign-in creates a session. The **Sessions** card in **Account → Security**
+lists them, newest activity first:
+
+| Column | Shows |
+| --- | --- |
+| Device | The browser and system, such as "Chrome on macOS", "Alchemy app on iOS" or "Browser extension" |
+| IP address | Where the session was last used from |
+| Last active | When the session was last used |
+| This device | Marks the session you're using right now |
+
+- **Revoke** signs that session out at once. Revoking the session you're using
+  signs you out here.
+- **Sign out other sessions** keeps only the current one. Use it after signing in
+  on a computer that isn't yours, or if you see a device you don't recognise; then
+  change your password.
+
+Session management needs a signed-in session: API keys can't list or revoke
+sessions (`403 session_required`). See the
+[Account API](/docs/api/reference/account) for the routes.
+
+## Audit log
+
+The audit log is one list of everything that matters for your account, newest
+first:
+
+- **your own actions** on any server (as owner or member) and on your account;
+- **every action on servers you own**, including your members' and your API keys';
+- **account events**: sign-ins, password resets and changes, 2FA changes, session
+  revocations, API keys, email changes and account deletion requests.
+
+Open **Account → Audit log** (`/account/audit`). Filter it by server, page
+through it, and click **Download CSV** to export up to
+<Fact name="auditCsvMaxRows" /> rows. Each entry shows the IP address and user
+agent of the request when you may see them: on your own actions, and on your
+members' actions on servers you own. Members don't see the owner's or each other's
+addresses. IP addresses and user agents are erased after
+<Fact name="activityIpRetentionDays" />; the entries themselves stay.
+
+### CSV columns
+
+The file is UTF-8 CSV (RFC 4180, CRLF line ends) named
+`alchemy-audit-<date>.csv`, with this header:
+
+<AuditCsvColumns />
+
+Cells that start with `=`, `+`, `-` or `@` are prefixed with `'`, so a
+spreadsheet never runs them as formulas.
+
+### Account event types
+
+| Type | Recorded when |
+| --- | --- |
+| `account.sign_in` | You signed in (after 2FA when it is on) |
+| `account.password_reset_requested` | A reset link was requested for your address |
+| `account.password_changed` | Your password was changed or reset |
+| `account.two_factor_enabled`, `account.two_factor_disabled` | 2FA was turned on or off |
+| `account.backup_codes_regenerated` | New backup codes were generated |
+| `account.session_revoked`, `account.sessions_revoked` | One session, or all other sessions, were signed out |
+| `account.api_key_created`, `account.api_key_revoked` | An API key was created or revoked |
+| `account.email_changed` | Your email address changed |
+| `account.deletion_requested`, `account.deletion_canceled` | [Account deletion](/docs/account#delete-your-account) was requested or canceled |
+
+The same entries are included in your [data export](/docs/account#export-your-data).
+Scripts can read the log with `GET /api/account/audit` (JSON, at most
+<Fact name="auditPageMax" /> entries per page, or `format=csv`); see the
+[Account API](/docs/api/reference/account).

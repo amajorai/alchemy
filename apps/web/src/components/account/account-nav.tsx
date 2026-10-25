@@ -1,15 +1,23 @@
 "use client";
 
 import { cn } from "@alchemy/ui/lib/utils";
-import { Database, HardDriveUpload, KeyRound } from "lucide-react";
+import {
+	Database,
+	HardDriveUpload,
+	History,
+	KeyRound,
+	ShieldCheck,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { routes } from "@/lib/routes";
 
 const LINKS = [
+	{ href: routes.accountSecurity, icon: ShieldCheck, label: "Security" },
 	{ href: routes.accountApiKeys, icon: KeyRound, label: "API keys" },
 	{ href: routes.accountSftp, icon: HardDriveUpload, label: "SFTP" },
+	{ href: routes.accountAudit, icon: History, label: "Audit log" },
 	{ href: routes.accountData, icon: Database, label: "Data & deletion" },
 ] as const;
 
@@ -17,7 +25,7 @@ export function AccountNav() {
 	const pathname = usePathname();
 	return (
 		<nav aria-label="Account" className="border-b">
-			<ul className="flex gap-0.5">
+			<ul className="flex gap-0.5 overflow-x-auto">
 				{LINKS.map(({ href, icon: Icon, label }) => {
 					const active = pathname === href;
 					return (

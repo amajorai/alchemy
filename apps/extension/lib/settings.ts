@@ -66,6 +66,15 @@ export function onSettingsChanged(callback: () => void): () => void {
 	return () => browser.storage.onChanged.removeListener(listener);
 }
 
+/**
+ * The extension never signs in by itself: it reuses the web app's Better
+ * Auth session cookie, so password reset and two-factor authentication
+ * (v6 U6/L8) happen on the web sign-in page this opens.
+ */
+export function signInUrl(webUrl: string): string {
+	return `${webUrl.replace(TRAILING_SLASHES, "")}/login`;
+}
+
 /** Match pattern for an origin, as used by host permissions. */
 export function originPattern(baseUrl: string): string {
 	return `${new URL(baseUrl).origin}/*`;

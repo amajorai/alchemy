@@ -91,7 +91,9 @@ Run it:
 
 - before creating or changing any Polar price;
 - whenever Hetzner announces a price change;
-- weekly in CI (the scheduled job fails the build when a margin drops below the gate).
+- weekly in CI: `.github/workflows/platform-scheduled.yml` runs it every Monday
+  against live prices and opens an `ops-alert` issue when a margin drops below the
+  gate (see [Hetzner checks in CI](/docs/self-hosting/observability#hetzner-checks-in-ci)).
 
 When it fails, raise the price in `plans.ts` (and in Polar), or stop selling the plan
 (`sellable: false`). Never lower the gate to make it pass.

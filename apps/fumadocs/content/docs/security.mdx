@@ -69,6 +69,22 @@ container. It runs at boot and again every 5 minutes:
 Drops are logged on the VM with the prefix `alchemy-egress drop:`. A game that
 needs to send email, for example for a forum plugin, should use an HTTPS email API.
 
+<Callout type="info" title="SMTP on Hetzner">
+  Independently of these rules, **Hetzner blocks outbound tcp/25 and tcp/465 for
+  every cloud server** to fight spam, so `GS_ALLOW_SMTP=1` cannot open them.
+  Port **587** (submission with STARTTLS) is not blocked by Hetzner, so with
+  `GS_ALLOW_SMTP=1` a game can send mail through a provider that accepts 587.
+  Hetzner may lift the 25/465 block on request for established accounts; see
+  Hetzner's own documentation.
+</Callout>
+
+Outbound game traffic leaves from the server's
+[Static IP](/docs/static-ip) when it has one, so Steam and master servers see the
+same address players connect to. Without the add-on it leaves from the VM's own
+address. If the SNAT rule can't be installed, the server still runs (egress then
+leaves from the VM's address) and the agent reports SNAT as `missing` in the
+operator fleet view.
+
 ## RCON passwords
 
 Counter-Strike 2 and Team Fortress 2 expose RCON on the same public port as the
@@ -146,6 +162,10 @@ keys, manage SFTP passwords or change the account (those need a signed-in
 session), each key has its own rate limit, and every action records the key id in
 the Activity log.
 
+Keys don't ask for a [two-factor](/docs/account-security#two-factor-authentication)
+code, by design: they are created from a signed-in session, which has already
+passed 2FA, and they can't change the account. Revoke keys you no longer use.
+
 WebSocket tickets (`wst_…`) are single use, expire after 30 seconds, are bound to
 one server and one user or key, and only their hash is stored.
 
@@ -220,11 +240,35 @@ agent token, the Hetzner tokens, the database URL and other platform secrets wit
 - **Sessions.** Session cookies are `SameSite=Lax`, email addresses must be
   verified in production, and sign-in attempts are rate limited. Sessions are
   re-checked against the database at least every 5 minutes, and billing, delete
-  and member changes always re-check.
+  and member changes always re-check. Users can list and revoke their sessions,
+  turn on two-factor authentication and download an audit log of their account;
+  a password reset signs out every session. See
+  [Account security](/docs/account-security).
 - **Customer isolation from the platform.** Customer VMs live in their own
   Hetzner project, separate from the control plane, so an abuse report against
   one customer server can't take the platform down. See
   [Hetzner & Alchemy setup](/docs/self-hosting/hetzner-and-alchemy).
+
+## Reporting a vulnerability
+
+If you find a security problem in the platform, please tell us privately before
+you tell anyone else.
+
+- **Email** the security contact listed in
+  [`/.well-known/security.txt`](https://www.rfc-editor.org/rfc/rfc9116) on the web
+  app (for example `https://app.example.com/.well-known/security.txt`). Don't open
+  a public GitHub issue for security problems.
+- **Include** what you found, the steps to reproduce it, the affected URLs or
+  components, and what an attacker could do with it. Screenshots or a short proof
+  of concept help.
+- **We will** acknowledge your report within 3 business days, keep you updated
+  while we fix it, and credit you when the fix is out if you wish.
+
+Please test only against your own account and servers, don't access or change
+other customers' data, don't degrade the service (no denial-of-service or load
+tests, no spam), and give us reasonable time to fix the problem before you
+disclose it. Research done in good faith under these rules is welcome; the full
+policy, including the safe-harbour terms, is in `SECURITY.md` in the repository.
 
 The architecture behind all of this is described in
 [Architecture](/docs/self-hosting) and in `ARCHITECTURE.md` in the repository.

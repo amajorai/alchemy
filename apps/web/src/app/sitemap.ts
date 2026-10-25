@@ -15,6 +15,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
 		{ path: routes.pricing, priority: 0.9 },
 		...GAME_LIST.map((game) => ({ path: routes.game(game.id), priority: 0.8 })),
 		{ path: routes.support, priority: 0.5 },
+		{ path: routes.platformStatus, priority: 0.3 },
 		...LEGAL_DOCUMENT_LIST.map((doc) => ({ path: doc.path, priority: 0.2 })),
 	];
 	return paths.map(({ path, priority }) => ({

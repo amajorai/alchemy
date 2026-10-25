@@ -163,3 +163,53 @@ export function createVerificationSender(
 	}
 	return null;
 }
+
+/** v6 U6: password reset mail (the link expires after an hour). */
+export function passwordResetEmail(input: {
+	name: string;
+	to: string;
+	url: string;
+}): EmailMessage {
+	const greeting = input.name ? `Hi ${input.name},` : "Hi,";
+	const subject = "Reset your Alchemy Game Cloud password";
+	const text = `${greeting}\n\nSomeone asked to reset the password of this Alchemy Game Cloud account. Choose a new password: ${input.url}\n\nThe link expires in 1 hour and signs out every device. If you did not ask for this you can ignore this email; your password stays the same.`;
+	const html = `<p>${escapeHtml(greeting)}</p><p>Someone asked to reset the password of this Alchemy Game Cloud account.</p><p><a href="${escapeHtml(input.url)}">Reset your password</a></p><p>The link expires in 1 hour and signs out every device. If you did not ask for this you can ignore this email; your password stays the same.</p>`;
+	return { html, subject, text, to: input.to };
+}
+
+/**
+ * v6 U6: Better Auth password reset sender over `transport` (the
+ * verification mailer). Without a transport, environments other than
+ * production log the link (so local accounts can be recovered); production
+ * returns null, which `createAuth` refuses.
+ */
+export function createPasswordResetSender(
+	transport: EmailTransport | null,
+	nodeEnv: "development" | "production" | "test"
+):
+	| ((email: {
+			url: string;
+			user: { email: string; name: string };
+	  }) => Promise<void>)
+	| null {
+	if (transport) {
+		return async ({ url, user }) => {
+			const sent = await transport.send(
+				passwordResetEmail({ name: user.name, to: user.email, url })
+			);
+			if (!sent) {
+				throw new Error("Could not send the password reset email");
+			}
+		};
+	}
+	if (nodeEnv !== "production") {
+		return ({ url, user }) => {
+			log.info("password reset link (no email transport)", {
+				to: user.email,
+				url,
+			});
+			return Promise.resolve();
+		};
+	}
+	return null;
+}

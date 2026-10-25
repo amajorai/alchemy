@@ -5,6 +5,16 @@
  */
 import { ACCOUNT_DELETION_GRACE_DAYS } from "@alchemy/shared/account-deletion";
 import {
+  ACTIVITY_IP_RETENTION_DAYS,
+  AUDIT_CSV_MAX_ROWS,
+  AUDIT_PAGE_MAX,
+  BACKUP_CODE_COUNT,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_RESET_TOKEN_TTL_SECONDS,
+  TRUSTED_DEVICE_DAYS,
+} from "@alchemy/shared/account-security";
+import {
   CAPACITY_ALERT_RATIO,
   CAPACITY_REFUSE_RATIO,
 } from "@alchemy/shared/availability";
@@ -15,6 +25,15 @@ import {
   getGame,
 } from "@alchemy/shared/games";
 import { LEGAL_VERSION } from "@alchemy/shared/legal";
+import { SLACK_SECTION_MAX_CHARS } from "@alchemy/shared/notifications";
+import {
+  PLATFORM_ALERT_CHECK_INTERVAL_MS,
+  PLATFORM_ALERT_REPEAT_MS,
+  PLATFORM_STATUS_CACHE_SECONDS,
+  STATUS_HISTORY_DAYS,
+  WAKE_SOURCES,
+  WAKE_TO_READY_BUCKETS_SECONDS,
+} from "@alchemy/shared/observability";
 import {
   formatCents,
   gameMemoryMb,
@@ -255,22 +274,49 @@ export function requireGame(id: string): GameDefinition {
  * Named values prose can embed with `<Fact name="…" />`, so numbers in the
  * text follow the shared constants.
  */
+const SECONDS_PER_HOUR = 3600;
+const MS_PER_SECOND = 1000;
+const MS_PER_HOUR = SECONDS_PER_HOUR * MS_PER_SECOND;
+const numberFormat = new Intl.NumberFormat("en-US");
+
+/** "1 hour", "6 hours". */
+function formatHours(hours: number): string {
+  return hours === 1 ? "1 hour" : `${hours} hours`;
+}
+
 export const FACTS = {
   accountDeletionGraceDays: `${ACCOUNT_DELETION_GRACE_DAYS} days`,
+  activityIpRetentionDays: `${ACTIVITY_IP_RETENTION_DAYS} days`,
+  alertCheckInterval: `${PLATFORM_ALERT_CHECK_INTERVAL_MS / MS_PER_SECOND} seconds`,
+  alertRepeat: formatHours(PLATFORM_ALERT_REPEAT_MS / MS_PER_HOUR),
+  auditCsvMaxRows: numberFormat.format(AUDIT_CSV_MAX_ROWS),
+  auditPageMax: numberFormat.format(AUDIT_PAGE_MAX),
+  backupCodeCount: String(BACKUP_CODE_COUNT),
   billedHourMinutes: `${MIN_BILLED_RUNNING_MINUTES_PER_VM} minutes`,
   capacityAlert: formatPercent(CAPACITY_ALERT_RATIO),
   capacityRefuse: formatPercent(CAPACITY_REFUSE_RATIO),
   legalVersion: LEGAL_VERSION,
   minSellableMargin: formatPercent(MIN_SELLABLE_MARGIN),
+  passwordMaxLength: `${PASSWORD_MAX_LENGTH} characters`,
+  passwordMinLength: `${PASSWORD_MIN_LENGTH} characters`,
+  passwordResetTtl: formatHours(
+    PASSWORD_RESET_TOKEN_TTL_SECONDS / SECONDS_PER_HOUR,
+  ),
+  slackSectionMax: `${numberFormat.format(SLACK_SECTION_MAX_CHARS)} characters`,
   staticIpHourly: formatHourlyCents(STATIC_IP_ADDON.priceHourlyCents),
   staticIpMonthly: formatCents(STATIC_IP_ADDON.priceMonthlyCents),
   staticIpName: STATIC_IP_ADDON.name,
+  statusCacheSeconds: `${PLATFORM_STATUS_CACHE_SECONDS} seconds`,
+  statusHistoryDays: `${STATUS_HISTORY_DAYS} days`,
   trialDeletionWarningDays: `${TRIAL.deletionWarningDays} days`,
   trialFreeHours: `${TRIAL.freeHours} hours`,
   trialIdleMinutes: `${TRIAL.idleMinutes} minutes`,
   trialInactiveDeleteDays: `${TRIAL.inactiveDeleteDays} days`,
   trialPlan: getPlan(TRIAL.planId)?.name ?? TRIAL.planId,
+  trustedDeviceDays: `${TRUSTED_DEVICE_DAYS} days`,
   usageMinimumMonthly: formatCents(USAGE_MINIMUM_MONTHLY_CENTS),
+  wakeBuckets: WAKE_TO_READY_BUCKETS_SECONDS.join(", "),
+  wakeSources: WAKE_SOURCES.join(", "),
 } as const;
 
 export type FactName = keyof typeof FACTS;

@@ -588,7 +588,7 @@ function ChannelRow({
 	);
 }
 
-/** Settings > Notifications (v3 F1): Discord, signed webhooks and email. */
+/** Settings > Notifications (v3 F1, Slack since v6): Discord, Slack, signed webhooks and email. */
 export function NotificationsCard() {
 	const { server } = usePanel();
 	const { remove } = useChannelCache();
@@ -691,8 +691,8 @@ export function NotificationsCard() {
 		body = (
 			<div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-4">
 				<p className="text-muted-foreground text-sm">
-					No channels yet. Add a Discord webhook, a signed HTTPS webhook or an
-					email address.
+					No channels yet. Add a Discord or Slack webhook, a signed HTTPS
+					webhook or an email address.
 				</p>
 				<Button onClick={openNew} size="sm" variant="outline">
 					<Bell /> Add channel

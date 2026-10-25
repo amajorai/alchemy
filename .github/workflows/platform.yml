@@ -43,6 +43,7 @@ name: Platform
 #   variables EMAIL_FROM, PLATFORM_DOCS_HOST (docs.<domain>: deploys apps/fumadocs
 #   and points the web's NEXT_PUBLIC_DOCS_URL at it), NEXT_PUBLIC_DOCS_URL
 #   (external docs instead), NEXT_PUBLIC_SITE_URL, SUPPORT_EMAIL,
+#   SECURITY_CONTACT_EMAIL (v6 OPS-2: the web's /.well-known/security.txt),
 #   SUPPORT_DISCORD_URL, STATUS_PAGE_URL, LEGAL_COMPANY_NAME, LEGAL_JURISDICTION,
 #   LEGAL_CONTACT_EMAIL, LEGAL_EFFECTIVE_DATE (legal template placeholders),
 #   HETZNER_LIMIT_SERVERS, HETZNER_LIMIT_PRIMARY_IPS, HETZNER_LIMIT_FLOATING_IPS,
@@ -55,6 +56,17 @@ name: Platform
 #   Launch with PLATFORM_WAKER_LOCATIONS=eu-central (one EU waker); every
 #   waker holds at most ~18 Floating IPs (Hetzner: 20 per server), so add
 #   shards with eu-central:2 (nbg1 + fsn1) or eu-central:3 as IPs grow.
+# v6 observability (all optional; the plan warns while they are unset):
+#   secrets OTEL_EXPORTER_OTLP_HEADERS, AXIOM_TOKEN, SENTRY_DSN, METRICS_TOKEN
+#   (bearer of /internal/metrics; Caddy refuses the path without a bearer),
+#   OPS_ALERT_WEBHOOK_URL (Discord or Slack webhook of the platform watchdog);
+#   variables LOG_DRAIN (comma list of otlp, axiom, sentry; the plan fails
+#   when a listed drain misses its variables), OTEL_EXPORTER_OTLP_ENDPOINT,
+#   OTEL_SERVICE_NAME, AXIOM_DATASET, SENTRY_ENVIRONMENT, SENTRY_RELEASE.
+#   WAKER_LOCATIONS (the locations whose waker must keep polling) is derived
+#   from PLATFORM_WAKER_LOCATIONS; set the variable only to override it.
+# The daily availability preflight and the weekly live unit-economics check
+# also run on a schedule (platform-scheduled.yml), not only before a deploy.
 
 on:
   pull_request:
@@ -66,6 +78,7 @@ on:
       - "scripts/**"
       - "alchemy.run.ts"
       - ".github/workflows/platform.yml"
+      - ".github/workflows/platform-scheduled.yml"
   push:
     branches: [main]
     paths:
@@ -102,9 +115,9 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -131,7 +144,7 @@ jobs:
   deploy:
     if: github.event_name == 'workflow_dispatch'
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ github.event.inputs.stage }}
     env:
       CI: "true"
@@ -181,6 +194,7 @@ jobs:
       NEXT_PUBLIC_DOCS_URL: ${{ vars.NEXT_PUBLIC_DOCS_URL }}
       NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
       SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+      SECURITY_CONTACT_EMAIL: ${{ vars.SECURITY_CONTACT_EMAIL }}
       SUPPORT_DISCORD_URL: ${{ vars.SUPPORT_DISCORD_URL }}
       STATUS_PAGE_URL: ${{ vars.STATUS_PAGE_URL }}
       LEGAL_COMPANY_NAME: ${{ vars.LEGAL_COMPANY_NAME }}
@@ -193,6 +207,20 @@ jobs:
       HETZNER_LIMIT_VOLUMES: ${{ vars.HETZNER_LIMIT_VOLUMES }}
       HETZNER_LIMIT_VOLUME_GB: ${{ vars.HETZNER_LIMIT_VOLUME_GB }}
       HETZNER_LIMIT_FIREWALLS: ${{ vars.HETZNER_LIMIT_FIREWALLS }}
+      # v6 OBS-1/2/3: log drains, error tracking, metrics and watchdog alerts.
+      LOG_DRAIN: ${{ vars.LOG_DRAIN }}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+      OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+      OTEL_SERVICE_NAME: ${{ vars.OTEL_SERVICE_NAME }}
+      AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN }}
+      AXIOM_DATASET: ${{ vars.AXIOM_DATASET }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_ENVIRONMENT: ${{ vars.SENTRY_ENVIRONMENT }}
+      # Defaults to the deployed commit.
+      SENTRY_RELEASE: ${{ vars.SENTRY_RELEASE || github.sha }}
+      METRICS_TOKEN: ${{ secrets.METRICS_TOKEN }}
+      OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+      WAKER_LOCATIONS: ${{ vars.WAKER_LOCATIONS }}
       PLATFORM_DOMAIN: ${{ vars.PLATFORM_DOMAIN }}
       PLATFORM_DNS_ZONE: ${{ vars.PLATFORM_DNS_ZONE }}
       PLATFORM_LOCATION: ${{ vars.PLATFORM_LOCATION }}
@@ -203,7 +231,7 @@ jobs:
       PLATFORM_REPO_REF: ${{ github.sha }}
       PLATFORM_RELEASE: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2

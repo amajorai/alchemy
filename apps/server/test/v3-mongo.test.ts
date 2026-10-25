@@ -1046,10 +1046,11 @@ describe("F1 notifications", () => {
 			target: "https://10.0.0.1/hook",
 		});
 		expect(privateTarget.status).toBe(400);
+		// v6: Slack is deliverable, but only to a Slack incoming-webhook URL.
 		const slack = await addChannel(t, owner, serverId, {
 			events: ["server.crashed"],
 			kind: "slack",
-			target: "https://hooks.slack.com/services/T/B/C",
+			target: "https://hooks.example.com/services/T/B/C",
 		});
 		expect(slack.status).toBe(400);
 

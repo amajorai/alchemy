@@ -3,12 +3,11 @@ import { getPlan } from "@alchemy/shared/plans";
 import { initLogger } from "evlog";
 import { websocket } from "hono/bun";
 
-import mongoose from "mongoose";
-
 import { createApp } from "./app";
 import { UsageMeter } from "./billing/usage";
 import { loadConfig } from "./config";
 import { ENV } from "./env.server";
+import { createLogDrains, setActiveLogDrains } from "./lib/log-drains";
 import { createLogger, errorMessage } from "./lib/logger";
 import { migrateRconPasswords } from "./migrations/rcon-passwords";
 import { migrateJobLogs } from "./migrations/redact-job-logs";
@@ -18,14 +17,15 @@ import { LocalDriver } from "./provisioner/drivers/local";
 import type { ProvisionDriver } from "./provisioner/drivers/types";
 import { ProvisionerWorker } from "./provisioner/worker";
 import { MAX_UPLOAD_BYTES } from "./routes/files";
+import { readiness } from "./routes/health";
 import { createServices } from "./services";
 import { GameFirewallResolver } from "./services/game-firewalls";
 import { MaintenanceLoop } from "./services/maintenance";
+import { PlatformWatchdog } from "./services/platform-watchdog";
 import { releaseDeletedServerNames } from "./services/server-delete";
 import { MAX_IPS_PER_WAKER, resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
 
-initLogger({ env: { service: "alchemy-server" } });
 const log = createLogger("boot");
 
 interface Runtime {
@@ -38,6 +38,16 @@ const globalRef = globalThis as unknown as Record<symbol, Runtime | undefined>;
 await globalRef[RUNTIME_KEY]?.stop().catch(() => undefined);
 
 const config = loadConfig(ENV);
+// v6 OBS-1: wide events also go to the LOG_DRAIN drains (validated by loadConfig).
+const logDrains = createLogDrains(config.logDrains, process.env);
+setActiveLogDrains(logDrains);
+initLogger({
+	env: { service: "alchemy-server" },
+	...(logDrains.drain ? { drain: logDrains.drain } : {}),
+});
+if (logDrains.kinds.length > 0) {
+	log.info("log drains enabled", { drains: logDrains.kinds });
+}
 const deps = await createServices(config);
 const runtimeState: RuntimeState = {
 	draining: false,
@@ -49,7 +59,6 @@ const app = createApp(deps);
 
 /** Bun's per-message cap; agent frames are bounded further by the hub (v3 H10). */
 const WEBSOCKET_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
-const DAY_MS = 24 * 60 * 60_000;
 
 const gameFirewalls = GameFirewallResolver.forToken(
 	config.gameFirewallIds,
@@ -161,11 +170,20 @@ const usage =
 		? new UsageMeter(deps.billing.polar)
 		: null;
 
+// v6 OBS-2/OBS-3: watchdog alerts (stale wakers, backlogs, state backup,
+// replacing the H13 boot warning) and the status page history.
+const watchdog = new PlatformWatchdog({
+	config,
+	emailOperators: (subject, text) =>
+		deps.capacity.emailOperators(subject, text),
+	readiness: () => readiness(deps),
+});
 const maintenance = new MaintenanceLoop(deps);
 runtimeState.loops = {
 	maintenance,
 	provisioner: worker,
 	scheduler: deps.scheduler,
+	watchdog,
 	...(usage ? { usage } : {}),
 };
 
@@ -213,7 +231,7 @@ await releaseDeletedServerNames().catch((error) =>
 		error: errorMessage(error),
 	})
 );
-warnAboutStateBackups().catch(() => undefined);
+watchdog.start();
 // The worker starts after the HTTP server is listening (local agents dial back immediately).
 setTimeout(() => {
 	worker
@@ -230,35 +248,11 @@ log.info("control plane ready", {
 	publicApiUrl: config.publicApiUrl,
 });
 
-/**
- * H13: warn when the provisioner keeps its Alchemy state locally and no
- * state backup newer than a day was recorded (`platform_meta`).
- */
-async function warnAboutStateBackups(): Promise<void> {
-	if (
-		config.provisionerDriver !== "alchemy" ||
-		config.alchemyState.kind !== "local"
-	) {
-		return;
-	}
-	const meta = await mongoose.connection
-		.collection<{ _id: string; lastBackupAt?: { state?: Date } }>(
-			"platform_meta"
-		)
-		.findOne({ _id: "backups" });
-	const last = meta?.lastBackupAt?.state;
-	if (!last || Date.now() - new Date(last).getTime() > DAY_MS) {
-		log.warn(
-			"Alchemy state is local (ALCHEMY_STATE=local) and has no backup from the last 24 h: losing the state Volume orphans every customer server",
-			{ lastBackupAt: last ? new Date(last).toISOString() : null }
-		);
-	}
-}
-
 const runtime: Runtime = {
 	async stop() {
 		usage?.stop();
 		maintenance.stop();
+		await watchdog.stop();
 		deps.trial.stop();
 		deps.domains.stop();
 		deps.fleet.stop();
@@ -269,6 +263,7 @@ const runtime: Runtime = {
 		await deps.notifier?.stop();
 		deps.hub.stop();
 		await driver.shutdown?.();
+		await logDrains.flush();
 		await closeDb().catch(() => undefined);
 	},
 };
@@ -287,6 +282,9 @@ const shutdown = (signal: "SIGINT" | "SIGTERM") => {
 	}
 	shuttingDown = true;
 	runtimeState.draining = true;
+	// The watchdog stops (and hands its lease over) when draining starts,
+	// not after the drain: it would resolve every open alert meanwhile.
+	watchdog.stop().catch(() => undefined);
 	log.info("shutting down", {
 		drainMs: signal === "SIGTERM" ? config.provisionerDrainMs : 0,
 		runningJobs: worker.runningJobs,

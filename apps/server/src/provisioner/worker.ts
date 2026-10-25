@@ -13,10 +13,15 @@ import {
 } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
 import { DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY } from "@alchemy/shared/fleet";
+import type {
+	PrepareShutdownReason,
+	PrepareShutdownResult,
+} from "@alchemy/shared/protocol";
 import type { UpdateQuery } from "mongoose";
 
 import { createLogger, errorMessage } from "../lib/logger";
 import { generateAgentToken, hashToken } from "../lib/tokens";
+import { countFinishedJob } from "../observability/counters";
 import type { ServerBus } from "../realtime/bus";
 import { logActivity } from "../services/activity";
 import { PLAN_CHANGE_REASON } from "../services/plan-change";
@@ -70,6 +75,8 @@ const HEARTBEAT_STALE_MS = 10 * 60_000;
 const SWEEP_INTERVAL_MS = 60_000;
 const MAX_CONCURRENT_JOBS = 4;
 const MINUTE_MS = 60_000;
+/** v6 M1: how long a finished redeploy waits for its agent to restart the game. */
+const REDEPLOY_RESTART_WAIT_MS = 10 * MINUTE_MS;
 /**
  * v5 B3: a wake that finds no Hetzner stock retries the same type after
  * these delays, then falls back to a CPX type with the same RAM (and
@@ -134,6 +141,124 @@ export async function stopGameGracefully(
 	return false;
 }
 
+/**
+ * v6 M1: the `host.prepareShutdown` reason of a job that deletes (or may
+ * replace) the VM, or null. Network jobs never touch the VM.
+ */
+export function prepareShutdownReason(
+	job: Pick<ProvisionJobDoc, "action" | "context" | "scope">
+): PrepareShutdownReason | null {
+	if (job.scope === "network") {
+		return null;
+	}
+	switch (job.action) {
+		case "hibernate":
+			return job.context?.reason === PLAN_CHANGE_REASON
+				? "plan_change"
+				: "hibernate";
+		case "destroy":
+			return "destroy";
+		case "redeploy":
+			return "redeploy";
+		default:
+			return null;
+	}
+}
+
+type ShutdownHub = Pick<TunnelHub, "call" | "isConnected"> &
+	Partial<Pick<TunnelHub, "hasFeature">>;
+
+/** What {@link prepareVmShutdown} did. */
+export type PrepareShutdownOutcome =
+	/** The agent ran it (or may still be running it after an error): cancel on failure. */
+	| { called: true; result: PrepareShutdownResult | null }
+	/** Not called: agent offline or without the feature. */
+	| { called: false; reason: "offline" | "unsupported" };
+
+function describePrepareResult(result: PrepareShutdownResult): string {
+	const steps = [
+		result.stoppedGame ? "game stopped" : "game was not running",
+		result.synced ? "synced" : "sync failed",
+		result.unmounted ? "data volume unmounted" : "data volume still mounted",
+	];
+	return `${steps.join(", ")} in ${result.durationMs} ms`;
+}
+
+/**
+ * v6 M1: ask the agent to get the VM ready for deletion (stop the game,
+ * sync, unmount the Volume) when it advertises "prepare-shutdown". Best
+ * effort: an error or timeout is logged and the job goes on. A redeploy
+ * may keep the VM (only the agent restarts, without remounting), so it
+ * never unmounts.
+ */
+export async function prepareVmShutdown(
+	hub: ShutdownHub,
+	serverId: string,
+	reason: PrepareShutdownReason,
+	line: (text: string) => void
+): Promise<PrepareShutdownOutcome> {
+	if (!hub.isConnected(serverId)) {
+		line("prepare-shutdown skipped: the agent is not connected.");
+		return { called: false, reason: "offline" };
+	}
+	if (!hub.hasFeature?.(serverId, "prepare-shutdown")) {
+		line(
+			"prepare-shutdown skipped: the agent does not support it (older agent)."
+		);
+		return { called: false, reason: "unsupported" };
+	}
+	line(`Preparing the VM for shutdown (${reason})…`);
+	try {
+		const result = await hub.call(serverId, "host.prepareShutdown", {
+			reason,
+			unmount: reason !== "redeploy",
+		});
+		line(`prepare-shutdown: ${describePrepareResult(result)}.`);
+		return { called: true, result };
+	} catch (error) {
+		line(`prepare-shutdown failed (${errorMessage(error)}); continuing.`);
+		return { called: true, result: null };
+	}
+}
+
+/**
+ * v6 M1: the job failed while the VM may still exist: undo
+ * `host.prepareShutdown` so the agent remounts and accepts commands again
+ * (it is not left shutting down across retries). Best effort.
+ */
+export async function cancelVmShutdown(
+	hub: ShutdownHub,
+	serverId: string,
+	line: (text: string) => void,
+	options: { restartGame?: boolean } = {}
+): Promise<void> {
+	if (!hub.isConnected(serverId)) {
+		line("cancel-shutdown skipped: the agent is not connected (VM gone).");
+		return;
+	}
+	try {
+		const result = await hub.call(serverId, "host.cancelShutdown", {});
+		line(
+			`cancel-shutdown: ${result.remounted ? "data volume remounted" : "nothing to remount"}.`
+		);
+	} catch (error) {
+		line(`cancel-shutdown failed (${errorMessage(error)}).`);
+		return;
+	}
+	// The agent leaves the game stopped; start it again when the server
+	// should keep running (a failed redeploy), not for a hibernate/destroy.
+	if (!options.restartGame) {
+		line("The game stays stopped.");
+		return;
+	}
+	try {
+		await hub.call(serverId, "power.start", {});
+		line("Game started again.");
+	} catch (error) {
+		line(`Starting the game again failed (${errorMessage(error)}).`);
+	}
+}
+
 /** v5 B3: capacity handling of wakes (alchemy driver). */
 export interface CapacityWakeHooks {
 	/** A CPX type with the plan's RAM in stock in the server's location, or null. */
@@ -171,7 +296,9 @@ export interface ProvisionerDeps {
 	hub: Pick<
 		TunnelHub,
 		"call" | "disconnect" | "isConnected" | "waitForConnection"
-	>;
+	> &
+		/** v6 M1: "prepare-shutdown" detection (absent: never called). */
+		Partial<Pick<TunnelHub, "hasFeature">>;
 	/** v5 M3: jobs this instance runs at once (PROVISIONER_MAX_CONCURRENT_JOBS). */
 	maxConcurrentJobs?: number;
 	queue: JobQueue;
@@ -725,24 +852,7 @@ export class ProvisionerWorker {
 			type: `provision.${action}.started`,
 		});
 
-		if (
-			(action === "hibernate" || action === "destroy") &&
-			hub.isConnected(serverId)
-		) {
-			jobLog.line("Stopping the game gracefully…");
-			try {
-				const stopped = await stopGameGracefully(hub, serverId, signal);
-				jobLog.line(
-					stopped
-						? "Game stopped."
-						: "Game did not report stopped in time; continuing."
-				);
-			} catch (error) {
-				jobLog.line(
-					`Graceful stop failed (${errorMessage(error)}); continuing.`
-				);
-			}
-		}
+		const shutdown = await this.beforeVmDeletion(job, jobLog, signal);
 
 		const snapshot = (running ?? server).toObject() as DriverServer;
 		try {
@@ -767,12 +877,21 @@ export class ProvisionerWorker {
 			if (network) {
 				await this.applyNetworkSuccess(job, jobLog, result, rotate);
 			} else {
+				// v6 M1: a redeploy usually keeps the VM (only the agent
+				// restarts) and the game prepareShutdown stopped stays stopped
+				// unless it is started again here.
+				if (action === "redeploy" && shutdown?.called) {
+					await this.restartAfterRedeploy(job, jobLog, shutdown);
+				}
 				await this.applySuccess(job, jobLog, result);
 			}
 			if (driver.name === "alchemy") {
 				await clearHetznerBackoff().catch(() => undefined);
 			}
 		} catch (error) {
+			if (shutdown?.called) {
+				await this.undoShutdown(job, (text) => jobLog.line(text), shutdown);
+			}
 			await this.applyFailure(job, jobLog, error, signal.aborted);
 		}
 		// v5 H5: the waker slot reserved by this job is now either stored
@@ -783,6 +902,109 @@ export class ProvisionerWorker {
 				serverId,
 			})
 		);
+	}
+
+	/**
+	 * Before a job that deletes (or may replace) the VM: v6 M1
+	 * `host.prepareShutdown` on agents that support it, else (hibernate,
+	 * destroy) the graceful stop of older agents.
+	 */
+	private async beforeVmDeletion(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		signal: AbortSignal
+	): Promise<PrepareShutdownOutcome | null> {
+		const { hub } = this.deps;
+		const { action } = job;
+		const serverId = job.serverId.toString();
+		// v6 M1: agents with "prepare-shutdown" stop the game, sync and
+		// unmount the Volume themselves before the VM is deleted.
+		const shutdownReason = prepareShutdownReason(job);
+		const shutdown = shutdownReason
+			? await prepareVmShutdown(hub, serverId, shutdownReason, (text) =>
+					jobLog.line(text)
+				)
+			: null;
+		if (
+			(action === "hibernate" || action === "destroy") &&
+			!shutdown?.called &&
+			hub.isConnected(serverId)
+		) {
+			jobLog.line("Stopping the game gracefully…");
+			try {
+				const stopped = await stopGameGracefully(hub, serverId, signal);
+				jobLog.line(
+					stopped
+						? "Game stopped."
+						: "Game did not report stopped in time; continuing."
+				);
+			} catch (error) {
+				jobLog.line(
+					`Graceful stop failed (${errorMessage(error)}); continuing.`
+				);
+			}
+		}
+
+		return shutdown;
+	}
+
+	/**
+	 * v6 M1: a redeploy succeeded. Undo `host.prepareShutdown` (clears the
+	 * shutdown mode of an agent that was not restarted) and start the game
+	 * it stopped when the server should run. An agent still reconnecting is
+	 * handled when it comes back (best effort, this instance only).
+	 */
+	private async restartAfterRedeploy(
+		job: ProvisionJobDoc,
+		jobLog: JobLog,
+		shutdown: Extract<PrepareShutdownOutcome, { called: true }>
+	): Promise<void> {
+		const { hub } = this.deps;
+		const serverId = job.serverId.toString();
+		if (hub.isConnected(serverId)) {
+			await this.undoShutdown(job, (text) => jobLog.line(text), shutdown);
+			return;
+		}
+		jobLog.line(
+			"The agent is reconnecting; the game is started again once it is back."
+		);
+		hub
+			.waitForConnection(serverId, REDEPLOY_RESTART_WAIT_MS)
+			.then(async (connected) => {
+				if (connected) {
+					await this.undoShutdown(
+						job,
+						(text) => log.info(text, { serverId }),
+						shutdown
+					);
+				}
+			})
+			.catch((error: unknown) =>
+				log.warn("could not restart the game after a redeploy", {
+					error: errorMessage(error),
+					serverId,
+				})
+			);
+	}
+
+	/** v6 M1: the job failed (or a redeploy finished) while the VM may still exist. */
+	private async undoShutdown(
+		job: ProvisionJobDoc,
+		line: (text: string) => void,
+		shutdown: Extract<PrepareShutdownOutcome, { called: true }>
+	): Promise<void> {
+		const serverId = job.serverId.toString();
+		const current = await GameServer.findById(serverId)
+			.select({ desiredState: 1 })
+			.lean()
+			.exec()
+			.catch(() => null);
+		await cancelVmShutdown(this.deps.hub, serverId, line, {
+			restartGame:
+				shutdown.result?.stoppedGame === true &&
+				job.action === "redeploy" &&
+				current?.desiredState === "running",
+		});
 	}
 
 	/** v4: a network job succeeded: keep the status, record the outputs. */
@@ -850,6 +1072,8 @@ export class ProvisionerWorker {
 					action === "destroy" ? null : (fresh?.agentTokenHash ?? null),
 				agentTokenHashNext: null,
 				powerState: null,
+				// v6 L13: a wake that never reached running is not measured later.
+				wakeRequest: null,
 			});
 		}
 		if (action === "destroy") {
@@ -1001,9 +1225,14 @@ export class ProvisionerWorker {
 					...next,
 					// A job that failed for good ends any plan change in progress
 					// (planId already holds the target; the next VM start applies it).
+					// v6 L13: a wake that failed for good is not measured later.
 					...(willRetry
 						? {}
-						: { agentTokenHashNext: null, pendingPlanId: null }),
+						: {
+								agentTokenHashNext: null,
+								pendingPlanId: null,
+								...(action === "wake" ? { wakeRequest: null } : {}),
+							}),
 				},
 			});
 		}
@@ -1194,6 +1423,7 @@ export class ProvisionerWorker {
 		)
 			.select({ log: 0 })
 			.exec();
+		countFinishedJob(job.action, status);
 		if (!updated) {
 			log.warn("provision job finished after losing its lock; not recorded", {
 				jobId: job._id.toString(),
