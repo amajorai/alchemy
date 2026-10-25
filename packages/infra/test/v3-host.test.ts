@@ -605,7 +605,13 @@ describe("agent launcher hardening (v3 H3/H5)", () => {
 		writeFileSync(join(dir, "env"), "AGENT_TOKEN=x\n");
 		chmodSync(dir, 0o755);
 		chmodSync(join(dir, "env"), 0o644);
-		hardenUnitDir(dir);
+		if (process.getuid?.() === 0) {
+			hardenUnitDir(dir);
+		} else {
+			// Not root (CI runners): the files are ours, so the ownership check
+			// refuses — but only after the modes were tightened.
+			expect(() => hardenUnitDir(dir)).toThrow("not root");
+		}
 		expect(statSync(dir).mode % 0o1000).toBe(0o700);
 		expect(statSync(join(dir, "env")).mode % 0o1000).toBe(0o600);
 	});
