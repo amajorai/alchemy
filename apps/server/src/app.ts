@@ -16,6 +16,8 @@ import { clientIp } from "./lib/client-ip";
 import { errorBody, toApiHttpError } from "./lib/errors";
 import { activeLogDrain, composeDrains } from "./lib/log-drains";
 import { createLogger } from "./lib/logger";
+import { findApiRoute } from "./lib/route-registry";
+import { countHttpRequest } from "./observability/counters";
 import { createAccountRoutes } from "./routes/account";
 import { createAdminRoutes, createInternalAdminRoutes } from "./routes/admin";
 import { createAiRoutes } from "./routes/ai";
@@ -25,6 +27,7 @@ import { createE2eRoutes } from "./routes/e2e";
 import { createFileRoutes } from "./routes/files";
 import { createGameContentRoutes } from "./routes/game-content";
 import { createHealthRoutes } from "./routes/health";
+import { createInternalMetricsRoutes } from "./routes/internal-metrics";
 import { createInviteRoutes } from "./routes/invites";
 import { createMemberRoutes } from "./routes/members";
 import { createModRoutes } from "./routes/mods";
@@ -37,6 +40,7 @@ import { createScheduleRoutes } from "./routes/schedules";
 import { createServerNetworkRoutes } from "./routes/server-network";
 import { createServerRoutes } from "./routes/servers";
 import { createSocketRoutes, isAllowedOrigin } from "./routes/socket";
+import { createStatusRoutes } from "./routes/status";
 import { createWakerRoutes } from "./routes/waker";
 import { createTunnelRoutes } from "./tunnel/route";
 import type { AppDeps, AppEnv } from "./types";
@@ -97,6 +101,31 @@ export function withClientIpHeader(request: Request, ip: string): Request {
 	return new Request(request, { headers });
 }
 
+/** Bounded `route` label: the registry path, or a coarse area. */
+export function metricsRouteLabel(method: string, path: string): string {
+	const route = findApiRoute(method, path);
+	if (route) {
+		return route.path;
+	}
+	for (const prefix of METRICS_AREAS) {
+		if (path === prefix || path.startsWith(`${prefix}/`)) {
+			return `${prefix}/*`;
+		}
+	}
+	return "other";
+}
+
+/** Unregistered paths are counted per area (bounded label values). */
+const METRICS_AREAS = [
+	"/api/auth",
+	"/agent",
+	"/internal",
+	"/health",
+	"/polar",
+	"/api/_test",
+	"/api",
+] as const;
+
 /** Build the Hono application (no side effects; boot lives in index.ts). */
 export function createApp(deps: AppDeps) {
 	const { auth, config } = deps;
@@ -132,6 +161,16 @@ export function createApp(deps: AppDeps) {
 		)
 	);
 
+	// v6 OBS-2: requests by registry route and status class (per instance).
+	app.use("*", async (c, next) => {
+		await next();
+		countHttpRequest(
+			c.req.method,
+			metricsRouteLabel(c.req.method, c.req.path),
+			c.res.status
+		);
+	});
+
 	// Agent tunnel, waker API and health probes first: no CORS / session
 	// middleware there.
 	app.route(
@@ -143,6 +182,8 @@ export function createApp(deps: AppDeps) {
 	);
 	app.route("/", createWakerRoutes(deps));
 	app.route("/", createHealthRoutes(deps));
+	// v6 OBS-2: Prometheus scrape (404 without METRICS_TOKEN).
+	app.route("/", createInternalMetricsRoutes(deps));
 	// v4 F4: operator scripts (ADMIN_TOKEN; not mounted without it).
 	app.route("/", createInternalAdminRoutes(deps));
 
@@ -176,6 +217,7 @@ export function createApp(deps: AppDeps) {
 				"/api/waitlist",
 				"/api/legal",
 				"/api/openapi.json",
+				"/api/status",
 				"/api/public/**",
 				"/agent/**",
 				"/internal/**",
@@ -272,6 +314,8 @@ export function createApp(deps: AppDeps) {
 	app.route("/", createPlatformRoutes(deps));
 	app.route("/", createE2eRoutes(deps));
 	app.route("/", createOpenApiRoutes(config));
+	// v6 L12: public platform status.
+	app.route("/", createStatusRoutes(deps));
 	app.route("/", createPublicRoutes(deps));
 	app.route("/", createAccountRoutes(deps));
 	app.route("/api/admin", createAdminRoutes(deps));
