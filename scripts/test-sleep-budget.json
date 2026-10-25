@@ -1,0 +1,4 @@
+{
+  "budget": 36,
+  "note": "Count of `sleep(` / `Bun.sleep(` calls in tests at the start of v7 (2230c00). Lower it when sleeps are removed; never raise it."
+}

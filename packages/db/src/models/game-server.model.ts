@@ -141,6 +141,11 @@ export interface GameServerHetzner {
 	firewallId: string | null;
 	/** Floating IPv4 resource id (stack output `floatingIpId`). */
 	floatingIpId: string | null;
+	/**
+	 * v7 L5: SHA256 fingerprint of the VM's pinned SSH host key (stack output
+	 * `hostKeyFingerprint`, INFRA_HOST_KEYS); null / absent when unpinned.
+	 */
+	hostKeyFingerprint?: string | null;
 	serverId: string | null;
 	/** Current data Volume size in GB (stack output `volumeGb`); only grows. */
 	volumeGb: number | null;
@@ -411,6 +416,7 @@ const gameServerSchema = new Schema<GameServerFields>(
 			firewallId: { default: null, type: String },
 			floatingIpId: { default: null, type: String },
 			serverId: { default: null, type: String },
+			hostKeyFingerprint: { default: null, type: String },
 			volumeGb: { default: null, type: Number },
 			volumeId: { default: null, type: String },
 		},

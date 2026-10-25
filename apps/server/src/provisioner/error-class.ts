@@ -1,4 +1,5 @@
 import type { JobErrorClass } from "@alchemy/shared/api";
+import { HOST_KEY_MISMATCH_CODE } from "@alchemy/shared/fleet";
 
 const RATE_LIMITED = /\b429\b|rate[ _-]?limit/i;
 const CAPACITY =
@@ -14,6 +15,10 @@ const PROVIDER =
  * raw (redacted) error and log stay `settings`-only.
  */
 export function classifyJobError(message: string): JobErrorClass {
+	// v7 L5: a pinned host key mismatch is ours to investigate, never a provider issue.
+	if (message.includes(HOST_KEY_MISMATCH_CODE)) {
+		return "internal";
+	}
 	if (RATE_LIMITED.test(message)) {
 		return "provider_rate_limited";
 	}

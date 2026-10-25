@@ -1,4 +1,5 @@
 import { closeDb } from "@alchemy/db";
+import { HOST_KEY_MISMATCH_CODE } from "@alchemy/shared/fleet";
 import { getPlan } from "@alchemy/shared/plans";
 import { initLogger } from "evlog";
 import { websocket } from "hono/bun";
@@ -21,7 +22,7 @@ import { readiness } from "./routes/health";
 import { createServices } from "./services";
 import { GameFirewallResolver } from "./services/game-firewalls";
 import { MaintenanceLoop } from "./services/maintenance";
-import { PlatformWatchdog } from "./services/platform-watchdog";
+import { PlatformWatchdog, sendOpsEvent } from "./services/platform-watchdog";
 import { releaseDeletedServerNames } from "./services/server-delete";
 import { MAX_IPS_PER_WAKER, resolveWakerServerId } from "./services/wakers";
 import type { RuntimeState } from "./types";
@@ -87,6 +88,7 @@ const driver: ProvisionDriver =
 				controlPlaneUrl: config.publicApiUrl,
 				dnsZone: config.dnsZone,
 				hcloudToken: config.hcloudToken ?? "",
+				hostKeys: config.infraHostKeys,
 				repoRoot: config.repoRoot,
 				resolveGameFirewallId: (gameId) => gameFirewalls.idFor(gameId),
 				resolveWakerServerId: wakerFor,
@@ -163,6 +165,20 @@ const worker = new ProvisionerWorker({
 	globalConcurrency: config.provisionerGlobalConcurrency,
 	hub: deps.hub,
 	maxConcurrentJobs: config.provisionerMaxConcurrentJobs,
+	// v7 L5: a pinned SSH host key did not match (never retried).
+	onHostKeyMismatch: (info) =>
+		sendOpsEvent(
+			{
+				config,
+				emailOperators: (subject, text) =>
+					deps.capacity.emailOperators(subject, text),
+			},
+			{
+				key: `${HOST_KEY_MISMATCH_CODE}:${info.serverId}`,
+				message: `The ${info.action} job ${info.jobId} of server ${info.serverId} stopped: the VM's SSH host key does not match the pinned key (${info.message}). Possible on-path attacker or an out-of-band VM replacement. Inspect the VM before redeploying.`,
+				title: `SSH host key mismatch (server ${info.serverId})`,
+			}
+		),
 	queue: deps.queue,
 	secrets: platformSecrets,
 	store: deps.store,

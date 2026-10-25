@@ -1,6 +1,11 @@
 import { serverStaticIp } from "@alchemy/db/dto";
 import { buildGameServerCommand, stageForSlug } from "@alchemy/infra/commands";
 import type { GameServerStackEnv } from "@alchemy/shared/api";
+import {
+	HOST_KEY_FINGERPRINT_OUTPUT,
+	HOST_KEY_MISMATCH_CODE,
+	HostKeyFingerprintSchema,
+} from "@alchemy/shared/fleet";
 import { volumeFloorGb } from "@alchemy/shared/plans";
 import { formatExtraPortsEnv } from "@alchemy/shared/ports";
 
@@ -23,10 +28,41 @@ export const ALCHEMY_TIMEOUT_MS = 30 * 60_000;
 export const SSH_RETRY_DELAY_MS = 30_000;
 const SSH_NOT_READY =
 	/ssh exited (?:with code )?255|Connection refused|banner/i;
+/** v7 L5b: the patched Alchemy SSH refused the VM's host key. */
+const HOST_KEY_MISMATCH = new RegExp(
+	`${HOST_KEY_MISMATCH_CODE}|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED`,
+	"i"
+);
 
-/** v5 H13: whether a failed deploy's output says SSH was not up yet. */
+/** v7 L5: whether a failed deploy's output reports a pinned host key mismatch. */
+export function isHostKeyMismatch(output: string): boolean {
+	return HOST_KEY_MISMATCH.test(stripAnsi(output));
+}
+
+/**
+ * v5 H13: whether a failed deploy's output says SSH was not up yet. Never
+ * for a host key mismatch (v7 L5): ssh also exits 255 there, but retrying
+ * a possibly hijacked host is exactly what pinning must prevent.
+ */
 export function isSshNotReady(output: string): boolean {
-	return SSH_NOT_READY.test(stripAnsi(output));
+	return !isHostKeyMismatch(output) && SSH_NOT_READY.test(stripAnsi(output));
+}
+
+/**
+ * v7 L5: the job error for a host key mismatch, `host_key_mismatch: <ssh
+ * line>` (the worker fails it without retry and alerts operators).
+ */
+export function hostKeyMismatchMessage(output: string): string {
+	const line =
+		stripAnsi(output)
+			.split("\n")
+			.map((entry) => entry.trim())
+			.find((entry) => HOST_KEY_MISMATCH.test(entry)) ??
+		"Host key verification failed";
+	const detail = line.startsWith(`${HOST_KEY_MISMATCH_CODE}:`)
+		? line.slice(HOST_KEY_MISMATCH_CODE.length + 1).trim()
+		: line;
+	return `${HOST_KEY_MISMATCH_CODE}: ${detail}`;
 }
 
 /** A failed CLI run, with its output (for the SSH retry). */
@@ -65,10 +101,11 @@ const OUTPUT_KEYS = [
 	"floatingIpId",
 	"volumeGb",
 	"wakerServerId",
+	HOST_KEY_FINGERPRINT_OUTPUT,
 ] as const;
 type OutputKey = (typeof OUTPUT_KEYS)[number];
 const OUTPUT_PATTERN = new RegExp(
-	String.raw`["']?\b(${OUTPUT_KEYS.join("|")})\b["']?\s*[:=]\s*["']?([A-Za-z0-9.:_-]+)["']?`,
+	String.raw`["']?\b(${OUTPUT_KEYS.join("|")})\b["']?\s*[:=]\s*["']?([A-Za-z0-9.:_+/=-]+)["']?`,
 	"g"
 );
 const NULLISH = new Set(["null", "undefined", "none", ""]);
@@ -79,6 +116,8 @@ export interface AlchemyDriverOptions {
 	controlPlaneUrl: string;
 	dnsZone: string | null;
 	hcloudToken: string;
+	/** v7 L5: INFRA_HOST_KEYS=1: game stacks get `GS_HOST_KEYS=1`. */
+	hostKeys?: boolean;
 	repoRoot: string;
 	/**
 	 * v5 B4: the shared Firewall of a game (`GS_FIREWALL_ID`), or null while
@@ -171,9 +210,17 @@ export function parseStackOutputs(
 	for (const match of stripAnsi(text).matchAll(OUTPUT_PATTERN)) {
 		const key = match[1] as OutputKey;
 		const value = match[2] ?? "";
-		if (!NULLISH.has(value.toLowerCase())) {
-			out[key] = value;
+		if (NULLISH.has(value.toLowerCase())) {
+			continue;
 		}
+		// v7 L5: only a well-formed `SHA256:<43 base64>` fingerprint is kept.
+		if (
+			key === HOST_KEY_FINGERPRINT_OUTPUT &&
+			!HostKeyFingerprintSchema.safeParse(value).success
+		) {
+			continue;
+		}
+		out[key] = value;
 	}
 	return out;
 }
@@ -190,6 +237,9 @@ export function deployResult(
 			...(outputs.floatingIpId ? { floatingIpId: outputs.floatingIpId } : {}),
 			...(outputs.volumeId ? { volumeId: outputs.volumeId } : {}),
 			...volumeGbOutput(outputs.volumeGb),
+			...(outputs.hostKeyFingerprint
+				? { hostKeyFingerprint: outputs.hostKeyFingerprint }
+				: {}),
 			serverId: keepsVmDown(ctx)
 				? null
 				: (outputs.serverId ?? ctx.server.hetzner?.serverId ?? null),
@@ -290,6 +340,8 @@ export class AlchemyDriver implements ProvisionDriver {
 			// v5 B4: the game's shared Firewall (CustomerBase).
 			GS_FIREWALL_ID: firewallId ?? undefined,
 			GS_GAME_ID: server.gameId,
+			// v7 L5: per-VM SSH host keys, pinned by Alchemy's SSH.
+			GS_HOST_KEYS: this.options.hostKeys ? "1" : undefined,
 			// v4 F5: vanity label records next to the slug's.
 			GS_HOSTNAME_LABEL: label,
 			GS_LOCATION: server.location,
@@ -360,37 +412,13 @@ export class AlchemyDriver implements ProvisionDriver {
 		ctx.log(
 			`$ alchemy ${cliAction} --stage ${stage} (GS_RUNNING=${command.env.GS_RUNNING ?? "-"}${wakerServerId ? `, waker ${wakerServerId}` : ""})`
 		);
-		let output: string;
-		try {
-			output = await this.runCli(ctx, command, cliAction);
-		} catch (error) {
-			// v5 H13: a fresh VM whose SSH is not up yet fails the first
-			// apply; resources are adopted by id or name, so rerun once.
-			if (
-				!(error instanceof CliFailure) ||
-				cliAction !== "deploy" ||
-				ctx.signal.aborted ||
-				!isSshNotReady(error.output)
-			) {
-				throw error;
-			}
-			ctx.log(
-				`SSH was not ready on the new VM; retrying the deploy once in ${Math.round((this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS) / 1000)}s`
-			);
-			await abortableDelay(
-				this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS,
-				ctx.signal
-			);
-			if (ctx.signal.aborted) {
-				throw new Error(`alchemy ${cliAction} was aborted`);
-			}
-			output = await this.runCli(ctx, command, cliAction);
-		}
+		const output = await this.runWithSshRetry(ctx, command, cliAction);
 		if (cliAction === "destroy") {
 			return {
 				hetzner: {
 					firewallId: null,
 					floatingIpId: null,
+					hostKeyFingerprint: null,
 					serverId: null,
 					volumeGb: null,
 					volumeId: null,
@@ -416,6 +444,55 @@ export class AlchemyDriver implements ProvisionDriver {
 			await this.awaitAgent(ctx, result);
 		}
 		return result;
+	}
+
+	/**
+	 * Run the CLI; v5 H13: a fresh VM whose SSH is not up yet fails the
+	 * first apply, and resources are adopted by id or name, so a deploy is
+	 * rerun once. v7 L5: a host key mismatch (either run) is never retried.
+	 */
+	private async runWithSshRetry(
+		ctx: DriverContext,
+		command: { cmd: string[]; cwd: string; env: Record<string, string> },
+		cliAction: "deploy" | "destroy"
+	): Promise<string> {
+		try {
+			return await this.runCliPinned(ctx, command, cliAction);
+		} catch (error) {
+			if (
+				!(error instanceof CliFailure) ||
+				cliAction !== "deploy" ||
+				ctx.signal.aborted ||
+				!isSshNotReady(error.output)
+			) {
+				throw error;
+			}
+		}
+		const delayMs = this.options.sshRetryDelayMs ?? SSH_RETRY_DELAY_MS;
+		ctx.log(
+			`SSH was not ready on the new VM; retrying the deploy once in ${Math.round(delayMs / 1000)}s`
+		);
+		await abortableDelay(delayMs, ctx.signal);
+		if (ctx.signal.aborted) {
+			throw new Error(`alchemy ${cliAction} was aborted`);
+		}
+		return await this.runCliPinned(ctx, command, cliAction);
+	}
+
+	/** {@link runCli}, with a host key mismatch turned into its job error. */
+	private async runCliPinned(
+		ctx: DriverContext,
+		command: { cmd: string[]; cwd: string; env: Record<string, string> },
+		cliAction: "deploy" | "destroy"
+	): Promise<string> {
+		try {
+			return await this.runCli(ctx, command, cliAction);
+		} catch (error) {
+			if (error instanceof CliFailure && isHostKeyMismatch(error.output)) {
+				throw new Error(hostKeyMismatchMessage(error.output));
+			}
+			throw error;
+		}
 	}
 
 	/** Run the alchemy CLI once; resolves with its output, throws `CliFailure`. */

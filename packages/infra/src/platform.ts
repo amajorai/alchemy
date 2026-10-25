@@ -29,6 +29,7 @@ import {
 	LOCATION_LIST,
 	networkZoneOf,
 } from "@alchemy/shared/plans";
+import { WAKER_TOKEN_PREVIOUS_ENV } from "@alchemy/shared/waker";
 import { RemovalPolicy, Stack } from "alchemy";
 import {
 	Firewall,
@@ -112,6 +113,11 @@ const API_PASSTHROUGH = [
 	"ALCHEMY_STATE_URL",
 	// Shared secret of the internal waker API (also written to every waker).
 	"WAKER_TOKEN",
+	// v7 L3b: the previous master token, accepted while WAKER_TOKEN rotates.
+	WAKER_TOKEN_PREVIOUS_ENV,
+	// v7 L3a: which BETTER_AUTH_SECRETS version derives runtime fallbacks
+	// (BETTER_AUTH_SECRETS itself travels with the BETTER_AUTH_ prefix).
+	"RUNTIME_SECRET_VERSION",
 	// v3 H13: Mongo has its own point-in-time backups (no mongodump timer).
 	"MONGO_HAS_PITR",
 	// v4: optional third-party services and operator knobs. Each one is off

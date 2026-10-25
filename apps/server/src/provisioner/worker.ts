@@ -12,7 +12,10 @@ import {
 	type ProvisionJobDoc,
 } from "@alchemy/db/models/provision-job.model";
 import type { ProvisionAction } from "@alchemy/shared/api";
-import { DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY } from "@alchemy/shared/fleet";
+import {
+	DEFAULT_PROVISIONER_GLOBAL_CONCURRENCY,
+	HOST_KEY_MISMATCH_CODE,
+} from "@alchemy/shared/fleet";
 import type {
 	PrepareShutdownReason,
 	PrepareShutdownResult,
@@ -280,6 +283,14 @@ export interface ProvisionerBudget {
 	refresh: () => Promise<void>;
 }
 
+/** v7 L5: what operators are told about a host key mismatch. */
+export interface HostKeyMismatchInfo {
+	action: ProvisionAction;
+	jobId: string;
+	message: string;
+	serverId: string;
+}
+
 export interface ProvisionerDeps {
 	/** v5 M3: admit only wakes while the Hetzner budget is low. */
 	budget?: ProvisionerBudget | null;
@@ -301,6 +312,11 @@ export interface ProvisionerDeps {
 		Partial<Pick<TunnelHub, "hasFeature">>;
 	/** v5 M3: jobs this instance runs at once (PROVISIONER_MAX_CONCURRENT_JOBS). */
 	maxConcurrentJobs?: number;
+	/**
+	 * v7 L5: a job failed on a pinned SSH host key mismatch (possible
+	 * on-path attacker or a replaced VM): alert operators (watchdog sender).
+	 */
+	onHostKeyMismatch?: (info: HostKeyMismatchInfo) => Promise<void>;
 	queue: JobQueue;
 	/**
 	 * Platform secrets redacted from job logs and errors (v3 H7): HCLOUD
@@ -413,6 +429,29 @@ function driverResultFields(result: DriverResult): Record<string, unknown> {
 		set[`hetzner.${key}`] = value;
 	}
 	return set;
+}
+
+/**
+ * v7 L5: a pinned host key mismatch is never retried (the next attempt
+ * would talk to the same host); logged with HOST_KEY_MISMATCH_CODE.
+ */
+function hostKeyMismatchHit(
+	job: Pick<ProvisionJobDoc, "action" | "serverId">,
+	jobLog: Pick<JobLog, "line">,
+	message: string
+): boolean {
+	if (!message.includes(HOST_KEY_MISMATCH_CODE)) {
+		return false;
+	}
+	jobLog.line(
+		"SSH host key mismatch: not retrying. Check the VM before redeploying (see the host key runbook)."
+	);
+	log.error("ssh host key mismatch in a provision job", {
+		action: job.action,
+		code: HOST_KEY_MISMATCH_CODE,
+		serverId: job.serverId.toString(),
+	});
+	return true;
 }
 
 /** v5 B3: a hit account limit does not free itself; never retry it. */
@@ -1150,9 +1189,24 @@ export class ProvisionerWorker {
 		if (await this.handledAsCapacityWait(job, jobLog, message, aborted)) {
 			return;
 		}
+		const hostKeyMismatch = hostKeyMismatchHit(job, jobLog, message);
 		const willRetry =
-			!(aborted || accountLimitHit(job, jobLog, message)) &&
+			!(aborted || hostKeyMismatch || accountLimitHit(job, jobLog, message)) &&
 			job.attempts < job.maxAttempts;
+		if (hostKeyMismatch) {
+			await this.deps
+				.onHostKeyMismatch?.({
+					action,
+					jobId,
+					message,
+					serverId,
+				})
+				.catch((alertError: unknown) =>
+					log.warn("host key mismatch alert failed", {
+						error: errorMessage(alertError),
+					})
+				);
+		}
 		let delayMs = retryDelayMs(job.attempts);
 		if (classifyJobError(message) === "provider_rate_limited") {
 			// v4 F4: back off platform-wide, and retry this job after it.

@@ -149,3 +149,14 @@ export function highlightSegments(
 	}
 	return segments;
 }
+
+/** The line to reveal, clamped to the file (null when none or empty). */
+export function editorLine(
+	line: number | null | undefined,
+	lineCount: number
+): number | null {
+	if (!line || lineCount < 1) {
+		return null;
+	}
+	return Math.min(Math.max(1, Math.floor(line)), lineCount);
+}

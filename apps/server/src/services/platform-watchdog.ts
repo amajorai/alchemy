@@ -140,6 +140,81 @@ export function opsWebhookBody(
 	return { alert: notice.alert, phase: notice.phase, text: title };
 }
 
+/** v7 L5: a one-off operator alert outside the readiness-driven alert set. */
+export interface OpsEvent {
+	/** Dedupe / correlation key, e.g. `host_key_mismatch:<serverId>`. */
+	key: string;
+	message: string;
+	title: string;
+}
+
+/** Ops webhook body of a one-off event (Slack, Discord or generic `{ text }`). */
+export function opsEventBody(
+	url: string,
+	event: OpsEvent
+): Record<string, unknown> {
+	const title = `[Alchemy ALERT] ${event.title}`;
+	if (SLACK_WEBHOOK.test(url)) {
+		const text = escapeSlackText(`${title}: ${event.message}`);
+		return {
+			blocks: [{ text: { text, type: "mrkdwn" }, type: "section" }],
+			text,
+		};
+	}
+	if (DISCORD_WEBHOOK.test(url)) {
+		return {
+			allowed_mentions: { parse: [] },
+			embeds: [
+				{
+					color: SEVERITY_COLORS.critical,
+					description: event.message,
+					footer: { text: `key ${event.key}` },
+					title,
+				},
+			],
+			username: "Alchemy watchdog",
+		};
+	}
+	return { key: event.key, text: `${title}: ${event.message}` };
+}
+
+/**
+ * v7 L5: send a one-off alert through the watchdog's channels (mail to
+ * ADMIN_EMAILS and OPS_ALERT_WEBHOOK_URL). Failures are logged, never thrown.
+ */
+export async function sendOpsEvent(
+	deps: Pick<WatchdogDeps, "emailOperators" | "fetch"> & {
+		config: Pick<AppConfig, "opsAlertWebhookUrl">;
+	},
+	event: OpsEvent
+): Promise<void> {
+	log.warn("ops alert", { key: event.key, title: event.title });
+	await deps
+		.emailOperators(`[Alchemy ALERT] ${event.title}`, event.message)
+		.catch((error) =>
+			log.warn("alert email failed", { error: errorMessage(error) })
+		);
+	const url = deps.config.opsAlertWebhookUrl;
+	if (!url) {
+		return;
+	}
+	try {
+		const response = await (deps.fetch ?? fetch)(url, {
+			body: JSON.stringify(opsEventBody(url, event)),
+			headers: { "Content-Type": "application/json" },
+			method: "POST",
+			redirect: "manual",
+			signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+		});
+		await response.body?.cancel().catch(() => undefined);
+		if (!response.ok) {
+			throw new Error(`HTTP ${response.status}`);
+		}
+	} catch (error) {
+		log.warn("ops alert webhook failed", { error: errorMessage(error) });
+	}
+}
+
 export interface WatchdogDeps {
 	config: Pick<
 		AppConfig,
@@ -245,6 +320,11 @@ export class PlatformWatchdog {
 		await releasePlatformLock(WATCHDOG_LOCK, this.holder).catch(
 			() => undefined
 		);
+	}
+
+	/** v7 L5: a one-off alert through the same mail and webhook channels. */
+	alert(event: OpsEvent): Promise<void> {
+		return sendOpsEvent(this.deps, event);
 	}
 
 	/** One evaluation; null when another instance holds the lease. */

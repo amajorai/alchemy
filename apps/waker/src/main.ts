@@ -24,6 +24,22 @@ const PORT_NUMBER = /^\d{1,5}$/;
 const MAX_PORT = 65_535;
 const STOP_TIMEOUT_MS = 10_000;
 
+/**
+ * Every environment variable the waker reads (v7 M14, checked against the
+ * docs by scripts/check-env-docs.ts): the {@link WakerEnvSchema} keys, the
+ * optional overrides of {@link loadWakerConfigFromEnv}, the launcher's
+ * `WAKER_BUN_PATH` (./service.ts) and the dev runner's (./dev.ts).
+ */
+export const WAKER_ENV_KEYS: readonly string[] = [
+	...Object.keys(WakerEnvSchema.shape),
+	"WAKER_SERVER_ID",
+	"WAKER_HEALTH_HOST",
+	"WAKER_HEALTH_PORT",
+	"WAKER_BUN_PATH",
+	"WAKER_DEV_ASSIGNMENTS",
+	"WAKER_DEV_PORT_OFFSET",
+];
+
 export interface WakerConfig {
 	controlPlaneUrl: string;
 	/**

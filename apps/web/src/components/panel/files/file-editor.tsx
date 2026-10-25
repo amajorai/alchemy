@@ -1,7 +1,6 @@
 "use client";
 
 import type { FileEntry } from "@alchemy/shared/protocol";
-import { editorLine } from "@/lib/panel/file-search";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -33,6 +32,7 @@ import { toast } from "sonner";
 
 import { ApiRequestError, api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
+import { editorLine } from "@/lib/panel/file-search";
 import { formatBytes } from "@/lib/panel/format";
 import { basename, dirname, languageForPath } from "@/lib/panel/paths";
 import { panelKeys } from "@/lib/panel/queries";

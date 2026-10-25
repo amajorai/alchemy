@@ -21,7 +21,8 @@ test("console: Ctrl+F finds a seeded line; Download log saves a .log", async ({
 	).toBeVisible();
 
 	await test.step("Ctrl+F opens the labelled search bar and counts the match", async () => {
-		await page.getByRole("log", { name: "Server console output" }).click();
+		// From the terminal itself: xterm.js must not swallow the shortcut.
+		await page.locator(".xterm-helper-textarea").first().focus();
 		await page.keyboard.press("ControlOrMeta+f");
 		const search = page.getByRole("search", { name: "Search the console" });
 		await expect(search).toBeVisible();

@@ -122,6 +122,22 @@ export function wakerTokenMatch(
 	return isPrevious ? "previous" : null;
 }
 
+/**
+ * v7 L3b: a waker still on WAKER_TOKEN_PREVIOUS gets the stale header and
+ * is counted (`alchemy_waker_auth_previous_total`); never an auth failure.
+ */
+export function flagPreviousToken(
+	match: "current" | "previous" | null,
+	location: string,
+	setHeader: (name: string, value: string) => void
+): void {
+	if (match !== "previous") {
+		return;
+	}
+	setHeader(WAKER_TOKEN_STALE_HEADER, "1");
+	countWakerAuthPrevious(location);
+}
+
 /** Max players shown by the waker: the server's variables, else the catalog default. */
 export function maxPlayersFor(server: GameServerDoc): number {
 	const variables = effectiveVariables(server);
@@ -515,11 +531,7 @@ export function createWakerRoutes(deps: AppDeps) {
 			location,
 			serverId
 		);
-		if (match === "previous") {
-			// v7 L3b: a rotation is in progress; never an auth failure.
-			c.header(WAKER_TOKEN_STALE_HEADER, "1");
-			countWakerAuthPrevious(location);
-		}
+		flagPreviousToken(match, location, (name, value) => c.header(name, value));
 		if (match === null) {
 			// v3 H10: failed authentications are limited per client IP.
 			if (ip) {

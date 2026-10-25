@@ -144,6 +144,8 @@ export class FleetService {
 				: null,
 			agentConnected: Boolean(server.agentConnected),
 			gameId: server.gameId,
+			// v7 L5: the pinned SSH host key (null when unpinned).
+			hostKeyFingerprint: server.hetzner?.hostKeyFingerprint ?? null,
 			lastSeenAt: iso(server.lastSeenAt),
 			location: server.location,
 			name: server.name,
