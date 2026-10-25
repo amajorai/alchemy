@@ -138,6 +138,8 @@ export interface RuntimeState {
 		provisioner?: LoopSource;
 		scheduler?: LoopSource;
 		usage?: LoopSource;
+		/** v6 OBS-3: platform watchdog (alerts, status samples). */
+		watchdog?: LoopSource;
 	};
 	/** Process start (a loop that never ticked is stale after 3x its interval). */
 	startedAt: Date;
