@@ -1,6 +1,7 @@
 # Alchemy Game Cloud
 
-"Vercel for game servers." Customers pick a game (Minecraft Java or Bedrock,
+"Vercel for game servers." An open source game server hosting platform
+([AGPL-3.0](LICENSE)): run it yourself, or use the hosted service. Customers pick a game (Minecraft Java or Bedrock,
 Team Fortress 2, Counter-Strike 2), a plan and an EU region, pay through
 [Polar](https://polar.sh), and get their own Hetzner Cloud VM provisioned by
 [Alchemy](https://alchemy.run). They manage it from a full web panel, the mobile
@@ -104,7 +105,15 @@ For logs, metrics and alerts in production, see
 
 ## License
 
-Proprietary. All rights reserved. See [LICENSE](LICENSE).
+Alchemy Game Cloud is open source under the
+[GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
+Copyright (C) 2026 A Major Pte. Ltd.
+
+In short: you may use, change and self-host it, also commercially. If you run a
+changed version as a service for other people, you must offer those users the
+source of your version under the same license. The license text decides, not
+this summary. See [NOTICE](NOTICE) for the copyright notice, the trademark
+terms and third-party components.
 
 Minecraft is a trademark of Mojang Synergies AB. NOT AN OFFICIAL MINECRAFT PRODUCT.
 NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Team Fortress 2 and

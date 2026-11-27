@@ -9,7 +9,12 @@ grateful to everyone who reports a problem responsibly.
 **Do not open a public GitHub issue, pull request or discussion for a security
 problem.**
 
-Email the security contact published in the platform's
+Use GitHub's private vulnerability reporting for this repository: open the
+**Security** tab and choose **Report a vulnerability**. Only the maintainers can
+read the report.
+
+For a problem in one deployment of the platform (ours or a self-hosted one), you
+can also email the security contact that deployment publishes in its
 [`security.txt`](https://www.rfc-editor.org/rfc/rfc9116):
 
 ```
@@ -18,9 +23,7 @@ https://<web app host>/.well-known/security.txt
 
 Its `Contact:` line is the address to use (the operator sets it with
 `SECURITY_CONTACT_EMAIL`, falling back to `SUPPORT_EMAIL` and then the
-platform's support address). If you can't reach
-that address, use GitHub's private vulnerability reporting for this repository
-("Report a vulnerability" on the Security tab) where it is enabled.
+platform's support address).
 
 Please include:
 

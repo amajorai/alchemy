@@ -1,8 +1,27 @@
 # Contributing
 
-Thanks for working on Alchemy Game Cloud. This repository is proprietary (see
-[LICENSE](LICENSE)); contributions are accepted from members of the team and
-contractors under a written agreement.
+Thanks for working on Alchemy Game Cloud. The project is open source under the
+[GNU Affero General Public License v3.0](LICENSE), and pull requests from anyone
+are welcome.
+
+## License of your contribution
+
+By opening a pull request you confirm that:
+
+- you wrote the change yourself, or you have the right to submit it under the
+  project's license;
+- your contribution is licensed under `AGPL-3.0-only`, the same license as the
+  project;
+- you also grant A Major Pte. Ltd. a perpetual, worldwide, non-exclusive,
+  royalty-free, irrevocable license to use, change, sublicense and distribute
+  your contribution as part of the project under other license terms. This lets
+  the project offer other licenses later without asking every contributor again.
+
+Sign your commits off with `git commit -s` (the
+[Developer Certificate of Origin](https://developercertificate.org)).
+
+For a large change, open an issue first so we can agree on the approach before
+you spend time on it.
 
 ## Setup
 
@@ -73,4 +92,6 @@ For `apps/fumadocs`, also run `bun run build`: the docs tables are generated fro
   and how you tested it.
 - Reference the backlog item (for example `B7` or `H8` from `docs/v5-backlog.md`,
   or `L8` from `docs/v6-plan.md`) when there is one.
-- CI must be green before merging.
+- No CI runs on this repository at the moment. Run the checks above yourself and
+  paste their result in the pull request; a maintainer runs them again before
+  merging.

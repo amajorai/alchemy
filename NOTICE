@@ -1,0 +1,35 @@
+Alchemy Game Cloud
+Copyright (C) 2026 A Major Pte. Ltd.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3, as published by
+the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License in the LICENSE
+file for more details.
+
+Source code
+-----------
+If you run a modified version of this program as a network service, section 13
+of the license requires you to offer its users the corresponding source of your
+version.
+
+Trademarks
+----------
+The license covers the code. It does not grant any right to the names, logos
+and other marks of A Major Pte. Ltd. or of this project. A fork that is offered
+to the public must use its own name and logo and must not suggest that it is the
+official service.
+
+Minecraft is a trademark of Mojang Synergies AB. NOT AN OFFICIAL MINECRAFT
+PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Team Fortress 2
+and Counter-Strike 2 are trademarks of Valve Corporation. All other game names
+and logos belong to their owners and are not licensed by this project.
+
+Third-party components
+----------------------
+Dependencies are licensed under their own terms; see each package's license in
+node_modules. The game server images that the platform runs are separate works
+under their own licenses and are not part of this program.
